@@ -107,53 +107,58 @@ enum Recompositor {
                 canvasAspect: sidecar.canvas.aspect
             )
         }
-        var front = frontOutput.copyNextSampleBuffer()
-        var nextFront = frontOutput.copyNextSampleBuffer()
-        var pendingAudio = audioOutput?.copyNextSampleBuffer()
         var frames = 0
+        do {
+            var front = frontOutput.copyNextSampleBuffer()
+            var nextFront = frontOutput.copyNextSampleBuffer()
+            var pendingAudio = audioOutput?.copyNextSampleBuffer()
 
-        while let back = backOutput.copyNextSampleBuffer() {
-            try Task.checkCancellation()
-            let time = CMSampleBufferGetPresentationTimeStamp(back)
-            while let candidate = nextFront, CMSampleBufferGetPresentationTimeStamp(candidate) <= time {
-                front = candidate
-                nextFront = frontOutput.copyNextSampleBuffer()
+            while let back = backOutput.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                let time = CMSampleBufferGetPresentationTimeStamp(back)
+                while let candidate = nextFront, CMSampleBufferGetPresentationTimeStamp(candidate) <= time {
+                    front = candidate
+                    nextFront = frontOutput.copyNextSampleBuffer()
+                }
+                guard let backBuffer = CMSampleBufferGetImageBuffer(back), let target = pool.next() else { continue }
+                if !writer.isStarted {
+                    try writer.start(at: time)
+                }
+                var buffers: [CameraPosition: CVPixelBuffer] = [.back: backBuffer]
+                if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
+                    buffers[.front] = frontBuffer
+                }
+                let layout = fixedLayout ?? sidecar.layout(at: time.seconds) ?? .preset(
+                    .pip,
+                    canvasAspect: sidecar.canvas.aspect
+                )
+                var request = RenderRequest(layout: layout, buffers: buffers)
+                request.mirrorFront = sidecar.mirrorFront
+                request.turns = turns
+                request.output = target
+                compositor.render(request, wait: true)
+                guard writer.appendBlocking(target, at: time) else {
+                    throw RecompositorError.writer(writer.error ?? "append failed")
+                }
+                frames += 1
+                while let audio = pendingAudio, CMSampleBufferGetPresentationTimeStamp(audio) <= time {
+                    writer.appendBlocking(audio: audio)
+                    pendingAudio = audioOutput?.copyNextSampleBuffer()
+                }
+                if duration > 0, frames % 10 == 0 {
+                    progress(min(time.seconds / duration, 1))
+                }
             }
-            guard let backBuffer = CMSampleBufferGetImageBuffer(back), let target = pool.next() else { continue }
-            if !writer.isStarted {
-                try writer.start(at: time)
-            }
-            var buffers: [CameraPosition: CVPixelBuffer] = [.back: backBuffer]
-            if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
-                buffers[.front] = frontBuffer
-            }
-            let layout = fixedLayout ?? sidecar.layout(at: time.seconds) ?? .preset(
-                .pip,
-                canvasAspect: sidecar.canvas.aspect
-            )
-            var request = RenderRequest(layout: layout, buffers: buffers)
-            request.mirrorFront = sidecar.mirrorFront
-            request.turns = turns
-            request.output = target
-            compositor.render(request, wait: true)
-            guard writer.appendBlocking(target, at: time) else {
-                throw RecompositorError.writer(writer.error ?? "append failed")
-            }
-            frames += 1
-            while let audio = pendingAudio, CMSampleBufferGetPresentationTimeStamp(audio) <= time {
+            while let audio = pendingAudio {
                 writer.appendBlocking(audio: audio)
                 pendingAudio = audioOutput?.copyNextSampleBuffer()
             }
-            if duration > 0, frames % 10 == 0 {
-                progress(min(time.seconds / duration, 1))
+            if backReader.status == .failed {
+                throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "read failed")
             }
-        }
-        while let audio = pendingAudio {
-            writer.appendBlocking(audio: audio)
-            pendingAudio = audioOutput?.copyNextSampleBuffer()
-        }
-        if backReader.status == .failed {
-            throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "read failed")
+        } catch {
+            writer.cancel()
+            throw error
         }
 
         let result: Result<URL, Error> = await withCheckedContinuation { continuation in

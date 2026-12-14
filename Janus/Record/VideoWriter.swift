@@ -151,6 +151,12 @@ final class VideoWriter: @unchecked Sendable {
         append(audio: sample)
     }
 
+    func cancel() {
+        if writer.status == .writing {
+            writer.cancelWriting()
+        }
+    }
+
     func finish(completion: @escaping @Sendable (Result<URL, Error>) -> Void) {
         let url = url
         guard startTime != nil, writer.status == .writing else {

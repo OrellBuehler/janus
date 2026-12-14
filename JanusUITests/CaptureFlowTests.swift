@@ -93,4 +93,28 @@ final class CaptureFlowTests: XCTestCase {
         app.buttons["capture.library"].tap()
         XCTAssertTrue(app.buttons["library.done"].waitForExistence(timeout: 10))
     }
+
+    func testTwoFileRecordingExportsAsOneFile() {
+        let app = launch(["-saveMode", "twoFiles"])
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let export = app.buttons["Export as one file…"]
+        XCTAssertTrue(export.waitForExistence(timeout: 10))
+        export.tap()
+        let start = app.buttons["export.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["export.status"], timeout: 60) { $0 == "Exported" })
+        XCTAssertTrue(app.buttons["export.play"].isEnabled)
+    }
 }
