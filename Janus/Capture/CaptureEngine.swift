@@ -534,10 +534,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let canvas = self.canvas
             let orientation = self.orientation
             // One notice per recording: why it stopped if the user did not stop it, else where it went.
-            var stopped = reason
-            if stopped == nil, let error = result.errors.first {
-                stopped = .failed(error)
-            }
+            let stopped = reason ?? result.errors.first.map { StopReason.failed($0) }
             let nothing = result.videos.isEmpty
             let early: EngineNotice? = nothing
                 ? .failed(result.errors.first ?? "nothing recorded")
