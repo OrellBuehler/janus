@@ -6,18 +6,20 @@
 
 Needs Pillow. See brand/README.md for the geometry and the colours.
 """
-import json, math, os, sys
+import json, os, sys
 from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRAND = os.path.join(ROOT, "brand")
 ICONSET = os.path.join(ROOT, "Janus", "Assets.xcassets", "AppIcon.appiconset")
 
-# Mark in a 256 unit box: the back lens, bitten by the clear space around the front lens.
-BACK, BACK_R, BACK_HOLE = (106.0, 106.0), 84.0, 44.0
-FRONT, FRONT_R, FRONT_HOLE = (184.0, 184.0), 44.0, 17.0
-GAP_R = 58.0
-MARK_CENTRE, MARK_SIZE = 125.0, 206.0
+# Mark in a 256 unit box: two letters J back to back, each with a lens for an eye.
+# A face is (hook direction, back edge of the stem, top, stroke, inner radius, lens radius);
+# both stand on the same baseline.
+BASELINE = 204.0
+BACK_FACE = (-1, 134.0, 52.0, 34.0, 20.0, 19.0)
+FRONT_FACE = (1, 150.0, 106.0, 24.0, 12.0, 13.0)
+MARK_CENTRE, MARK_SIZE = (123.5, 128.0), 199.0
 
 PAPER, INK, NIGHT, EMBER = "#F4F1EA", "#14161C", "#0E1016", "#FF6B3D"
 ICONS = {
@@ -32,59 +34,67 @@ def f(v):
     return ("%.2f" % v).rstrip("0").rstrip(".")
 
 
-def circle(c, r):
-    return f"M{f(c[0] - r)} {f(c[1])}a{f(r)} {f(r)} 0 1 0 {f(2 * r)} 0a{f(r)} {f(r)} 0 1 0 {f(-2 * r)} 0z"
+def parts(face):
+    """Stem box, centre and radii of the hook, and the lens of one face."""
+    d, back, top, w, r, lens = face
+    outer = r + w
+    cy = BASELINE - outer
+    cx = back + d * outer
+    stem = (min(back, back + d * w), top, max(back, back + d * w), cy)
+    eye = ((back + d * (2 * outer - w / 2), cy - 1.3 * outer), lens)
+    return stem, (cx, cy), outer, r, eye
 
 
-def bitten(c, r, g, gr):
-    d = math.dist(c, g)
-    a = (r * r - gr * gr + d * d) / (2 * d)
-    h = math.sqrt(r * r - a * a)
-    ux, uy = (g[0] - c[0]) / d, (g[1] - c[1]) / d
-    mx, my = c[0] + a * ux, c[1] + a * uy
-    p1, p2 = (mx + h * uy, my - h * ux), (mx - h * uy, my + h * ux)
+def face_path(face):
+    d, back, top, w, r, lens = face
+    stem, (cx, cy), outer, inner, (eye, eye_r) = parts(face)
+    sweep_out, sweep_in = (1, 0) if d < 0 else (0, 1)
     return (
-        f"M{f(p1[0])} {f(p1[1])}A{f(r)} {f(r)} 0 1 0 {f(p2[0])} {f(p2[1])}"
-        f"A{f(gr)} {f(gr)} 0 0 1 {f(p1[0])} {f(p1[1])}z"
+        f"M{f(back + d * w)} {f(top)}H{f(back)}V{f(cy)}"
+        f"A{f(outer)} {f(outer)} 0 0 {sweep_out} {f(back + d * 2 * outer)} {f(cy)}"
+        f"H{f(back + d * (2 * outer - w))}"
+        f"A{f(inner)} {f(inner)} 0 0 {sweep_in} {f(back + d * w)} {f(cy)}z"
+        f"M{f(eye[0] - eye_r)} {f(eye[1])}a{f(eye_r)} {f(eye_r)} 0 1 0 {f(2 * eye_r)} 0a{f(eye_r)} {f(eye_r)} 0 1 0 {f(-2 * eye_r)} 0z"
     )
 
 
 def mark_svg():
-    d = bitten(BACK, BACK_R, FRONT, GAP_R) + circle(BACK, BACK_HOLE) + circle(FRONT, FRONT_R) + circle(FRONT, FRONT_HOLE)
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><title>Janus</title>'
-        f'<path fill="currentColor" fill-rule="evenodd" d="{d}"/></svg>\n'
+        f'<path fill="currentColor" d="{face_path(BACK_FACE)}{face_path(FRONT_FACE)}"/></svg>\n'
     )
 
 
-def discs(ground, lens, accent):
-    """The icon as plain discs, back to front, in icon pixels."""
+def placement():
     s = ICON_MARK / MARK_SIZE
-    o = ICON_SIZE / 2 - MARK_CENTRE * s
-    p = lambda c: (o + c[0] * s, o + c[1] * s)
-    return [
-        (p(BACK), BACK_R * s, lens),
-        (p(BACK), BACK_HOLE * s, ground),
-        (p(FRONT), GAP_R * s, ground),
-        (p(FRONT), FRONT_R * s, accent),
-        (p(FRONT), FRONT_HOLE * s, ground),
-    ]
+    return s, ICON_SIZE / 2 - MARK_CENTRE[0] * s, ICON_SIZE / 2 - MARK_CENTRE[1] * s
 
 
 def icon_svg(ground, lens, accent):
-    body = "".join(f'<circle cx="{f(c[0])}" cy="{f(c[1])}" r="{f(r)}" fill="{col}"/>' for c, r, col in discs(ground, lens, accent))
+    s, ox, oy = placement()
+    body = "".join(
+        f'<path fill="{col}" d="{face_path(face)}"/>' for face, col in ((BACK_FACE, lens), (FRONT_FACE, accent))
+    )
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {ICON_SIZE} {ICON_SIZE}"><title>Janus</title>'
-        f'<path fill="{ground}" d="M0 0H{ICON_SIZE}V{ICON_SIZE}H0Z"/>{body}</svg>\n'
+        f'<path fill="{ground}" d="M0 0H{ICON_SIZE}V{ICON_SIZE}H0Z"/>'
+        f'<g transform="translate({f(ox)} {f(oy)}) scale({"%.5f" % s})">{body}</g></svg>\n'
     )
 
 
 def icon_png(ground, lens, accent):
     k = 4
+    s, ox, oy = placement()
+    px = lambda x: (ox + x * s) * k
+    py = lambda y: (oy + y * s) * k
     im = Image.new("RGB", (ICON_SIZE * k, ICON_SIZE * k), ground)
     draw = ImageDraw.Draw(im)
-    for c, r, col in discs(ground, lens, accent):
-        draw.ellipse([(c[0] - r) * k, (c[1] - r) * k, (c[0] + r) * k, (c[1] + r) * k], fill=col)
+    for face, col in ((BACK_FACE, lens), (FRONT_FACE, accent)):
+        stem, (cx, cy), outer, inner, (eye, eye_r) = parts(face)
+        draw.pieslice([px(cx - outer), py(cy - outer), px(cx + outer), py(cy + outer)], 0, 180, fill=col)
+        draw.pieslice([px(cx - inner), py(cy - inner), px(cx + inner), py(cy + inner)], 0, 180, fill=ground)
+        draw.rectangle([px(stem[0]), py(stem[1]), px(stem[2]), py(stem[3])], fill=col)
+        draw.ellipse([px(eye[0] - eye_r), py(eye[1] - eye_r), px(eye[0] + eye_r), py(eye[1] + eye_r)], fill=col)
     return im.resize((ICON_SIZE, ICON_SIZE), Image.LANCZOS)
 
 
