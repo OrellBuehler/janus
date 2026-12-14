@@ -21,6 +21,7 @@ Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 2
 | `JanusKit/` | Swift package without Apple frameworks: layout model and gestures, format selection, capability table, sidecar, thermal policy. Builds and tests on Linux. |
 | `Janus/` | The app. `Capture/` cameras and the engine, `Render/` Metal compositor and preview, `Record/` writers, `Recompose/` export, `UI/` screens, `Support/` settings, library, diagnostics. |
 | `JanusTests/`, `JanusUITests/` | Simulator tests. The simulator has no camera, so the app runs on a synthetic frame source there. |
+| `docs/` | The website: <https://orellbuehler.github.io/janus/>. |
 | `brand/` | Icon masters and their generator, see `brand/README.md`. |
 | `project.yml` | XcodeGen project. `Janus.xcodeproj` is generated and not committed. |
 | `.github/` | CI and release workflows, the Xcode runner setup action, Dependabot. |
@@ -47,6 +48,8 @@ cd JanusKit && swift test
 | `release.yml` | published GitHub release, manual run | Signed build to TestFlight, see below. |
 | `codeql-swift.yml` | pushes to `main`, weekly | CodeQL for Swift. |
 | `security.yml` | pull requests, pushes to `main`, weekly | Gitleaks and Trivy. |
+| `store-screenshots.yml` | manual run | App Store screenshots in English and German from the synthetic camera. |
+| `pages.yml` | pushes to `main` that change `docs/` | Publishes the website in `docs/` to GitHub Pages. |
 
 Actions are pinned to commit SHAs with a version comment.
 

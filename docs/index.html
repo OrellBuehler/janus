@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Janus: both cameras, one take</title>
+<meta name="description" content="Janus is a native iPhone camera app that records the front and back camera at the same time, as picture in picture, side by side or stacked.">
+<meta property="og:title" content="Janus: both cameras, one take">
+<meta property="og:description" content="A native iPhone camera app that records the front and back camera at the same time.">
+<meta property="og:image" content="https://orellbuehler.github.io/janus/assets/icon.png">
+<link rel="icon" type="image/png" href="assets/icon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="nav">
+  <a class="brand" href="#top" aria-label="Janus">
+    <svg viewBox="0 0 256 256" width="30" height="30" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M187.56 126.11A84 84 0 1 0 126.11 187.56A58 58 0 0 1 187.56 126.11zM62 106a44 44 0 1 0 88 0a44 44 0 1 0 -88 0z"/><path fill="var(--front)" fill-rule="evenodd" d="M140 184a44 44 0 1 0 88 0a44 44 0 1 0 -88 0zM167 184a17 17 0 1 0 34 0a17 17 0 1 0 -34 0z"/></svg>
+    <span>Janus</span>
+  </a>
+  <nav>
+    <a href="#layouts">Layouts</a>
+    <a href="#saving">Saving</a>
+    <a href="#formats">Formats</a>
+    <a href="#inside">Inside</a>
+    <a class="gh" href="https://github.com/OrellBuehler/janus">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+
+<section class="hero">
+  <div class="hero-copy">
+    <p class="status"><span class="dot"></span>In development · iPhone 15 Pro and newer · iOS 26</p>
+    <h1>Both cameras.<br>One take.</h1>
+    <p class="lead">Janus records what you see and how you look at it, at the same moment. Picture in picture, side by side or stacked, and you can rearrange the frame while the recording runs.</p>
+    <div class="legend">
+      <span><i class="sw back"></i>Back camera</span>
+      <span><i class="sw front"></i>Front camera</span>
+    </div>
+    <p class="try">This phone is live. Drag the small picture, double-tap to swap the cameras, or pick a layout.</p>
+  </div>
+
+  <div class="stage" id="layouts">
+    <div class="phone">
+      <div class="screen" id="screen" role="application" aria-label="Interactive layout demo">
+        <div class="feed" id="feed-back" data-cam="back"></div>
+        <div class="feed" id="feed-front" data-cam="front"></div>
+        <div class="divider" id="divider"><span></span></div>
+        <div class="badge" id="badge">1080p 30 · SDR · Dual</div>
+        <div class="timer" id="timer" hidden>00:00</div>
+        <button class="shutter" id="shutter" type="button" aria-label="Start recording"><span></span></button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="seg" role="group" aria-label="Layout">
+        <button type="button" data-preset="pip" class="on">Picture in picture</button>
+        <button type="button" data-preset="sideBySide">Side by side</button>
+        <button type="button" data-preset="topBottom">Top and bottom</button>
+      </div>
+      <button type="button" class="swap" id="swap">Swap cameras</button>
+      <div class="code">
+        <p class="code-title"><span>layout state</span><em id="rec-flag">not recording</em></p>
+        <pre id="state"></pre>
+        <p class="code-title second"><span>layout events in the sidecar</span></p>
+        <pre id="events" class="events">Press the red button, then move things.
+Every change is written down with its time.</pre>
+      </div>
+      <p class="note">The pictures are drawings, not app footage. The state shown is a shortened form of what the app keeps.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="saving">
+  <div class="head">
+    <h2>Decide the frame now, or later</h2>
+    <p>Two ways to save a recording. Pick per recording what matters more: a file that is ready to send, or the freedom to change your mind.</p>
+  </div>
+  <div class="modes">
+    <article class="mode">
+      <div class="flow">
+        <div class="streams"><span class="chip back">back</span><span class="chip front">front</span></div>
+        <div class="pipe one"><i></i><i></i></div>
+        <div class="files"><span class="file">Janus_0007.mov</span></div>
+      </div>
+      <h3>One file</h3>
+      <p>Both cameras are composed live into a single HEVC video, exactly as the preview showed it. Ready to share the moment you stop.</p>
+    </article>
+    <article class="mode">
+      <div class="flow">
+        <div class="streams"><span class="chip back">back</span><span class="chip front">front</span></div>
+        <div class="pipe two"><i></i><i></i></div>
+        <div class="files"><span class="file back">_back.mov</span><span class="file front">_front.mov</span><span class="file json">.json</span></div>
+      </div>
+      <h3>Two files and a sidecar</h3>
+      <p>Each camera keeps its own full-quality file. A small JSON file remembers every layout change with its time, so the same take can be put together again.</p>
+    </article>
+  </div>
+
+  <div class="recompose">
+    <div class="recompose-copy">
+      <h3>Same take, new frame</h3>
+      <p>Export a two-file recording as one video whenever you like: with the layout you used while filming, or with another one. The originals stay untouched.</p>
+      <div class="seg small" role="group" aria-label="Main camera for the export">
+        <button type="button" data-primary="back" class="on">Back as main</button>
+        <button type="button" data-primary="front">Front as main</button>
+      </div>
+    </div>
+    <div class="minis" id="minis">
+      <figure><div class="mini" data-preset="pip"></div><figcaption>As recorded</figcaption></figure>
+      <figure><div class="mini" data-preset="sideBySide"></div><figcaption>Side by side</figcaption></figure>
+      <figure><div class="mini" data-preset="topBottom"></div><figcaption>Top and bottom</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="formats">
+  <div class="head">
+    <h2>It asks the phone instead of guessing</h2>
+    <p>Running two cameras at once costs more than the hardware can always give. Janus measures on your device which combination of resolution, frame rate and colour depth fits, and takes the best one that does.</p>
+  </div>
+  <div class="probe">
+    <div class="ladder" id="ladder" aria-label="Example of a format measurement">
+      <div class="rung" data-cost="1.84"><span class="fmt">4K 60</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="1.31"><span class="fmt">4K 30</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="1.12"><span class="fmt">1080p 60</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="0.78"><span class="fmt">1080p 30</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <p class="limit">limit 1.0</p>
+    </div>
+    <div class="probe-copy">
+      <ul class="facts">
+        <li><b>Nothing is hard-coded.</b> The table of what works is measured once per device and system version, then remembered.</li>
+        <li><b>HDR when it fits.</b> 10-bit HLG is tried first; if both cameras cannot carry it together, the app falls back to SDR at the same size.</li>
+        <li><b>Settings that cannot work are greyed out</b> and say why, instead of failing after you tap record.</li>
+        <li><b>One camera, full power.</b> Single-camera mode reaches the formats that two cameras cannot.</li>
+      </ul>
+      <button type="button" class="swap" id="rerun">Run the example again</button>
+      <p class="note">Example with invented numbers. The real values come from your iPhone and show up under Settings → Diagnostics.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="head">
+    <h2>Made for the moments that go wrong</h2>
+  </div>
+  <div class="grid">
+    <article><span class="glyph heat"></span><h3>Gets warm, steps down</h3><p>When the phone heats up, Janus lowers the format in steps and tells you, instead of stopping the recording.</p></article>
+    <article><span class="glyph call"></span><h3>A call comes in</h3><p>Whatever interrupts the camera, the recording is closed properly. What you filmed up to then plays.</p></article>
+    <article><span class="glyph photo"></span><h3>Photos too</h3><p>One tap takes a picture with both cameras in the layout on screen.</p></article>
+    <article><span class="glyph lock"></span><h3>Stays on the phone</h3><p>No account, no tracking, no network code. Recordings go to the app's library and, if you allow it, to Photos.</p></article>
+  </div>
+</section>
+
+<section class="band" id="inside">
+  <div class="head">
+    <h2>Native all the way down</h2>
+    <p>Swift, UIKit, AVFoundation and Metal. No third-party code, so there is nothing between the sensor and the file that Apple did not ship or this repository does not contain.</p>
+  </div>
+  <ol class="pipeline">
+    <li><b>Capture</b><span>One multi-camera session, both sensors, buffers left in sensor orientation</span></li>
+    <li><b>Compose</b><span>A Metal shader places, crops, rotates and rounds each picture in its own colour encoding</span></li>
+    <li><b>Show</b><span>The same frame goes to the preview, so what you see is what is written</span></li>
+    <li><b>Write</b><span>HEVC in a .mov, 8-bit SDR or 10-bit HLG, with sound</span></li>
+  </ol>
+  <div class="numbers">
+    <div><b>0</b><span>dependencies</span></div>
+    <div><b>255</b><span>logic tests, run on Linux</span></div>
+    <div><b>1</b><span>layout model for preview, recording and export</span></div>
+    <div><b>2</b><span>languages: English and German</span></div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <p>Janus is open source under the MIT licence. <a href="https://github.com/OrellBuehler/janus">Source on GitHub</a> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/OrellBuehler/janus/issues">Support</a></p>
+  <p class="fine">Not yet on the App Store. iPhone is a trademark of Apple Inc.</p>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
