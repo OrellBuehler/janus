@@ -15,7 +15,11 @@
 "notice.thermal.warning" = "The phone is warm. The next recording uses a lower frame rate.";
 "notice.thermal.stepDown" = "The phone is hot. The format was lowered.";
 "notice.thermal.shutdown" = "The phone is too hot. The camera was stopped.";
-"notice.interrupted" = "Camera interrupted (%@). The recording was saved.";
+"notice.interrupted" = "The camera was interrupted.";
+"notice.stopped.thermal" = "Recording stopped: the phone is too hot. It was saved.";
+"notice.stopped.interrupted" = "Recording stopped: the camera was interrupted. It was saved.";
+"notice.stopped.lowStorage" = "Recording stopped: storage is almost full. It was saved.";
+"notice.stopped.failed" = "Recording stopped after an error. What was recorded was saved. (%@)";
 "notice.lowStorage" = "Not enough free storage.";
 "notice.failed" = "Something went wrong: %@";
 "notice.saved.photos" = "Saved to Photos.";

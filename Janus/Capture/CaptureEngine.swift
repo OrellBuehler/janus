@@ -3,12 +3,21 @@ import CoreImage
 import JanusKit
 import QuartzCore
 
+enum StopReason: Equatable {
+    case thermal
+    case interrupted
+    case lowStorage
+    case failed(String)
+}
+
 enum EngineNotice: Equatable {
     case thermalWarning
     case thermalStepDown
     case thermalShutdown
-    case interrupted(String)
+    case interrupted
     case lowStorage
+    /// A recording was ended by something other than the user; what was recorded is kept.
+    case stopped(StopReason)
     case failed(String)
     case saved(inPhotos: Bool)
     case photoSaved(inPhotos: Bool)
@@ -60,7 +69,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var ceiling = ThermalCeiling.none
     private var appliedCeiling = ThermalCeiling.none
     private var isConfiguring = false
+    private var needsConfigure = false
     private var isSuspended = false
+    private var stoppedForHeat = false
+    private var restarts = 0
     private var storageCheck = Date.distantPast
     private var settingsObserver: NSObjectProtocol?
 
@@ -141,11 +153,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.publish { $0.multiCamSupported = multiCam }
             if let cached = CapabilityCache.load() {
                 self.table = cached
+                self.table.replaceSingle(self.source.singleTable(camera: self.settings.singleCamera))
                 self.tableReady()
                 self.configure()
             } else {
+                guard self.recorder == nil, !self.isConfiguring else { return }
+                // The probe changes formats on the session: no frames and no recording until it is done.
+                self.isConfiguring = true
+                self.publish { $0.isReady = false }
                 let started = Date()
                 self.source.probe(singleCamera: self.settings.singleCamera) { table in
+                    self.isConfiguring = false
                     Diagnostics.shared.log(
                         "probe",
                         String(format: "capability probe took %.2f s", Date().timeIntervalSince(started))
@@ -170,18 +188,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         publish { $0.table = table }
     }
 
-    func suspend() {
+    /// `completion` runs once a running recording is finished and saved, so the caller can hold a background task.
+    func suspend(completion: (@Sendable () -> Void)? = nil) {
         queue.async {
             self.isSuspended = true
-            self.finishRecording(notice: .interrupted("background"))
+            self.finishRecording(reason: .interrupted, then: completion)
             self.source.stop(completion: nil)
         }
     }
 
     func resume() {
         queue.async {
-            guard self.isSuspended else { return }
+            guard self.isSuspended, !self.stoppedForHeat else { return }
             self.isSuspended = false
+            self.restarts = 0
             self.configure()
         }
     }
@@ -196,6 +216,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera
+            if new.singleCamera != old.singleCamera {
+                // The single-camera rows of the table belong to one camera.
+                self.table.replaceSingle(self.source.singleTable(camera: new.singleCamera))
+                CapabilityCache.save(self.table)
+                self.tableReady()
+            }
             if captureChanged, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
@@ -209,8 +235,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func configure(then completion: (@Sendable () -> Void)? = nil) {
-        guard !isConfiguring else { return }
+        guard !isConfiguring else {
+            needsConfigure = true
+            return
+        }
         isConfiguring = true
+        needsConfigure = false
         let mode: CaptureMode = source.isMultiCamSupported ? settings.mode : .single
         let wanted = settings.capture(for: mode)
         let back = source.formats(for: .back)
@@ -252,7 +282,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             } else if self.layout.isSingle {
                 self.layout = .preset(self.settings.defaultLayout, canvasAspect: self.canvas.aspect)
             }
-            let fellBack = entry.map { !wanted.rungs().contains($0.rung) || $0.range != wanted.dynamicRange } ?? false
+            let offLadder = entry.map { !wanted.rungs().contains($0.rung) } ?? false
+            let fellBack = offLadder || entry.map { $0.range != wanted.dynamicRange } ?? false
+            if offLadder, ceiling == .none {
+                // The stored combination does not work on this device any more: back to Auto.
+                var reset = wanted
+                reset.resolution = .auto
+                reset.frameRate = .auto
+                self.settings.setCapture(reset, for: mode)
+                let settings = self.settings
+                self.store.settings = settings
+            }
             let snapshotCanvas = self.canvas
             let orientation = self.orientation
             self.publish(notice: entry == nil ? .noFormat : nil) {
@@ -264,6 +304,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.orientation = orientation
             }
             completion?()
+            if self.needsConfigure, self.recorder == nil, !self.isSuspended {
+                self.configure()
+            }
         }
     }
 
@@ -282,7 +325,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             recorder.append(frame)
         }
         guard frame.camera == driver else { return }
+        restarts = 0
         render(at: frame.time)
+        if let failure = recorder?.failure {
+            Diagnostics.shared.log("record", "writer failed: \(failure)")
+            finishRecording(reason: .failed(failure))
+        }
         checkStorage()
     }
 
@@ -304,9 +352,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         case let .interrupted(reason):
             Diagnostics.shared.log("session", "interrupted: \(reason)")
             if recorder == nil {
-                publish(notice: .interrupted(reason))
+                publish(notice: .interrupted)
             } else {
-                finishRecording(notice: .interrupted(reason))
+                finishRecording(reason: .interrupted)
             }
         case .resumed:
             Diagnostics.shared.log("session", "interruption ended")
@@ -315,7 +363,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if recorder == nil {
                 publish(notice: .failed(message))
             } else {
-                finishRecording(notice: .failed(message))
+                finishRecording(reason: .failed(message))
+            }
+            // A runtime error leaves the session stopped: bring it back, but not in a loop.
+            if !isSuspended, restarts < 3 {
+                restarts += 1
+                configure()
             }
         case let .thermal(level):
             thermalChanged(level)
@@ -327,6 +380,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         thermal = level
         Diagnostics.shared.log("thermal", "system pressure \(level)")
         let action = ThermalGovernor.action(for: level)
+        if stoppedForHeat, action != .finalizeAndStop {
+            stoppedForHeat = false
+            isSuspended = false
+            configure()
+        }
         if let rung = active?.rung {
             ceiling = ThermalGovernor.ceiling(for: level, active: rung)
         }
@@ -342,10 +400,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 configure()
             }
         case .finalizeAndStop:
-            publish(notice: .thermalShutdown) { $0.thermal = level }
-            finishRecording(notice: .thermalShutdown)
+            let wasRecording = recorder != nil
+            publish(notice: wasRecording ? nil : .thermalShutdown) {
+                $0.thermal = level
+                $0.isReady = false
+            }
+            finishRecording(reason: .thermal)
             source.stop(completion: nil)
             isSuspended = true
+            stoppedForHeat = true
         }
     }
 
@@ -377,7 +440,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     func startRecording() {
         queue.async {
-            guard self.recorder == nil, !self.isConfiguring, self.active != nil else { return }
+            guard self.recorder == nil, !self.isConfiguring, !self.isSuspended, self.active != nil else { return }
             if self.ceiling != self.appliedCeiling {
                 self.configure { self.beginRecording() }
             } else {
@@ -387,7 +450,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     func stopRecording() {
-        queue.async { self.finishRecording(notice: nil) }
+        queue.async { self.finishRecording(reason: nil) }
     }
 
     private func rawFormat(for camera: CameraPosition, pair: FormatPair) -> VideoFormat? {
@@ -452,8 +515,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
-    private func finishRecording(notice: EngineNotice?) {
-        guard let recorder else { return }
+    private func finishRecording(reason: StopReason?, then completion: (@Sendable () -> Void)? = nil) {
+        guard let recorder else {
+            completion?()
+            return
+        }
         self.recorder = nil
         let library = library
         recorder.finish(queue: queue) { result in
@@ -467,24 +533,33 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.applyCanvas()
             let canvas = self.canvas
             let orientation = self.orientation
-            self.publish(notice: notice) {
+            // One notice per recording: why it stopped if the user did not stop it, else where it went.
+            var stopped = reason
+            if stopped == nil, let error = result.errors.first {
+                stopped = .failed(error)
+            }
+            let nothing = result.videos.isEmpty
+            let early: EngineNotice? = nothing
+                ? .failed(result.errors.first ?? "nothing recorded")
+                : stopped.map { .stopped($0) }
+            self.publish(notice: early) {
                 $0.isRecording = false
                 $0.recordingStart = nil
                 $0.droppedFrames = result.droppedFrames
                 $0.canvas = canvas
                 $0.orientation = orientation
             }
-            if result.videos.isEmpty {
+            if nothing {
                 library.removeIfEmpty(result.directory)
-                self.publish(notice: .failed(result.errors.first ?? "nothing recorded"))
+                completion?()
                 return
-            }
-            if let error = result.errors.first {
-                self.publish(notice: .failed(error))
             }
             library.notify()
             Library.saveToPhotos(result.videos, kind: .video) { saved in
-                self.publish(notice: .saved(inPhotos: saved))
+                if stopped == nil {
+                    self.publish(notice: .saved(inPhotos: saved))
+                }
+                completion?()
             }
             if self.ceiling != self.appliedCeiling, !self.isSuspended {
                 self.configure()
@@ -497,7 +572,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         storageCheck = Date()
         if StoragePolicy.mustStop(freeBytes: Library.freeBytes) {
             Diagnostics.shared.log("storage", "low storage, stopping")
-            finishRecording(notice: .lowStorage)
+            finishRecording(reason: .lowStorage)
         }
     }
 
@@ -523,7 +598,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func takePhoto() {
-        guard let active, latest[driver] != nil, let folder = try? library.newDirectory(kind: .photo) else { return }
+        guard let active, latest[driver] != nil, let folder = try? library.newDirectory(kind: .photo) else {
+            publish(notice: .failed("photo"))
+            return
+        }
         var written: [URL] = []
         func write(_ image: CIImage, suffix: String) {
             let url = folder.url.appendingPathComponent("\(folder.name)\(suffix).heic")
@@ -532,7 +610,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         }
         let layout = layout
-        if mode == .dual, settings.saveMode == .twoFiles, let back = latest[.back], let front = latest[.front] {
+        if mode == .dual, settings.saveMode == .twoFiles {
+            guard let back = latest[.back], let front = latest[.front] else {
+                library.removeIfEmpty(folder.url)
+                publish(notice: .failed("photo"))
+                return
+            }
             write(orientedImage(back), suffix: "_back")
             write(orientedImage(front), suffix: "_front")
             let sidecar = Sidecar(

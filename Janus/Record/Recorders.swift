@@ -27,6 +27,8 @@ protocol Recorder: AnyObject, Sendable {
     var setup: RecordingSetup { get }
     var isStarted: Bool { get }
     var droppedFrames: Int { get }
+    /// Set once a writer cannot go on: the engine then ends the recording and keeps what exists.
+    var failure: String? { get }
     func append(_ frame: CameraFrame)
     func append(_ audio: AudioSample)
     func record(_ layout: LayoutState, at time: CMTime)
@@ -61,7 +63,12 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     private let writers: [CameraPosition: VideoWriter]
     private var log: LayoutEventLog
     private var startTime: CMTime?
+    private var startFailure: String?
     private(set) var droppedFrames = 0
+
+    var failure: String? {
+        startFailure ?? writers.values.compactMap(\.error).first
+    }
 
     init(setup: RecordingSetup, formats: [CameraPosition: VideoFormat], layout: LayoutState) throws {
         self.setup = setup
@@ -82,7 +89,11 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         if startTime == nil {
             guard frame.camera == setup.driver else { return }
             for writer in writers.values {
-                try? writer.start(at: frame.time)
+                do {
+                    try writer.start(at: frame.time)
+                } catch {
+                    startFailure = String(describing: error)
+                }
             }
             startTime = frame.time
         }
@@ -163,6 +174,12 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     private(set) var droppedFrames = 0
     private var inFlight = 0
     private let maxInFlight = 3
+    private var startFailure: String?
+    private var isFinished = false
+
+    var failure: String? {
+        startFailure ?? writer.error
+    }
 
     init(setup: RecordingSetup) throws {
         self.setup = setup
@@ -198,6 +215,7 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
             do {
                 try writer.start(at: time)
             } catch {
+                startFailure = String(describing: error)
                 return nil
             }
         }
@@ -211,12 +229,14 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     func commit(_ buffer: CVPixelBuffer, at time: CMTime) {
         inFlight -= 1
+        guard !isFinished else { return }
         if !writer.append(buffer, at: time) {
             droppedFrames += 1
         }
     }
 
     func finish(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
+        isFinished = true
         let setup = setup
         let dropped = droppedFrames
         let count = writer.frameCount

@@ -43,6 +43,11 @@ public struct CapabilityTable: Codable, Hashable, Sendable {
         self.entries = entries
     }
 
+    /// The single-camera rows describe one camera: swap them when the user picks the other one.
+    public mutating func replaceSingle(_ single: [CapabilityEntry]) {
+        entries = entries.filter { $0.mode != .single } + single
+    }
+
     public func entry(mode: CaptureMode, range: DynamicRange, rung: Rung) -> CapabilityEntry? {
         entries.first { $0.mode == mode && $0.range == range && $0.rung == rung }
     }

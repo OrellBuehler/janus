@@ -60,6 +60,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var sessionMode: CaptureMode?
     private var sessionCamera: CameraPosition?
     private var outputs: [CameraPosition: AVCaptureVideoDataOutput] = [:]
+    /// Read by the sample delegate on the output queue while the session queue rebuilds: behind `stateLock`.
+    private var outputCameras: [ObjectIdentifier: CameraPosition] = [:]
+    private var pressure: [String: ThermalLevel] = [:]
+    private let stateLock = NSLock()
     private var audioOutput: AVCaptureAudioDataOutput?
     private var observers: [NSObjectProtocol] = []
     private var pressureObservers: [NSKeyValueObservation] = []
@@ -177,6 +181,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = false
             outputs[camera] = output
+            stateLock.withLock { outputCameras[ObjectIdentifier(output)] = camera }
         }
 
         if hasAudio, let microphone, let input = try? AVCaptureDeviceInput(device: microphone),
@@ -216,6 +221,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         observers = []
         pressureObservers = []
         outputs = [:]
+        stateLock.withLock {
+            outputCameras = [:]
+            pressure = [:]
+        }
         audioOutput = nil
         session = nil
         sessionMode = nil
@@ -259,9 +268,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             queue.async { self?.sink?.receive(.failed(text)) }
         })
         for device in devices.values {
-            pressureObservers.append(device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
-                let level = ThermalLevel(device.systemPressureState.level)
-                queue.async { self?.sink?.receive(.thermal(level)) }
+            let options: NSKeyValueObservingOptions = [.initial, .new]
+            pressureObservers.append(device.observe(\.systemPressureState, options: options) { [weak self] device, _ in
+                guard let self else { return }
+                // The hotter camera decides: one event stream for both.
+                let level = stateLock.withLock {
+                    self.pressure[device.uniqueID] = ThermalLevel(device.systemPressureState.level)
+                    return self.pressure.values.max() ?? .nominal
+                }
+                queue.async { self.sink?.receive(.thermal(level)) }
             })
         }
     }
@@ -386,7 +401,7 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
             return
         }
         guard
-            let camera = outputs.first(where: { $0.value === output })?.key,
+            let camera = stateLock.withLock({ outputCameras[ObjectIdentifier(output)] }),
             let buffer = CMSampleBufferGetImageBuffer(sampleBuffer)
         else { return }
         sink?.receive(CameraFrame(

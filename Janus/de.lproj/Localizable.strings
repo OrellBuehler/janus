@@ -15,7 +15,11 @@
 "notice.thermal.warning" = "Das iPhone ist warm. Die nächste Aufnahme nutzt eine tiefere Bildrate.";
 "notice.thermal.stepDown" = "Das iPhone ist heiss. Das Format wurde reduziert.";
 "notice.thermal.shutdown" = "Das iPhone ist zu heiss. Die Kamera wurde gestoppt.";
-"notice.interrupted" = "Kamera unterbrochen (%@). Die Aufnahme wurde gesichert.";
+"notice.interrupted" = "Die Kamera wurde unterbrochen.";
+"notice.stopped.thermal" = "Aufnahme gestoppt: Das iPhone ist zu heiss. Sie wurde gesichert.";
+"notice.stopped.interrupted" = "Aufnahme gestoppt: Die Kamera wurde unterbrochen. Sie wurde gesichert.";
+"notice.stopped.lowStorage" = "Aufnahme gestoppt: Der Speicher ist fast voll. Sie wurde gesichert.";
+"notice.stopped.failed" = "Aufnahme nach einem Fehler gestoppt. Das Aufgenommene wurde gesichert. (%@)";
 "notice.lowStorage" = "Zu wenig freier Speicher.";
 "notice.failed" = "Etwas ist schiefgelaufen: %@";
 "notice.saved.photos" = "In Fotos gesichert.";

@@ -65,6 +65,10 @@ final class VideoWriter: @unchecked Sendable {
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = false
+        if realTime {
+            // Fragments keep what was recorded playable when the app dies before the file is finished.
+            writer.movieFragmentInterval = CMTime(seconds: 4, preferredTimescale: 600)
+        }
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: format.settings)
         videoInput.expectsMediaDataInRealTime = realTime
         videoInput.transform = format.transform

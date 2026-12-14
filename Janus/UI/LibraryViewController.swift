@@ -215,6 +215,9 @@ final class LibraryViewController: UITableViewController {
         if FileManager.default.fileExists(atPath: export.path), !alreadyListed {
             urls.append(export)
         }
+        if let sidecar = item.sidecar {
+            urls.append(sidecar)
+        }
         let controller = UIActivityViewController(activityItems: urls, applicationActivities: nil)
         controller.popoverPresentationController?.sourceView = anchor
         controller.popoverPresentationController?.sourceRect = anchor.bounds

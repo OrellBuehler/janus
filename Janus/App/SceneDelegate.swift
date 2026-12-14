@@ -3,6 +3,7 @@ import UIKit
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var engine: CaptureEngine?
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
     func scene(_ scene: UIScene, willConnectTo _: UISceneSession, options _: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
@@ -18,7 +19,24 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidEnterBackground(_: UIScene) {
-        engine?.suspend()
+        // Finishing the file and saving it to Photos must not be cut off by suspension.
+        endBackgroundTask()
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "finish recording") { [weak self] in
+            Task { @MainActor [weak self] in self?.endBackgroundTask() }
+        }
+        guard let engine else {
+            endBackgroundTask()
+            return
+        }
+        engine.suspend { [weak self] in
+            Task { @MainActor [weak self] in self?.endBackgroundTask() }
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     func sceneWillEnterForeground(_: UIScene) {

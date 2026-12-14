@@ -54,6 +54,12 @@ final class CaptureViewController: UIViewController {
             self?.apply(snapshot)
         }
         requestAccessAndStart()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(recheckAccess),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
     }
 
     // MARK: Views
@@ -270,7 +276,11 @@ final class CaptureViewController: UIViewController {
         case .thermalWarning: L10n.tr("notice.thermal.warning")
         case .thermalStepDown: L10n.tr("notice.thermal.stepDown")
         case .thermalShutdown: L10n.tr("notice.thermal.shutdown")
-        case let .interrupted(reason): L10n.format("notice.interrupted", reason)
+        case .interrupted: L10n.tr("notice.interrupted")
+        case .stopped(.thermal): L10n.tr("notice.stopped.thermal")
+        case .stopped(.interrupted): L10n.tr("notice.stopped.interrupted")
+        case .stopped(.lowStorage): L10n.tr("notice.stopped.lowStorage")
+        case let .stopped(.failed(message)): L10n.format("notice.stopped.failed", message)
         case .lowStorage: L10n.tr("notice.lowStorage")
         case let .failed(message): L10n.format("notice.failed", message)
         case let .saved(inPhotos): L10n.tr(inPhotos ? "notice.saved.photos" : "notice.saved.app")
@@ -355,6 +365,13 @@ final class CaptureViewController: UIViewController {
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
         ])
         deniedView = container
+    }
+
+    @objc private func recheckAccess() {
+        guard let denied = deniedView, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        denied.removeFromSuperview()
+        deniedView = nil
+        requestMicrophoneThenStart()
     }
 
     @objc private func openSystemSettings() {
