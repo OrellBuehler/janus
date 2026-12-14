@@ -1,6 +1,7 @@
 import CoreVideo
 @testable import Janus
 import JanusKit
+import VideoToolbox
 import XCTest
 
 struct RGB: Equatable {
@@ -95,4 +96,30 @@ func temporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
+}
+
+enum Encoders {
+    static func hevc(main10: Bool = false) -> Bool {
+        var created: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: nil,
+            width: 320,
+            height: 180,
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: nil,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &created
+        )
+        guard status == noErr, let session = created else { return false }
+        defer { VTCompressionSessionInvalidate(session) }
+        guard main10 else { return true }
+        return VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_ProfileLevel,
+            value: kVTProfileLevel_HEVC_Main10_AutoLevel
+        ) == noErr
+    }
 }

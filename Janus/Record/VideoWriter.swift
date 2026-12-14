@@ -59,6 +59,7 @@ final class VideoWriter: @unchecked Sendable {
     private(set) var startTime: CMTime?
     private(set) var frameCount = 0
     private(set) var lastTime = CMTime.invalid
+    private var isFinished = false
 
     init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true) throws {
         self.url = url
@@ -68,6 +69,10 @@ final class VideoWriter: @unchecked Sendable {
         if realTime {
             // Fragments keep what was recorded playable when the app dies before the file is finished.
             writer.movieFragmentInterval = CMTime(seconds: 4, preferredTimescale: 600)
+        }
+        // Creating an input with settings the writer cannot apply raises an exception instead of an error.
+        guard writer.canApply(outputSettings: format.settings, forMediaType: .video) else {
+            throw VideoWriterError.cannotAddInput
         }
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: format.settings)
         videoInput.expectsMediaDataInRealTime = realTime
@@ -118,7 +123,7 @@ final class VideoWriter: @unchecked Sendable {
 
     @discardableResult
     func append(_ buffer: CVPixelBuffer, at time: CMTime) -> Bool {
-        guard let startTime, writer.status == .writing, time >= startTime else { return false }
+        guard !isFinished, let startTime, writer.status == .writing, time >= startTime else { return false }
         if lastTime.isValid, time <= lastTime { return false }
         guard videoInput.isReadyForMoreMediaData else { return false }
         guard adaptor.append(buffer, withPresentationTime: time) else { return false }
@@ -128,7 +133,7 @@ final class VideoWriter: @unchecked Sendable {
     }
 
     func append(audio sample: CMSampleBuffer) {
-        guard let audioInput, let startTime, writer.status == .writing else { return }
+        guard !isFinished, let audioInput, let startTime, writer.status == .writing else { return }
         guard CMSampleBufferGetPresentationTimeStamp(sample) >= startTime,
               audioInput.isReadyForMoreMediaData
         else { return }
@@ -171,6 +176,7 @@ final class VideoWriter: @unchecked Sendable {
             completion(.failure(message.map(VideoWriterError.failed) ?? VideoWriterError.notStarted))
             return
         }
+        isFinished = true
         videoInput.markAsFinished()
         audioInput?.markAsFinished()
         let writer = writer

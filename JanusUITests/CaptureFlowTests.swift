@@ -2,6 +2,11 @@ import XCTest
 
 @MainActor
 final class CaptureFlowTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
     private func launch(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-uitest", "-range", "sdr"] + extra
@@ -51,6 +56,7 @@ final class CaptureFlowTests: XCTestCase {
         let preview = app.otherElements["capture.preview"]
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
 
@@ -66,7 +72,9 @@ final class CaptureFlowTests: XCTestCase {
         let divider = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         divider.press(
             forDuration: 0.2,
-            thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+            thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.1
         )
         XCTAssertTrue(waitForValue(preview) { $0.contains("0.700") })
 
@@ -79,6 +87,7 @@ final class CaptureFlowTests: XCTestCase {
         let app = launch()
         let preview = app.otherElements["capture.preview"]
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
         let pip = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.83))
         pip.press(forDuration: 0.2, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.25)))
         XCTAssertTrue(waitForValue(preview) { $0.contains("front:0.040,") })

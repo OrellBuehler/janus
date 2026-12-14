@@ -76,6 +76,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testCompositedRecordingLandsInTheLibrary() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine { $0.dual.resolution = .hd720 }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
@@ -86,6 +87,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testTwoFileRecordingAndPhotosLandInTheLibrary() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine {
             $0.dual.resolution = .hd720
             $0.saveMode = .twoFiles

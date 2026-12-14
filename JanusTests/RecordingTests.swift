@@ -51,6 +51,10 @@ final class RecordingTests: XCTestCase {
     }
 
     private func recordComposited(range: DynamicRange, frames: Int = 30) throws -> RecordingResult {
+        try XCTSkipUnless(
+            Encoders.hevc(main10: range == .hlg),
+            "no HEVC encoder for \(range.rawValue) on this simulator"
+        )
         let directory = try temporaryDirectory()
         let recorder = try CompositedRecorder(setup: setup(directory, range: range))
         let compositor = try Compositor()
@@ -150,12 +154,13 @@ final class RecordingTests: XCTestCase {
                 layout.swap()
             }
             recorder.record(layout, at: time(frame))
-            usleep(8000)
+            usleep(33000)
         }
         return finish(recorder)
     }
 
     func testTwoFileRecordingIsAlignedAndHasASidecar() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let directory = try temporaryDirectory()
         let result = try recordTwoFiles(directory)
         XCTAssertEqual(result.errors, [])
@@ -176,6 +181,7 @@ final class RecordingTests: XCTestCase {
     }
 
     func testRecompositionReplaysTheRecordedLayoutOrANewOne() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let directory = try temporaryDirectory()
         let result = try recordTwoFiles(directory)
         let sidecar = try XCTUnwrap(result.sidecar)
