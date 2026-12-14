@@ -1,0 +1,98 @@
+import CoreVideo
+@testable import Janus
+import JanusKit
+import XCTest
+
+struct RGB: Equatable {
+    var red: Double
+    var green: Double
+    var blue: Double
+
+    static let backColor = RGB(red: 0.2, green: 0.4, blue: 0.8)
+    static let frontColor = RGB(red: 0.9, green: 0.5, blue: 0.2)
+    static let black = RGB(red: 0, green: 0, blue: 0)
+}
+
+enum TestBuffers {
+    static func solid(width: Int, height: Int, range: DynamicRange, color: RGB) throws -> CVPixelBuffer {
+        let buffer = try XCTUnwrap(PixelBuffers.make(width: width, height: height, range: range))
+        SyntheticPattern.solid(buffer, red: color.red, green: color.green, blue: color.blue)
+        return buffer
+    }
+
+    /// Left half one colour, right half another.
+    static func halves(width: Int, height: Int, range: DynamicRange, left: RGB, right: RGB) throws -> CVPixelBuffer {
+        let buffer = try XCTUnwrap(PixelBuffers.make(width: width, height: height, range: range))
+        let coding = ColorCoding(range: range)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        for plane in 0 ..< 2 {
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, plane))
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            let planeWidth = CVPixelBufferGetWidthOfPlane(buffer, plane)
+            for row in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, plane) {
+                for x in 0 ..< planeWidth {
+                    let color = x < planeWidth / 2 ? left : right
+                    let encoded = coding.encode(red: color.red, green: color.green, blue: color.blue)
+                    let samples = plane == 0 ? [encoded.luma] : [encoded.cb, encoded.cr]
+                    for (offset, sample) in samples.enumerated() {
+                        let value = UInt16((sample * 65535).rounded())
+                        let index = x * samples.count + offset
+                        let pointer = base + row * stride
+                        if range == .sdr {
+                            pointer.assumingMemoryBound(to: UInt8.self)[index] = UInt8(value >> 8)
+                        } else {
+                            pointer.assumingMemoryBound(to: UInt16.self)[index] = value
+                        }
+                    }
+                }
+            }
+        }
+        return buffer
+    }
+
+    /// The colour at a normalised position of a biplanar buffer.
+    static func color(in buffer: CVPixelBuffer, x: Double, y: Double) throws -> RGB {
+        let range = try XCTUnwrap(PixelBuffers.range(of: buffer))
+        let coding = ColorCoding(range: range)
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        func sample(plane: Int, component: Int, components: Int) throws -> Double {
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, plane))
+            let width = CVPixelBufferGetWidthOfPlane(buffer, plane)
+            let height = CVPixelBufferGetHeightOfPlane(buffer, plane)
+            let column = min(Int(x * Double(width)), width - 1)
+            let row = min(Int(y * Double(height)), height - 1)
+            let pointer = base + row * CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            let index = column * components + component
+            if range == .sdr {
+                return Double(pointer.assumingMemoryBound(to: UInt8.self)[index]) / 255
+            }
+            return Double(pointer.assumingMemoryBound(to: UInt16.self)[index]) / 65535
+        }
+        let decoded = try coding.decode(
+            luma: sample(plane: 0, component: 0, components: 1),
+            cb: sample(plane: 1, component: 0, components: 2),
+            cr: sample(plane: 1, component: 1, components: 2)
+        )
+        return RGB(red: decoded.red, green: decoded.green, blue: decoded.blue)
+    }
+}
+
+func assertColor(
+    _ actual: RGB,
+    _ expected: RGB,
+    accuracy: Double = 0.04,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    XCTAssertEqual(actual.red, expected.red, accuracy: accuracy, "red", file: file, line: line)
+    XCTAssertEqual(actual.green, expected.green, accuracy: accuracy, "green", file: file, line: line)
+    XCTAssertEqual(actual.blue, expected.blue, accuracy: accuracy, "blue", file: file, line: line)
+}
+
+func temporaryDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}

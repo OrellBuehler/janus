@@ -1,0 +1,115 @@
+import CoreVideo
+@testable import Janus
+import JanusKit
+import XCTest
+
+final class CompositorTests: XCTestCase {
+    private let canvas = Canvas(width: 360, height: 640)
+
+    private func render(
+        _ layout: LayoutState,
+        range: DynamicRange,
+        buffers: [CameraPosition: CVPixelBuffer],
+        turns: [CameraPosition: Int] = [:],
+        mirrorFront: Bool = false
+    ) throws -> CVPixelBuffer {
+        let compositor = try Compositor()
+        compositor.configure(canvas: canvas, range: range)
+        let output = try XCTUnwrap(PixelBuffers.make(width: canvas.width, height: canvas.height, range: range))
+        var request = RenderRequest(layout: layout, buffers: buffers)
+        request.turns = turns
+        request.mirrorFront = mirrorFront
+        request.output = output
+        XCTAssertTrue(compositor.render(request, wait: true))
+        return output
+    }
+
+    private func solids(_ range: DynamicRange) throws -> [CameraPosition: CVPixelBuffer] {
+        try [
+            .back: TestBuffers.solid(width: 320, height: 180, range: range, color: .backColor),
+            .front: TestBuffers.solid(width: 320, height: 180, range: range, color: .frontColor),
+        ]
+    }
+
+    private func checkPiP(_ range: DynamicRange) throws {
+        var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+        layout.panes[1].cornerRadius = 0
+        let output = try render(layout, range: range, buffers: solids(range))
+        let pip = layout.panes[1].frame
+        try assertColor(TestBuffers.color(in: output, x: 0.25, y: 0.25), .backColor)
+        try assertColor(TestBuffers.color(in: output, x: pip.center.x, y: pip.center.y), .frontColor)
+        try assertColor(TestBuffers.color(in: output, x: pip.x - 0.05, y: pip.center.y), .backColor)
+    }
+
+    func testPiPInSDR() throws {
+        try checkPiP(.sdr)
+    }
+
+    func testPiPInHLG() throws {
+        try checkPiP(.hlg)
+    }
+
+    func testRoundedCornerShowsThePaneBehind() throws {
+        var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+        layout.panes[1].cornerRadius = 0.3
+        let output = try render(layout, range: .sdr, buffers: solids(.sdr))
+        let pip = layout.panes[1].frame
+        try assertColor(TestBuffers.color(in: output, x: pip.x + 0.004, y: pip.y + 0.003), .backColor)
+        try assertColor(TestBuffers.color(in: output, x: pip.center.x, y: pip.center.y), .frontColor)
+    }
+
+    func testSplitLayoutsTileTheCanvas() throws {
+        let side = try render(.preset(.sideBySide), range: .sdr, buffers: solids(.sdr))
+        try assertColor(TestBuffers.color(in: side, x: 0.25, y: 0.5), .backColor)
+        try assertColor(TestBuffers.color(in: side, x: 0.75, y: 0.5), .frontColor)
+        var stacked = LayoutState.preset(.topBottom)
+        stacked.setDivider(0.3)
+        let top = try render(stacked, range: .sdr, buffers: solids(.sdr))
+        try assertColor(TestBuffers.color(in: top, x: 0.5, y: 0.15), .backColor)
+        try assertColor(TestBuffers.color(in: top, x: 0.5, y: 0.4), .frontColor)
+    }
+
+    func testSwapExchangesTheCameras() throws {
+        var layout = LayoutState.preset(.sideBySide)
+        layout.swap()
+        let output = try render(layout, range: .sdr, buffers: solids(.sdr))
+        try assertColor(TestBuffers.color(in: output, x: 0.25, y: 0.5), .frontColor)
+        try assertColor(TestBuffers.color(in: output, x: 0.75, y: 0.5), .backColor)
+    }
+
+    func testQuarterTurnPutsTheBufferLeftSideOnTop() throws {
+        let buffer = try TestBuffers.halves(width: 320, height: 180, range: .sdr, left: .backColor, right: .frontColor)
+        let output = try render(.single(.back), range: .sdr, buffers: [.back: buffer], turns: [.back: 1])
+        try assertColor(TestBuffers.color(in: output, x: 0.5, y: 0.2), .backColor)
+        try assertColor(TestBuffers.color(in: output, x: 0.5, y: 0.8), .frontColor)
+    }
+
+    func testMirrorFlipsOnlyTheFrontCamera() throws {
+        let halves = try TestBuffers.halves(width: 180, height: 320, range: .sdr, left: .backColor, right: .frontColor)
+        let plain = try render(.single(.front), range: .sdr, buffers: [.front: halves])
+        try assertColor(TestBuffers.color(in: plain, x: 0.2, y: 0.5), .backColor)
+        let mirrored = try render(.single(.front), range: .sdr, buffers: [.front: halves], mirrorFront: true)
+        try assertColor(TestBuffers.color(in: mirrored, x: 0.2, y: 0.5), .frontColor)
+        let back = try render(.single(.back), range: .sdr, buffers: [.back: halves], mirrorFront: true)
+        try assertColor(TestBuffers.color(in: back, x: 0.2, y: 0.5), .backColor)
+    }
+
+    func testMissingCameraLeavesItsPaneBlack() throws {
+        let buffers = try [CameraPosition.back: TestBuffers.solid(
+            width: 320,
+            height: 180,
+            range: .sdr,
+            color: .backColor
+        )]
+        let output = try render(.preset(.sideBySide), range: .sdr, buffers: buffers)
+        try assertColor(TestBuffers.color(in: output, x: 0.75, y: 0.5), .black)
+    }
+
+    func testSyntheticPatternIsReadable() throws {
+        let buffer = try XCTUnwrap(PixelBuffers.make(width: 360, height: 640, range: .hlg))
+        SyntheticPattern.fill(buffer, camera: .front, frame: 3)
+        let output = try render(.single(.front), range: .hlg, buffers: [.front: buffer])
+        let color = try TestBuffers.color(in: output, x: 0.9, y: 0.5)
+        XCTAssertGreaterThan(color.red, color.blue)
+    }
+}

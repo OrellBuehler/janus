@@ -1,0 +1,19 @@
+default_install_hook_types: [pre-commit]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: swiftformat
+        name: swiftformat
+        entry: bash -c 'command -v swiftformat >/dev/null 2>&1 && swiftformat --lint . || echo "swiftformat not installed, skipping"'
+        language: system
+        pass_filenames: false
+        types:
+          - swift
+
+      - id: gitleaks
+        name: gitleaks
+        entry: gitleaks protect --staged --verbose --redact
+        language: system
+        pass_filenames: false

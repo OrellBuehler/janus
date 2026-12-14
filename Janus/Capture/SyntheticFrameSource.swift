@@ -1,0 +1,221 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import JanusKit
+
+enum SyntheticPattern {
+    static func fill(_ buffer: CVPixelBuffer, camera: CameraPosition, frame: Int) {
+        guard let range = PixelBuffers.range(of: buffer) else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let coding = ColorCoding(range: range)
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let bar = (frame * 4) % max(width, 1)
+        let tint: (red: Double, green: Double, blue: Double) = camera == .back ? (0.25, 0.45, 0.85) : (0.95, 0.5, 0.25)
+
+        func write(plane: Int, row: Int, values: [UInt16]) {
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) else { return }
+            let pointer = base + row * CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            if range == .sdr {
+                let bytes = pointer.assumingMemoryBound(to: UInt8.self)
+                for (index, value) in values.enumerated() {
+                    bytes[index] = UInt8(value >> 8)
+                }
+            } else {
+                let words = pointer.assumingMemoryBound(to: UInt16.self)
+                for (index, value) in values.enumerated() {
+                    words[index] = value
+                }
+            }
+        }
+
+        func code(_ value: Double) -> UInt16 {
+            UInt16((value * 65535).rounded().clamped(0, 65535))
+        }
+
+        var lumaRow = [UInt16](repeating: 0, count: width)
+        var chromaRow = [UInt16](repeating: 0, count: (width / 2) * 2)
+        for x in 0 ..< width {
+            let shade = 0.35 + 0.65 * Double(x) / Double(max(width - 1, 1))
+            let inBar = abs(x - bar) < max(width / 40, 2)
+            let scale = inBar ? 1.0 : shade
+            let encoded = coding.encode(red: tint.red * scale, green: tint.green * scale, blue: tint.blue * scale)
+            lumaRow[x] = code(encoded.luma)
+            if x % 2 == 0, x / 2 < width / 2 {
+                chromaRow[x] = code(encoded.cb)
+                chromaRow[x + 1] = code(encoded.cr)
+            }
+        }
+        for row in 0 ..< height {
+            write(plane: 0, row: row, values: lumaRow)
+        }
+        for row in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, 1) {
+            write(plane: 1, row: row, values: chromaRow)
+        }
+    }
+
+    static func solid(_ buffer: CVPixelBuffer, red: Double, green: Double, blue: Double) {
+        guard let range = PixelBuffers.range(of: buffer) else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let encoded = ColorCoding(range: range).encode(red: red, green: green, blue: blue)
+        let values = [encoded.luma, encoded.cb, encoded.cr].map { UInt16(($0 * 65535).rounded().clamped(0, 65535)) }
+        for plane in 0 ..< 2 {
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) else { continue }
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            let width = CVPixelBufferGetWidthOfPlane(buffer, plane)
+            for row in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, plane) {
+                let pointer = base + row * stride
+                for x in 0 ..< width {
+                    let samples = plane == 0 ? [values[0]] : [values[1], values[2]]
+                    for (offset, value) in samples.enumerated() {
+                        let index = x * samples.count + offset
+                        if range == .sdr {
+                            pointer.assumingMemoryBound(to: UInt8.self)[index] = UInt8(value >> 8)
+                        } else {
+                            pointer.assumingMemoryBound(to: UInt16.self)[index] = value
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private extension Double {
+    func clamped(_ lower: Double, _ upper: Double) -> Double {
+        Swift.min(Swift.max(self, lower), upper)
+    }
+}
+
+/// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests.
+final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
+    weak var sink: FrameSink?
+    let isMultiCamSupported = true
+    let hasAudio = false
+
+    private let queue: DispatchQueue
+    private var timer: DispatchSourceTimer?
+    private var request: SourceRequest?
+    private var active: Candidate?
+    private var portrait = true
+
+    var orientation: SourceOrientation {
+        SourceOrientation(portrait: portrait)
+    }
+
+    private var frame = 0
+    private let longSide = 640
+    private let shortSide = 360
+
+    init(queue: DispatchQueue) {
+        self.queue = queue
+    }
+
+    func formats(for camera: CameraPosition) -> [FormatDescriptor] {
+        var formats: [FormatDescriptor] = []
+        for resolution in VideoResolution.allCases {
+            for depth in [PixelDepth.eight, .ten] {
+                let multiCam = resolution != .uhd4k
+                formats.append(FormatDescriptor(
+                    index: formats.count,
+                    width: resolution.width,
+                    height: resolution.height,
+                    minFrameRate: 1,
+                    maxFrameRate: resolution == .uhd4k && camera == .front ? 30 : 60,
+                    depth: depth,
+                    supportsHLG: depth == .ten,
+                    isMultiCamSupported: multiCam,
+                    fieldOfView: 70
+                ))
+            }
+        }
+        return formats
+    }
+
+    func probe(singleCamera: CameraPosition, completion: @escaping @Sendable (CapabilityTable) -> Void) {
+        let back = formats(for: .back)
+        let front = formats(for: .front)
+        var entries = singleTable(camera: singleCamera)
+        for range in DynamicRange.allCases {
+            for rung in Rung.ladder {
+                let candidate = FormatSelector.dualCandidates(rung: rung, range: range, back: back, front: front).first
+                let cost = candidate == nil ? nil : cost(of: rung)
+                let supported = (cost ?? 2) <= 1
+                entries.append(CapabilityEntry(
+                    mode: .dual,
+                    range: range,
+                    rung: rung,
+                    supported: supported,
+                    pair: supported ? candidate?.pair : nil,
+                    hardwareCost: cost,
+                    reason: candidate == nil ? "no format" : (supported ? nil : "hardware cost")
+                ))
+            }
+        }
+        let table = CapabilityTable(entries: entries)
+        queue.async { completion(table) }
+    }
+
+    private func cost(of rung: Rung) -> Double {
+        rung.resolution == .hd1080 && rung.frameRate == 60 ? 1.2 : 0.8
+    }
+
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void) {
+        queue.async {
+            self.timer?.cancel()
+            self.timer = nil
+            let candidate = request.plan.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
+            guard let candidate else {
+                completion(nil)
+                return
+            }
+            self.request = request
+            self.active = candidate
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now(), repeating: 1.0 / Double(candidate.pair.frameRate))
+            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.resume()
+            self.timer = timer
+            completion(CapabilityEntry(
+                mode: request.mode,
+                range: candidate.pair.range,
+                rung: candidate.rung,
+                supported: true,
+                pair: candidate.pair,
+                hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil
+            ))
+        }
+    }
+
+    func setPortrait(_ portrait: Bool) {
+        queue.async {
+            self.portrait = portrait
+            self.sink?.receive(.orientation(SourceOrientation(portrait: portrait)))
+        }
+    }
+
+    func stop(completion: (@Sendable () -> Void)?) {
+        queue.async {
+            self.timer?.cancel()
+            self.timer = nil
+            completion?()
+        }
+    }
+
+    private func tick() {
+        guard let request, let active, let sink else { return }
+        frame += 1
+        let time = CMClockGetTime(CMClockGetHostTimeClock())
+        let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
+        for camera in cameras {
+            let width = portrait ? shortSide : longSide
+            let height = portrait ? longSide : shortSide
+            guard let buffer = PixelBuffers.make(width: width, height: height, range: active.pair.range)
+            else { continue }
+            SyntheticPattern.fill(buffer, camera: camera, frame: frame)
+            sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
+        }
+    }
+}

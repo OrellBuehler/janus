@@ -1,0 +1,123 @@
+import Foundation
+
+public struct LayoutEvent: Codable, Hashable, Sendable {
+    public var time: Double
+    public var layout: LayoutState
+
+    public init(time: Double, layout: LayoutState) {
+        self.time = time
+        self.layout = layout
+    }
+}
+
+public struct SidecarFiles: Codable, Hashable, Sendable {
+    public var back: String
+    public var front: String
+
+    public init(back: String, front: String) {
+        self.back = back
+        self.front = front
+    }
+}
+
+public struct Sidecar: Codable, Hashable, Sendable {
+    public static let currentVersion = 1
+
+    public var version: Int
+    public var canvas: Canvas
+    public var dynamicRange: DynamicRange
+    public var frameRate: Int?
+    public var mirrorFront: Bool
+    public var files: SidecarFiles
+    public var layoutEvents: [LayoutEvent]
+
+    public init(
+        canvas: Canvas,
+        dynamicRange: DynamicRange,
+        frameRate: Int?,
+        mirrorFront: Bool = true,
+        files: SidecarFiles,
+        layoutEvents: [LayoutEvent]
+    ) {
+        version = Sidecar.currentVersion
+        self.canvas = canvas
+        self.dynamicRange = dynamicRange
+        self.frameRate = frameRate
+        self.mirrorFront = mirrorFront
+        self.files = files
+        self.layoutEvents = layoutEvents
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, canvas, dynamicRange, frameRate, mirrorFront, files, layoutEvents
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        guard version <= Sidecar.currentVersion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version,
+                in: container,
+                debugDescription: "sidecar version \(version) is newer than this app"
+            )
+        }
+        canvas = try container.decode(Canvas.self, forKey: .canvas)
+        dynamicRange = try container.decode(DynamicRange.self, forKey: .dynamicRange)
+        frameRate = try container.decodeIfPresent(Int.self, forKey: .frameRate)
+        mirrorFront = try container.decodeIfPresent(Bool.self, forKey: .mirrorFront) ?? true
+        files = try container.decode(SidecarFiles.self, forKey: .files)
+        layoutEvents = try container.decode([LayoutEvent].self, forKey: .layoutEvents)
+    }
+
+    public func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    public static func decode(_ data: Data) throws -> Sidecar {
+        try JSONDecoder().decode(Sidecar.self, from: data)
+    }
+
+    public func layout(at time: Double) -> LayoutState? {
+        var current = layoutEvents.first?.layout
+        for event in layoutEvents {
+            if event.time > time { break }
+            current = event.layout
+        }
+        return current
+    }
+}
+
+public struct LayoutEventLog: Sendable {
+    public private(set) var events: [LayoutEvent] = []
+    let frameDuration: Double
+
+    public init(frameRate: Int, initial: LayoutState) {
+        frameDuration = 1.0 / Double(max(frameRate, 1))
+        events = [LayoutEvent(time: 0, layout: initial)]
+    }
+
+    public mutating func record(_ layout: LayoutState, at time: Double) {
+        let time = max(time, 0)
+        guard let last = events.last else {
+            events = [LayoutEvent(time: time, layout: layout)]
+            return
+        }
+        guard last.layout != layout else { return }
+        if frameIndex(time) <= frameIndex(last.time) {
+            if events.count > 1, events[events.count - 2].layout == layout {
+                events.removeLast()
+            } else {
+                events[events.count - 1].layout = layout
+            }
+        } else {
+            events.append(LayoutEvent(time: time, layout: layout))
+        }
+    }
+
+    private func frameIndex(_ time: Double) -> Double {
+        (time / frameDuration + 1e-6).rounded(.down)
+    }
+}

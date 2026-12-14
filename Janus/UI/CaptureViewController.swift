@@ -1,0 +1,531 @@
+@preconcurrency import AVFoundation
+import JanusKit
+import UIKit
+
+final class CaptureViewController: UIViewController {
+    private enum Drag {
+        case pip
+        case divider
+        case crop(Int)
+    }
+
+    private let engine: CaptureEngine
+    private let previewView = PreviewView()
+    private let badge = UILabel()
+    private let badgeContainer = UIView()
+    private let timerLabel = UILabel()
+    private let noticeLabel = UILabel()
+    private let shutter = UIButton(type: .system)
+    private let photoButton = UIButton(type: .system)
+    private let libraryButton = UIButton(type: .system)
+    private let settingsButton = UIButton(type: .system)
+    private let controls = UIStackView()
+    private var deniedView: UIView?
+
+    private var snapshot = EngineSnapshot()
+    private var drag: Drag?
+    private var lastNoticeID = 0
+    private var timer: Timer?
+    private var noticeTask: Task<Void, Never>?
+
+    init(engine: CaptureEngine) {
+        self.engine = engine
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override var prefersStatusBarHidden: Bool {
+        true
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        buildPreview()
+        buildBadge()
+        buildControls()
+        buildGestures()
+        engine.setPreview(previewView.metalLayer)
+        engine.observe { [weak self] snapshot in
+            self?.apply(snapshot)
+        }
+        requestAccessAndStart()
+    }
+
+    // MARK: Views
+
+    private func buildPreview() {
+        previewView.translatesAutoresizingMaskIntoConstraints = false
+        previewView.isAccessibilityElement = true
+        previewView.accessibilityIdentifier = "capture.preview"
+        view.addSubview(previewView)
+        NSLayoutConstraint.activate([
+            previewView.topAnchor.constraint(equalTo: view.topAnchor),
+            previewView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            previewView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            previewView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    private func buildBadge() {
+        badgeContainer.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        badgeContainer.layer.cornerRadius = 12
+        badgeContainer.layer.cornerCurve = .continuous
+        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        badge.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        badge.textColor = .white
+        badge.accessibilityIdentifier = "capture.badge"
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.addSubview(badge)
+        view.addSubview(badgeContainer)
+
+        timerLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        timerLabel.textColor = .white
+        timerLabel.backgroundColor = UIColor.systemRed.withAlphaComponent(0.85)
+        timerLabel.textAlignment = .center
+        timerLabel.layer.cornerRadius = 6
+        timerLabel.layer.masksToBounds = true
+        timerLabel.isHidden = true
+        timerLabel.accessibilityIdentifier = "capture.timer"
+        timerLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(timerLabel)
+
+        noticeLabel.font = .preferredFont(forTextStyle: .footnote)
+        noticeLabel.textColor = .white
+        noticeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        noticeLabel.textAlignment = .center
+        noticeLabel.numberOfLines = 0
+        noticeLabel.layer.cornerRadius = 10
+        noticeLabel.layer.masksToBounds = true
+        noticeLabel.alpha = 0
+        noticeLabel.accessibilityIdentifier = "capture.notice"
+        noticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(noticeLabel)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            badgeContainer.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
+            badgeContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            badge.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 5),
+            badge.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -5),
+            badge.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 10),
+            badge.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -10),
+            timerLabel.topAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: 8),
+            timerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            timerLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
+            timerLabel.heightAnchor.constraint(equalToConstant: 26),
+            noticeLabel.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 8),
+            noticeLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            noticeLabel.widthAnchor.constraint(lessThanOrEqualTo: guide.widthAnchor, constant: -40),
+        ])
+    }
+
+    private func configure(_ button: UIButton, symbol: String, size: CGFloat, identifier: String, label: String) {
+        let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        button.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
+        button.tintColor = .white
+        button.accessibilityIdentifier = identifier
+        button.accessibilityLabel = label
+    }
+
+    private func buildControls() {
+        configure(
+            libraryButton,
+            symbol: "photo.on.rectangle",
+            size: 24,
+            identifier: "capture.library",
+            label: L10n.tr("capture.library")
+        )
+        configure(
+            photoButton,
+            symbol: "camera.circle",
+            size: 40,
+            identifier: "capture.photo",
+            label: L10n.tr("capture.photo")
+        )
+        configure(
+            shutter,
+            symbol: "record.circle",
+            size: 68,
+            identifier: "capture.shutter",
+            label: L10n.tr("capture.record")
+        )
+        configure(
+            settingsButton,
+            symbol: "gearshape",
+            size: 24,
+            identifier: "capture.settings",
+            label: L10n.tr("capture.settings")
+        )
+        shutter.tintColor = .systemRed
+        shutter.accessibilityValue = "idle"
+        libraryButton.addTarget(self, action: #selector(openLibrary), for: .touchUpInside)
+        photoButton.addTarget(self, action: #selector(takePhoto), for: .touchUpInside)
+        shutter.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
+        settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
+
+        controls.axis = .horizontal
+        controls.alignment = .center
+        controls.distribution = .equalSpacing
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        for button in [libraryButton, photoButton, shutter, settingsButton] {
+            controls.addArrangedSubview(button)
+        }
+        view.addSubview(controls)
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            controls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 28),
+            controls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -28),
+            controls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -12),
+            controls.heightAnchor.constraint(equalToConstant: 84),
+        ])
+    }
+
+    private func buildGestures() {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
+        pan.maximumNumberOfTouches = 1
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch))
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+        doubleTap.numberOfTapsRequired = 2
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
+        for recognizer in [pan, pinch, doubleTap, longPress] {
+            previewView.addGestureRecognizer(recognizer)
+        }
+    }
+
+    // MARK: State
+
+    private func apply(_ snapshot: EngineSnapshot) {
+        let wasRecording = self.snapshot.isRecording
+        self.snapshot = snapshot
+        if let active = snapshot.active {
+            previewView.configure(range: active.range)
+            let range = active.range == .hlg ? "HDR" : "SDR"
+            let mode = L10n.tr(snapshot.mode == .dual ? "capture.mode.dual" : "capture.mode.single")
+            var text = "\(active.rung.label) · \(range) · \(mode)"
+            if snapshot.thermal >= .serious {
+                text = "▲ " + text
+            }
+            badge.text = text
+        } else {
+            badge.text = L10n.tr(snapshot.isReady ? "capture.badge.none" : "capture.badge.starting")
+        }
+        badge.textColor = snapshot.thermal >= .serious || snapshot.fellBack ? .systemYellow : .white
+
+        if snapshot.isRecording != wasRecording {
+            let symbol = snapshot.isRecording ? "stop.circle" : "record.circle"
+            let configuration = UIImage.SymbolConfiguration(pointSize: 68, weight: .regular)
+            shutter.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
+            shutter.accessibilityValue = snapshot.isRecording ? "recording" : "idle"
+            settingsButton.isEnabled = !snapshot.isRecording
+            libraryButton.isEnabled = !snapshot.isRecording
+            timerLabel.isHidden = !snapshot.isRecording
+            timer?.invalidate()
+            timer = nil
+            if snapshot.isRecording {
+                updateTimer()
+                timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.updateTimer() }
+                }
+            }
+        }
+        shutter.isEnabled = snapshot.isReady
+        photoButton.isEnabled = snapshot.isReady
+        if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {
+            lastNoticeID = snapshot.noticeID
+            show(notice)
+        }
+        updatePreviewValue()
+    }
+
+    private func updateTimer() {
+        guard let start = snapshot.recordingStart else { return }
+        let seconds = Int(Date().timeIntervalSince(start))
+        timerLabel.text = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func updatePreviewValue() {
+        let layout = engine.layout
+        let frames = layout.panes.map { pane in
+            String(
+                format: "%@:%.3f,%.3f,%.3f,%.3f,%.2f",
+                pane.camera.rawValue,
+                pane.frame.x,
+                pane.frame.y,
+                pane.frame.width,
+                pane.frame.height,
+                pane.cropZoom
+            )
+        }
+        previewView.accessibilityValue = ([layout.preset.rawValue, layout.primary.rawValue] + frames)
+            .joined(separator: "|")
+    }
+
+    private func show(_ notice: EngineNotice) {
+        let text: String = switch notice {
+        case .thermalWarning: L10n.tr("notice.thermal.warning")
+        case .thermalStepDown: L10n.tr("notice.thermal.stepDown")
+        case .thermalShutdown: L10n.tr("notice.thermal.shutdown")
+        case let .interrupted(reason): L10n.format("notice.interrupted", reason)
+        case .lowStorage: L10n.tr("notice.lowStorage")
+        case let .failed(message): L10n.format("notice.failed", message)
+        case let .saved(inPhotos): L10n.tr(inPhotos ? "notice.saved.photos" : "notice.saved.app")
+        case let .photoSaved(inPhotos): L10n.tr(inPhotos ? "notice.photo.photos" : "notice.photo.app")
+        case .noFormat: L10n.tr("notice.noFormat")
+        }
+        noticeLabel.text = "  \(text)  "
+        noticeTask?.cancel()
+        UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 1 }
+        noticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self else { return }
+            UIView.animate(withDuration: 0.4) { self.noticeLabel.alpha = 0 }
+        }
+    }
+
+    // MARK: Permissions
+
+    private func requestAccessAndStart() {
+        if AppEnvironment.usesSyntheticCamera {
+            engine.start()
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            requestMicrophoneThenStart()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { granted in
+                Task { @MainActor [weak self] in
+                    if granted {
+                        self?.requestMicrophoneThenStart()
+                    } else {
+                        self?.showDenied()
+                    }
+                }
+            }
+        default:
+            showDenied()
+        }
+    }
+
+    private func requestMicrophoneThenStart() {
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                Task { @MainActor [weak self] in self?.engine.start() }
+            }
+        } else {
+            engine.start()
+        }
+    }
+
+    private func showDenied() {
+        guard deniedView == nil else { return }
+        let container = UIView()
+        container.backgroundColor = .black
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let label = UILabel()
+        label.text = L10n.tr("permission.camera.denied")
+        label.textColor = .white
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .body)
+        var configuration = UIButton.Configuration.filled()
+        configuration.title = L10n.tr("permission.openSettings")
+        let button = UIButton(configuration: configuration)
+        button.accessibilityIdentifier = "permission.openSettings"
+        button.addTarget(self, action: #selector(openSystemSettings), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [label, button])
+        stack.axis = .vertical
+        stack.spacing = 20
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(stack)
+        view.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: view.topAnchor),
+            container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
+        ])
+        deniedView = container
+    }
+
+    @objc private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    // MARK: Actions
+
+    @objc private func toggleRecording() {
+        if snapshot.isRecording {
+            engine.stopRecording()
+        } else {
+            engine.startRecording()
+        }
+    }
+
+    @objc private func takePhoto() {
+        engine.capturePhoto()
+        UIView.animate(withDuration: 0.08, animations: { self.previewView.alpha = 0.3 }, completion: { _ in
+            UIView.animate(withDuration: 0.15) { self.previewView.alpha = 1 }
+        })
+    }
+
+    @objc private func openSettings() {
+        let navigation = UINavigationController(rootViewController: SettingsViewController(engine: engine))
+        present(navigation, animated: true)
+    }
+
+    @objc private func openLibrary() {
+        let navigation = UINavigationController(rootViewController: LibraryViewController())
+        present(navigation, animated: true)
+    }
+
+    // MARK: Gestures
+
+    private var mapping: ViewMapping {
+        ViewMapping(
+            viewWidth: Double(previewView.bounds.width),
+            viewHeight: Double(previewView.bounds.height),
+            canvas: snapshot.canvas,
+            quarterTurns: snapshot.orientation.displayTurns
+        )
+    }
+
+    private func canvasPoint(_ recognizer: UIGestureRecognizer) -> LayoutPoint {
+        let location = recognizer.location(in: previewView)
+        let size = previewView.bounds.size
+        guard size.width > 0, size.height > 0 else { return .center }
+        return mapping.canvasPoint(view: LayoutPoint(
+            x: Double(location.x / size.width),
+            y: Double(location.y / size.height)
+        ))
+    }
+
+    private var snapInsets: LayoutInsets {
+        guard snapshot.orientation.displayTurns == 0, previewView.bounds.height > 0 else { return .zero }
+        let rect = mapping.displayRect
+        let height = Double(previewView.bounds.height)
+        let top = Double(badgeContainer.frame.maxY) / height
+        let bottom = Double(previewView.bounds.height - controls.frame.minY) / height
+        return LayoutInsets(
+            top: max(0, (top - rect.y) / rect.height),
+            bottom: max(0, (bottom - rect.y) / rect.height)
+        )
+    }
+
+    private func update(_ change: (inout LayoutState) -> Void) {
+        var layout = engine.layout
+        change(&layout)
+        engine.layout = layout
+        updatePreviewValue()
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        guard snapshot.mode == .dual else { return }
+        let layout = engine.layout
+        switch recognizer.state {
+        case .began:
+            let point = canvasPoint(recognizer)
+            if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
+                drag = .pip
+            } else if layout.isNearDivider(point) {
+                drag = .divider
+            } else if let index = layout.paneIndex(at: point) {
+                drag = .crop(index)
+            } else {
+                drag = nil
+            }
+        case .changed:
+            let translation = recognizer.translation(in: previewView)
+            recognizer.setTranslation(.zero, in: previewView)
+            let size = previewView.bounds.size
+            guard size.width > 0, size.height > 0, let drag else { return }
+            let delta = mapping.canvasDelta(view: LayoutPoint(
+                x: Double(translation.x / size.width),
+                y: Double(translation.y / size.height)
+            ))
+            let point = canvasPoint(recognizer)
+            update { layout in
+                switch drag {
+                case .pip:
+                    layout.movePiP(by: delta)
+                case .divider:
+                    layout.setDivider(layout.preset == .sideBySide ? point.x : point.y)
+                case let .crop(index):
+                    guard layout.panes.indices.contains(index) else { return }
+                    let zoom = layout.panes[index].cropZoom
+                    let frame = layout.panes[index].frame
+                    layout.panCrop(paneAt: index, by: LayoutPoint(
+                        x: -delta.x / max(frame.width, 0.01) / zoom,
+                        y: -delta.y / max(frame.height, 0.01) / zoom
+                    ))
+                }
+            }
+        case .ended, .cancelled, .failed:
+            if case .pip? = drag {
+                let insets = snapInsets
+                let aspect = snapshot.canvas.aspect
+                update { $0.snapPiP(canvasAspect: aspect, insets: insets) }
+            }
+            drag = nil
+        default:
+            break
+        }
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        guard snapshot.mode == .dual, recognizer.state == .changed else { return }
+        let scale = Double(recognizer.scale)
+        recognizer.scale = 1
+        let point = canvasPoint(recognizer)
+        update { layout in
+            if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
+                layout.resizePiP(scale: scale)
+            } else if let index = layout.paneIndex(at: point) {
+                layout.zoomCrop(paneAt: index, scale: scale)
+            }
+        }
+    }
+
+    @objc private func handleDoubleTap() {
+        if snapshot.mode == .dual {
+            update { $0.swap() }
+        } else if !snapshot.isRecording {
+            SettingsStore.shared.update { $0.singleCamera = $0.singleCamera.other }
+        }
+    }
+
+    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began, snapshot.mode == .dual else { return }
+        let sheet = UIAlertController(
+            title: L10n.tr("capture.layout.title"),
+            message: nil,
+            preferredStyle: .actionSheet
+        )
+        let presets: [(LayoutPreset, String)] = [
+            (.pip, "capture.layout.pip"),
+            (.sideBySide, "capture.layout.sideBySide"),
+            (.topBottom, "capture.layout.topBottom"),
+        ]
+        let aspect = snapshot.canvas.aspect
+        for (preset, key) in presets {
+            let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
+                self?.update { $0.apply(preset, canvasAspect: aspect) }
+            }
+            action.accessibilityIdentifier = "layout.\(preset.rawValue)"
+            sheet.addAction(action)
+        }
+        sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
+        sheet.popoverPresentationController?.sourceView = previewView
+        present(sheet, animated: true)
+    }
+}

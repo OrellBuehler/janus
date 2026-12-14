@@ -1,0 +1,595 @@
+@preconcurrency import AVFoundation
+import CoreImage
+import JanusKit
+import QuartzCore
+
+enum EngineNotice: Equatable {
+    case thermalWarning
+    case thermalStepDown
+    case thermalShutdown
+    case interrupted(String)
+    case lowStorage
+    case failed(String)
+    case saved(inPhotos: Bool)
+    case photoSaved(inPhotos: Bool)
+    case noFormat
+}
+
+struct EngineSnapshot {
+    var isReady = false
+    var mode = CaptureMode.dual
+    var multiCamSupported = true
+    var active: CapabilityEntry?
+    var fellBack = false
+    var table = CapabilityTable()
+    var canvas = Canvas(width: 1080, height: 1920)
+    var orientation = SourceOrientation()
+    var isRecording = false
+    var recordingStart: Date?
+    var thermal = ThermalLevel.nominal
+    var droppedFrames = 0
+    var notice: EngineNotice?
+    var noticeID = 0
+}
+
+/// Owns the pipeline: frames in, composited preview out, recorders in between. Everything except the few
+/// lock-protected values (layout, preview layer, snapshot) is confined to `queue`.
+final class CaptureEngine: FrameSink, @unchecked Sendable {
+    let queue: DispatchQueue
+    let source: FrameSource
+    private let compositor: Compositor?
+    private let library: Library
+    private let store: SettingsStore
+    private let lock = NSLock()
+    private let imageContext = CIContext()
+
+    private var sharedLayout: LayoutState
+    private var previewLayer: CAMetalLayer?
+    private var sharedSnapshot = EngineSnapshot()
+    private var listener: (@MainActor @Sendable (EngineSnapshot) -> Void)?
+
+    private var settings: AppSettings
+    private var table = CapabilityTable()
+    private var active: CapabilityEntry?
+    private var mode = CaptureMode.dual
+    private var canvas = Canvas(width: 1080, height: 1920)
+    private var orientation = SourceOrientation()
+    private var latest: [CameraPosition: CameraFrame] = [:]
+    private var recorder: Recorder?
+    private var thermal = ThermalLevel.nominal
+    private var ceiling = ThermalCeiling.none
+    private var appliedCeiling = ThermalCeiling.none
+    private var isConfiguring = false
+    private var isSuspended = false
+    private var storageCheck = Date.distantPast
+    private var settingsObserver: NSObjectProtocol?
+
+    init(
+        source: FrameSource,
+        queue: DispatchQueue,
+        compositor: Compositor? = try? Compositor(),
+        library: Library = .shared,
+        store: SettingsStore = .shared
+    ) {
+        self.source = source
+        self.queue = queue
+        self.compositor = compositor
+        self.library = library
+        self.store = store
+        settings = store.settings
+        sharedLayout = .preset(store.settings.defaultLayout)
+        source.sink = self
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: SettingsStore.didChange,
+            object: store,
+            queue: nil
+        ) { [weak self] _ in
+            self?.settingsChanged()
+        }
+        if compositor == nil {
+            Diagnostics.shared.log("render", "no Metal compositor")
+        }
+    }
+
+    deinit {
+        if let settingsObserver {
+            NotificationCenter.default.removeObserver(settingsObserver)
+        }
+    }
+
+    // MARK: Shared with the main thread
+
+    var layout: LayoutState {
+        get { lock.withLock { sharedLayout } }
+        set { lock.withLock { sharedLayout = newValue } }
+    }
+
+    var snapshot: EngineSnapshot {
+        lock.withLock { sharedSnapshot }
+    }
+
+    func setPreview(_ layer: CAMetalLayer?) {
+        lock.withLock { previewLayer = layer }
+    }
+
+    func observe(_ listener: @escaping @MainActor @Sendable (EngineSnapshot) -> Void) {
+        lock.withLock { self.listener = listener }
+        let snapshot = snapshot
+        Task { @MainActor in listener(snapshot) }
+    }
+
+    private func publish(notice: EngineNotice? = nil, _ change: (inout EngineSnapshot) -> Void = { _ in }) {
+        let (snapshot, listener) = lock.withLock {
+            change(&sharedSnapshot)
+            if let notice {
+                sharedSnapshot.notice = notice
+                sharedSnapshot.noticeID += 1
+            }
+            return (sharedSnapshot, self.listener)
+        }
+        if let listener {
+            Task { @MainActor in listener(snapshot) }
+        }
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        queue.async {
+            self.isSuspended = false
+            let multiCam = self.source.isMultiCamSupported
+            self.publish { $0.multiCamSupported = multiCam }
+            if let cached = CapabilityCache.load() {
+                self.table = cached
+                self.tableReady()
+                self.configure()
+            } else {
+                let started = Date()
+                self.source.probe(singleCamera: self.settings.singleCamera) { table in
+                    Diagnostics.shared.log(
+                        "probe",
+                        String(format: "capability probe took %.2f s", Date().timeIntervalSince(started))
+                    )
+                    self.table = table
+                    CapabilityCache.save(table)
+                    self.tableReady()
+                    self.configure()
+                }
+            }
+        }
+    }
+
+    private func tableReady() {
+        Diagnostics.shared.set(
+            table: table,
+            back: source.formats(for: .back),
+            front: source.formats(for: .front),
+            multiCam: source.isMultiCamSupported
+        )
+        let table = table
+        publish { $0.table = table }
+    }
+
+    func suspend() {
+        queue.async {
+            self.isSuspended = true
+            self.finishRecording(notice: .interrupted("background"))
+            self.source.stop(completion: nil)
+        }
+    }
+
+    func resume() {
+        queue.async {
+            guard self.isSuspended else { return }
+            self.isSuspended = false
+            self.configure()
+        }
+    }
+
+    private func settingsChanged() {
+        queue.async {
+            let old = self.settings
+            self.settings = self.store.settings
+            let new = self.settings
+            if new.defaultLayout != old.defaultLayout, self.mode == .dual {
+                self.layout = .preset(new.defaultLayout, primary: self.layout.primary, canvasAspect: self.canvas.aspect)
+            }
+            let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
+                || new.singleCamera != old.singleCamera
+            if captureChanged, self.recorder == nil, !self.isSuspended {
+                self.configure()
+            }
+        }
+    }
+
+    // MARK: Configuration
+
+    private var driver: CameraPosition {
+        mode == .dual ? .back : settings.singleCamera
+    }
+
+    private func configure(then completion: (@Sendable () -> Void)? = nil) {
+        guard !isConfiguring else { return }
+        isConfiguring = true
+        let mode: CaptureMode = source.isMultiCamSupported ? settings.mode : .single
+        let wanted = settings.capture(for: mode)
+        let back = source.formats(for: .back)
+        let front = source.formats(for: .front)
+        let ceiling = ceiling
+        func plan(_ settings: CaptureSettings, _ ceiling: ThermalCeiling) -> [Candidate] {
+            FormatSelector.plan(
+                settings: settings,
+                mode: mode,
+                singleCamera: self.settings.singleCamera,
+                back: back,
+                front: front,
+                ceiling: ceiling
+            )
+        }
+        let fallback = CaptureSettings(dynamicRange: wanted.dynamicRange)
+        let candidates = plan(wanted, ceiling) + plan(fallback, ceiling) + plan(fallback, .none)
+        let request = SourceRequest(mode: mode, singleCamera: settings.singleCamera, plan: candidates)
+        latest = [:]
+        source.apply(request) { entry in
+            self.isConfiguring = false
+            self.mode = mode
+            self.active = entry
+            self.appliedCeiling = ceiling
+            self.orientation = self.source.orientation
+            Diagnostics.shared.set(active: entry)
+            if let entry {
+                let cost = entry.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
+                Diagnostics.shared.log(
+                    "format",
+                    "\(mode.rawValue) \(entry.rung.label) \(entry.range.rawValue) cost \(cost)"
+                )
+            } else {
+                Diagnostics.shared.log("format", "no usable format for \(mode.rawValue)")
+            }
+            self.applyCanvas()
+            if mode == .single {
+                self.layout = .single(self.settings.singleCamera)
+            } else if self.layout.isSingle {
+                self.layout = .preset(self.settings.defaultLayout, canvasAspect: self.canvas.aspect)
+            }
+            let fellBack = entry.map { !wanted.rungs().contains($0.rung) || $0.range != wanted.dynamicRange } ?? false
+            let snapshotCanvas = self.canvas
+            let orientation = self.orientation
+            self.publish(notice: entry == nil ? .noFormat : nil) {
+                $0.isReady = entry != nil
+                $0.mode = mode
+                $0.active = entry
+                $0.fellBack = fellBack
+                $0.canvas = snapshotCanvas
+                $0.orientation = orientation
+            }
+            completion?()
+        }
+    }
+
+    private func applyCanvas() {
+        guard let active else { return }
+        canvas = active.rung.resolution.canvas(portrait: orientation.portrait)
+        compositor?.configure(canvas: canvas, range: active.range)
+    }
+
+    // MARK: FrameSink
+
+    func receive(_ frame: CameraFrame) {
+        guard !isConfiguring, active != nil else { return }
+        latest[frame.camera] = frame
+        if let recorder, !(recorder is CompositedRecorder) {
+            recorder.append(frame)
+        }
+        guard frame.camera == driver else { return }
+        render(at: frame.time)
+        checkStorage()
+    }
+
+    func receive(_ audio: AudioSample) {
+        recorder?.append(audio)
+    }
+
+    func receive(_ event: SourceEvent) {
+        switch event {
+        case let .orientation(orientation):
+            guard recorder == nil, orientation != self.orientation else { return }
+            self.orientation = orientation
+            applyCanvas()
+            let canvas = canvas
+            publish {
+                $0.orientation = orientation
+                $0.canvas = canvas
+            }
+        case let .interrupted(reason):
+            Diagnostics.shared.log("session", "interrupted: \(reason)")
+            if recorder == nil {
+                publish(notice: .interrupted(reason))
+            } else {
+                finishRecording(notice: .interrupted(reason))
+            }
+        case .resumed:
+            Diagnostics.shared.log("session", "interruption ended")
+        case let .failed(message):
+            Diagnostics.shared.log("session", "runtime error: \(message)")
+            if recorder == nil {
+                publish(notice: .failed(message))
+            } else {
+                finishRecording(notice: .failed(message))
+            }
+        case let .thermal(level):
+            thermalChanged(level)
+        }
+    }
+
+    private func thermalChanged(_ level: ThermalLevel) {
+        guard level != thermal else { return }
+        thermal = level
+        Diagnostics.shared.log("thermal", "system pressure \(level)")
+        let action = ThermalGovernor.action(for: level)
+        if let rung = active?.rung {
+            ceiling = ThermalGovernor.ceiling(for: level, active: rung)
+        }
+        switch action {
+        case .none:
+            ceiling = .none
+            publish { $0.thermal = level }
+        case .warn:
+            publish(notice: .thermalWarning) { $0.thermal = level }
+        case .stepDown:
+            publish(notice: .thermalStepDown) { $0.thermal = level }
+            if recorder == nil, ceiling != appliedCeiling {
+                configure()
+            }
+        case .finalizeAndStop:
+            publish(notice: .thermalShutdown) { $0.thermal = level }
+            finishRecording(notice: .thermalShutdown)
+            source.stop(completion: nil)
+            isSuspended = true
+        }
+    }
+
+    // MARK: Rendering
+
+    private func render(at time: CMTime) {
+        guard let compositor else { return }
+        let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
+        var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
+        request.mirrorFront = settings.mirrorFront
+        request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
+        if let layer {
+            request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
+        }
+        recorder?.record(layout, at: time)
+        if let composited = recorder as? CompositedRecorder, let output = composited.outputBuffer(at: time) {
+            request.output = output
+            let box = Unchecked(output)
+            let queue = queue
+            compositor.render(request) {
+                queue.async { composited.commit(box.value, at: time) }
+            }
+        } else {
+            compositor.render(request)
+        }
+    }
+
+    // MARK: Recording
+
+    func startRecording() {
+        queue.async {
+            guard self.recorder == nil, !self.isConfiguring, self.active != nil else { return }
+            if self.ceiling != self.appliedCeiling {
+                self.configure { self.beginRecording() }
+            } else {
+                self.beginRecording()
+            }
+        }
+    }
+
+    func stopRecording() {
+        queue.async { self.finishRecording(notice: nil) }
+    }
+
+    private func rawFormat(for camera: CameraPosition, pair: FormatPair) -> VideoFormat? {
+        guard let descriptor = pair.format(for: camera) else { return nil }
+        let turns = orientation.turns(for: camera)
+        return VideoFormat(
+            width: descriptor.width,
+            height: descriptor.height,
+            range: pair.range,
+            frameRate: pair.frameRate,
+            transform: CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2)
+        )
+    }
+
+    private func beginRecording() {
+        guard recorder == nil, let active, let pair = active.pair else { return }
+        let composited = mode == .dual && settings.saveMode == .composited
+        var formats: [CameraPosition: VideoFormat] = [:]
+        if !composited {
+            let cameras: [CameraPosition] = mode == .dual ? [.back, .front] : [settings.singleCamera]
+            for camera in cameras {
+                formats[camera] = rawFormat(for: camera, pair: pair)
+            }
+        }
+        let bitrates = composited
+            ? [StoragePolicy.bitrate(canvas: canvas, frameRate: pair.frameRate, range: pair.range)]
+            : formats.values.map(\.bitrate)
+        guard StoragePolicy.canStart(freeBytes: Library.freeBytes, bitrates: bitrates) else {
+            Diagnostics.shared.log("storage", "not enough free space to start")
+            publish(notice: .lowStorage)
+            return
+        }
+        do {
+            let folder = try library.newDirectory(kind: .video)
+            let setup = RecordingSetup(
+                name: folder.name,
+                directory: folder.url,
+                canvas: canvas,
+                range: pair.range,
+                frameRate: pair.frameRate,
+                audio: source.hasAudio,
+                mirrorFront: settings.mirrorFront,
+                driver: driver
+            )
+            if composited {
+                recorder = try CompositedRecorder(setup: setup)
+            } else {
+                recorder = try TwoFileRecorder(setup: setup, formats: formats, layout: layout)
+            }
+            Diagnostics.shared.log(
+                "record",
+                "start \(setup.name) \(composited ? "composited" : "raw") \(active.rung.label)"
+            )
+            publish {
+                $0.isRecording = true
+                $0.recordingStart = Date()
+                $0.droppedFrames = 0
+            }
+        } catch {
+            Diagnostics.shared.log("record", "cannot start: \(error)")
+            publish(notice: .failed(String(describing: error)))
+        }
+    }
+
+    private func finishRecording(notice: EngineNotice?) {
+        guard let recorder else { return }
+        self.recorder = nil
+        let library = library
+        recorder.finish(queue: queue) { result in
+            Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)
+            Diagnostics.shared.log(
+                "record",
+                "finished \(result.name): \(result.videos.count) file(s), frames \(result.frameCounts), "
+                    + "dropped \(result.droppedFrames), errors \(result.errors)"
+            )
+            self.orientation = self.source.orientation
+            self.applyCanvas()
+            let canvas = self.canvas
+            let orientation = self.orientation
+            self.publish(notice: notice) {
+                $0.isRecording = false
+                $0.recordingStart = nil
+                $0.droppedFrames = result.droppedFrames
+                $0.canvas = canvas
+                $0.orientation = orientation
+            }
+            if result.videos.isEmpty {
+                library.removeIfEmpty(result.directory)
+                self.publish(notice: .failed(result.errors.first ?? "nothing recorded"))
+                return
+            }
+            if let error = result.errors.first {
+                self.publish(notice: .failed(error))
+            }
+            library.notify()
+            Library.saveToPhotos(result.videos, kind: .video) { saved in
+                self.publish(notice: .saved(inPhotos: saved))
+            }
+            if self.ceiling != self.appliedCeiling, !self.isSuspended {
+                self.configure()
+            }
+        }
+    }
+
+    private func checkStorage() {
+        guard recorder != nil, Date().timeIntervalSince(storageCheck) > 2 else { return }
+        storageCheck = Date()
+        if StoragePolicy.mustStop(freeBytes: Library.freeBytes) {
+            Diagnostics.shared.log("storage", "low storage, stopping")
+            finishRecording(notice: .lowStorage)
+        }
+    }
+
+    // MARK: Photos
+
+    func capturePhoto() {
+        queue.async { self.takePhoto() }
+    }
+
+    private func orientedImage(_ frame: CameraFrame) -> CIImage {
+        let orientation: CGImagePropertyOrientation = switch self.orientation.turns(for: frame.camera) {
+        case 1: .right
+        case 2: .down
+        case 3: .left
+        default: .up
+        }
+        return CIImage(cvPixelBuffer: frame.buffer).oriented(orientation)
+    }
+
+    private func heic(_ image: CIImage) -> Data? {
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return imageContext.heifRepresentation(of: image, format: .RGBA8, colorSpace: colorSpace, options: [:])
+    }
+
+    private func takePhoto() {
+        guard let active, latest[driver] != nil, let folder = try? library.newDirectory(kind: .photo) else { return }
+        var written: [URL] = []
+        func write(_ image: CIImage, suffix: String) {
+            let url = folder.url.appendingPathComponent("\(folder.name)\(suffix).heic")
+            if let data = heic(image), (try? data.write(to: url, options: .atomic)) != nil {
+                written.append(url)
+            }
+        }
+        let layout = layout
+        if mode == .dual, settings.saveMode == .twoFiles, let back = latest[.back], let front = latest[.front] {
+            write(orientedImage(back), suffix: "_back")
+            write(orientedImage(front), suffix: "_front")
+            let sidecar = Sidecar(
+                canvas: canvas,
+                dynamicRange: .sdr,
+                frameRate: nil,
+                mirrorFront: settings.mirrorFront,
+                files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
+                layoutEvents: [LayoutEvent(time: 0, layout: layout)]
+            )
+            try? sidecar.encoded().write(to: folder.url.appendingPathComponent("\(folder.name).json"), options: .atomic)
+        } else if mode == .dual, let compositor, let output = PixelBuffers.make(
+            width: canvas.width,
+            height: canvas.height,
+            range: active.range
+        ) {
+            var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
+            request.mirrorFront = settings.mirrorFront
+            request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
+            request.output = output
+            compositor.render(request, wait: true)
+            write(CIImage(cvPixelBuffer: output), suffix: "")
+        } else if let frame = latest[driver] {
+            write(orientedImage(frame), suffix: "")
+        }
+        guard !written.isEmpty else {
+            library.removeIfEmpty(folder.url)
+            publish(notice: .failed("photo"))
+            return
+        }
+        Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
+        library.notify()
+        Library.saveToPhotos(written, kind: .photo) { saved in
+            self.publish(notice: .photoSaved(inPhotos: saved))
+        }
+    }
+}
+
+enum CapabilityCache {
+    private static var key: String {
+        let info = Bundle.main.infoDictionary
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "capabilities.\(Diagnostics.deviceModel).\(ProcessInfo.processInfo.operatingSystemVersionString).\(build)"
+    }
+
+    static func load() -> CapabilityTable? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(CapabilityTable.self, from: data)
+    }
+
+    static func save(_ table: CapabilityTable) {
+        if let data = try? JSONEncoder().encode(table) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}

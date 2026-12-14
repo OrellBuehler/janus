@@ -1,0 +1,220 @@
+@preconcurrency import AVFoundation
+@testable import Janus
+import JanusKit
+import XCTest
+
+final class RecordingTests: XCTestCase {
+    private let canvas = Canvas(width: 360, height: 640)
+    private let queue = DispatchQueue(label: "recording-tests")
+
+    private func setup(_ directory: URL, range: DynamicRange) -> RecordingSetup {
+        RecordingSetup(
+            name: "REC_0001",
+            directory: directory,
+            canvas: canvas,
+            range: range,
+            frameRate: 30,
+            audio: false,
+            mirrorFront: true,
+            driver: .back
+        )
+    }
+
+    private func time(_ frame: Int) -> CMTime {
+        CMTime(value: CMTimeValue(1000 + frame * 20), timescale: 600)
+    }
+
+    private func finish(_ recorder: Recorder) -> RecordingResult {
+        let done = expectation(description: "finished")
+        let box = ResultHolder()
+        recorder.finish(queue: queue) { result in
+            box.result = result
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 30)
+        return box.result ?? RecordingResult(
+            name: "",
+            directory: recorder.setup.directory,
+            videos: [],
+            sidecar: nil,
+            errors: ["no result"],
+            droppedFrames: 0,
+            frameCounts: []
+        )
+    }
+
+    private func videoSize(_ url: URL) async throws -> (size: CGSize, duration: Double, tracks: Int) {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        return try await (track.load(.naturalSize), asset.load(.duration).seconds, tracks.count)
+    }
+
+    private func recordComposited(range: DynamicRange, frames: Int = 30) throws -> RecordingResult {
+        let directory = try temporaryDirectory()
+        let recorder = try CompositedRecorder(setup: setup(directory, range: range))
+        let compositor = try Compositor()
+        compositor.configure(canvas: canvas, range: range)
+        let buffers = try [
+            CameraPosition.back: TestBuffers.solid(width: 320, height: 180, range: range, color: .backColor),
+            .front: TestBuffers.solid(width: 320, height: 180, range: range, color: .frontColor),
+        ]
+        for frame in 0 ..< frames {
+            var output: CVPixelBuffer?
+            for _ in 0 ..< 500 where output == nil {
+                output = recorder.outputBuffer(at: time(frame))
+                if output == nil {
+                    usleep(4000)
+                }
+            }
+            guard let output else {
+                if frame == 0 {
+                    throw XCTSkip("no HEVC encoder for \(range.rawValue) on this simulator")
+                }
+                continue
+            }
+            var request = RenderRequest(layout: .preset(.pip, canvasAspect: canvas.aspect), buffers: buffers)
+            request.output = output
+            compositor.render(request, wait: true)
+            recorder.commit(output, at: time(frame))
+        }
+        return finish(recorder)
+    }
+
+    func testCompositedRecordingInSDR() async throws {
+        let result = try recordComposited(range: .sdr)
+        XCTAssertEqual(result.errors, [])
+        let url = try XCTUnwrap(result.videos.first)
+        let video = try await videoSize(url)
+        XCTAssertEqual(video.size, CGSize(width: 360, height: 640))
+        XCTAssertEqual(video.duration, 1.0, accuracy: 0.15)
+        XCTAssertEqual(result.frameCounts, [30])
+    }
+
+    func testCompositedRecordingInHLG() async throws {
+        let result = try recordComposited(range: .hlg)
+        try XCTSkipIf(!result.errors.isEmpty, "10-bit HEVC is not available on this simulator: \(result.errors)")
+        let url = try XCTUnwrap(result.videos.first)
+        let video = try await videoSize(url)
+        XCTAssertEqual(video.size, CGSize(width: 360, height: 640))
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let descriptions = try await track.load(.formatDescriptions)
+        let description = try XCTUnwrap(descriptions.first)
+        let extensions = CMFormatDescriptionGetExtensions(description) as? [String: Any]
+        XCTAssertEqual(
+            extensions?[kCVImageBufferTransferFunctionKey as String] as? String,
+            kCVImageBufferTransferFunction_ITU_R_2100_HLG as String
+        )
+    }
+
+    func testCompositedFileShowsTheLayout() async throws {
+        let result = try recordComposited(range: .sdr, frames: 12)
+        let url = try XCTUnwrap(result.videos.first)
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
+        ])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        let sample = try XCTUnwrap(output.copyNextSampleBuffer())
+        let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        let pip = LayoutState.preset(.pip, canvasAspect: canvas.aspect).panes[1].frame
+        try assertColor(TestBuffers.color(in: buffer, x: 0.25, y: 0.25), .backColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: buffer, x: pip.center.x, y: pip.center.y), .frontColor, accuracy: 0.08)
+    }
+
+    private func recordTwoFiles(_ directory: URL) throws -> RecordingResult {
+        let format = VideoFormat(
+            width: 320,
+            height: 180,
+            range: .sdr,
+            frameRate: 30,
+            transform: CGAffineTransform(rotationAngle: .pi / 2)
+        )
+        var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+        let recorder = try TwoFileRecorder(
+            setup: setup(directory, range: .sdr),
+            formats: [.back: format, .front: format],
+            layout: layout
+        )
+        let back = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .backColor)
+        let front = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .frontColor)
+        for frame in 0 ..< 30 {
+            recorder.append(CameraFrame(camera: .front, buffer: front, time: time(frame)))
+            recorder.append(CameraFrame(camera: .back, buffer: back, time: time(frame)))
+            if frame == 15 {
+                layout.swap()
+            }
+            recorder.record(layout, at: time(frame))
+            usleep(8000)
+        }
+        return finish(recorder)
+    }
+
+    func testTwoFileRecordingIsAlignedAndHasASidecar() async throws {
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(result.videos.map(\.lastPathComponent), ["REC_0001_back.mov", "REC_0001_front.mov"])
+        XCTAssertEqual(result.frameCounts.count, 2)
+        XCTAssertEqual(result.frameCounts[0], 30)
+        XCTAssertGreaterThanOrEqual(result.frameCounts[1], 29)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(result.sidecar)))
+        XCTAssertEqual(sidecar.canvas, canvas)
+        XCTAssertEqual(sidecar.files.back, "REC_0001_back.mov")
+        XCTAssertEqual(sidecar.layoutEvents.count, 2)
+        XCTAssertEqual(sidecar.layoutEvents.first?.time, 0)
+        XCTAssertEqual(sidecar.layoutEvents.last?.layout.primary, .front)
+        let first = try await videoSize(result.videos[0])
+        let second = try await videoSize(result.videos[1])
+        XCTAssertEqual(first.duration, second.duration, accuracy: 0.05)
+        XCTAssertEqual(first.size, CGSize(width: 320, height: 180))
+    }
+
+    func testRecompositionReplaysTheRecordedLayoutOrANewOne() async throws {
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory)
+        let sidecar = try XCTUnwrap(result.sidecar)
+        let recorded = try await Recompositor.export(
+            sidecarURL: sidecar,
+            choice: .recorded,
+            output: directory.appendingPathComponent("recorded.mov")
+        )
+        let video = try await videoSize(recorded)
+        XCTAssertEqual(video.size, CGSize(width: 360, height: 640))
+        XCTAssertEqual(video.duration, 1.0, accuracy: 0.15)
+        let split = try await Recompositor.export(
+            sidecarURL: sidecar,
+            choice: .preset(.sideBySide, primary: .front),
+            output: directory.appendingPathComponent("split.mov")
+        )
+
+        let asset = AVURLAsset(url: split)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
+        ])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(XCTUnwrap(output.copyNextSampleBuffer())))
+        try assertColor(TestBuffers.color(in: buffer, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: buffer, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+    }
+
+    func testTransformTurnsRoundTrip() {
+        for turns in 0 ..< 4 {
+            let transform = CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2)
+            XCTAssertEqual(Recompositor.turns(from: transform), turns)
+        }
+    }
+}
+
+private final class ResultHolder: @unchecked Sendable {
+    var result: RecordingResult?
+}

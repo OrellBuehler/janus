@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- TestFlight and App Store distribution share this export method. -->
+	<key>method</key>
+	<string>app-store-connect</string>
+	<!-- Manual signing: the release workflow imports the Apple Distribution
+	     certificate (.p12) into a temporary keychain and installs the App Store
+	     provisioning profile before export. teamID is not stored here: the
+	     workflow injects it from the APPLE_TEAM_ID secret. The profile name must
+	     match the App Store profile for ch.orellbuehler.janus in the Apple
+	     Developer portal (stored in IOS_PROFILE_APP_BASE64). -->
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>Apple Distribution</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>ch.orellbuehler.janus</key>
+		<string>Janus App Store</string>
+	</dict>
+	<!-- The build number is set in CI (CURRENT_PROJECT_VERSION from the run
+	     number); don't let export rewrite it. -->
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>destination</key>
+	<string>export</string>
+</dict>
+</plist>

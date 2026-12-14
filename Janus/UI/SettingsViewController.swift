@@ -1,0 +1,503 @@
+import JanusKit
+import UIKit
+
+final class SettingsViewController: UITableViewController {
+    private enum Row {
+        case mode
+        case camera
+        case resolution
+        case frameRate
+        case dynamicRange
+        case saveMode
+        case layout
+        case mirror
+        case diagnostics
+        case version
+    }
+
+    private struct Group {
+        var header: String?
+        var footer: String?
+        var rows: [Row]
+    }
+
+    private struct Option {
+        var title: String
+        var isSelected: Bool
+        var reason: String?
+        var change: (inout AppSettings) -> Void
+    }
+
+    private let engine: CaptureEngine
+    private var groups: [Group] = []
+    private var observer: (any NSObjectProtocol)?
+
+    init(engine: CaptureEngine) {
+        self.engine = engine
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = L10n.tr("settings.title")
+        let done = UIBarButtonItem(
+            title: L10n.tr("settings.done"),
+            style: .done,
+            target: self,
+            action: #selector(doneTapped)
+        )
+        done.accessibilityIdentifier = "settings.done"
+        navigationItem.rightBarButtonItem = done
+        tableView.accessibilityIdentifier = "settings.table"
+        rebuild()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reload()
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: SettingsStore.didChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reload() }
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observer = nil
+    }
+
+    // MARK: Model
+
+    private var settings: AppSettings {
+        SettingsStore.shared.settings
+    }
+
+    private var activeMode: CaptureMode {
+        engine.snapshot.multiCamSupported ? settings.mode : .single
+    }
+
+    private var isRecording: Bool {
+        engine.snapshot.isRecording
+    }
+
+    private var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+
+    private func rebuild() {
+        let multiCam = engine.snapshot.multiCamSupported
+        var captureRows: [Row] = []
+        if multiCam {
+            captureRows.append(.mode)
+        }
+        if activeMode == .single {
+            captureRows.append(.camera)
+        }
+        var result: [Group] = []
+        if !captureRows.isEmpty {
+            let headerKey = multiCam ? "settings.section.mode" : "settings.section.camera"
+            result.append(Group(header: L10n.tr(headerKey), footer: nil, rows: captureRows))
+        }
+        result.append(Group(
+            header: L10n.tr("settings.section.video"),
+            footer: L10n.tr("settings.video.footer"),
+            rows: [.resolution, .frameRate, .dynamicRange]
+        ))
+        result.append(Group(
+            header: L10n.tr("settings.section.saving"),
+            footer: nil,
+            rows: [.saveMode, .layout, .mirror]
+        ))
+        result.append(Group(
+            header: L10n.tr("settings.section.about"),
+            footer: nil,
+            rows: [.diagnostics, .version]
+        ))
+        groups = result
+    }
+
+    private func reload() {
+        rebuild()
+        tableView.reloadData()
+    }
+
+    private func item(at indexPath: IndexPath) -> Row {
+        groups[indexPath.section].rows[indexPath.row]
+    }
+
+    private func isLocked(_ row: Row) -> Bool {
+        switch row {
+        case .mode, .camera, .resolution, .frameRate, .dynamicRange:
+            isRecording
+        case .saveMode, .layout, .mirror, .diagnostics, .version:
+            false
+        }
+    }
+
+    private func isSelectable(_ row: Row) -> Bool {
+        switch row {
+        case .mirror, .version:
+            false
+        case .mode, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics:
+            !isLocked(row)
+        }
+    }
+
+    // MARK: Labels
+
+    private func rowTitle(_ row: Row) -> String {
+        switch row {
+        case .mode: L10n.tr("settings.mode")
+        case .camera: L10n.tr("settings.camera")
+        case .resolution: L10n.tr("settings.resolution")
+        case .frameRate: L10n.tr("settings.frameRate")
+        case .dynamicRange: L10n.tr("settings.dynamicRange")
+        case .saveMode: L10n.tr("settings.saveMode")
+        case .layout: L10n.tr("settings.layout")
+        case .mirror: L10n.tr("settings.mirror")
+        case .diagnostics: L10n.tr("settings.diagnostics")
+        case .version: L10n.tr("settings.version")
+        }
+    }
+
+    private func identifier(_ row: Row) -> String {
+        switch row {
+        case .mode: "settings.mode"
+        case .camera: "settings.camera"
+        case .resolution: "settings.resolution"
+        case .frameRate: "settings.frameRate"
+        case .dynamicRange: "settings.dynamicRange"
+        case .saveMode: "settings.saveMode"
+        case .layout: "settings.layout"
+        case .mirror: "settings.mirror"
+        case .diagnostics: "settings.diagnostics"
+        case .version: "settings.version"
+        }
+    }
+
+    private func valueText(_ row: Row) -> String? {
+        let current = settings
+        let capture = current.capture(for: activeMode)
+        switch row {
+        case .mode: return label(current.mode)
+        case .camera: return label(current.singleCamera)
+        case .resolution: return label(capture.resolution)
+        case .frameRate: return label(capture.frameRate)
+        case .dynamicRange: return label(capture.dynamicRange)
+        case .saveMode: return label(current.saveMode)
+        case .layout: return label(current.defaultLayout)
+        case .version: return versionText
+        case .mirror, .diagnostics: return nil
+        }
+    }
+
+    private func label(_ value: CaptureMode) -> String {
+        switch value {
+        case .dual: L10n.tr("capture.mode.dual")
+        case .single: L10n.tr("capture.mode.single")
+        }
+    }
+
+    private func label(_ value: CameraPosition) -> String {
+        switch value {
+        case .back: L10n.tr("settings.camera.back")
+        case .front: L10n.tr("settings.camera.front")
+        }
+    }
+
+    private func label(_ value: ResolutionSetting) -> String {
+        guard let resolution = value.resolution else { return L10n.tr("settings.auto") }
+        return resolution.label
+    }
+
+    private func label(_ value: FrameRateSetting) -> String {
+        guard let rate = value.frameRate else { return L10n.tr("settings.auto") }
+        return L10n.format("settings.frameRate.value", rate)
+    }
+
+    private func label(_ value: DynamicRange) -> String {
+        switch value {
+        case .sdr: L10n.tr("settings.sdr")
+        case .hlg: L10n.tr("settings.hdr")
+        }
+    }
+
+    private func label(_ value: SaveMode) -> String {
+        switch value {
+        case .composited: L10n.tr("settings.saveMode.composited")
+        case .twoFiles: L10n.tr("settings.saveMode.twoFiles")
+        }
+    }
+
+    private func label(_ value: LayoutPreset) -> String {
+        switch value {
+        case .pip: L10n.tr("capture.layout.pip")
+        case .sideBySide: L10n.tr("capture.layout.sideBySide")
+        case .topBottom: L10n.tr("capture.layout.topBottom")
+        }
+    }
+
+    private func describe(_ capture: CaptureSettings) -> String {
+        var parts: [String] = []
+        if let resolution = capture.resolution.resolution {
+            parts.append(resolution.label)
+        }
+        if let rate = capture.frameRate.frameRate {
+            parts.append(parts.isEmpty ? label(capture.frameRate) : String(rate))
+        }
+        if capture.dynamicRange == .hlg || parts.isEmpty {
+            parts.append(label(capture.dynamicRange))
+        }
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: Options
+
+    private func options(for row: Row) -> [Option] {
+        let current = settings
+        let mode = activeMode
+        let capture = current.capture(for: mode)
+        let table = engine.snapshot.table
+        var result: [Option] = []
+        switch row {
+        case .mode:
+            for value in CaptureMode.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.mode == value,
+                    reason: nil,
+                    change: { $0.mode = value }
+                ))
+            }
+        case .camera:
+            for value in CameraPosition.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.singleCamera == value,
+                    reason: nil,
+                    change: { $0.singleCamera = value }
+                ))
+            }
+        case .resolution:
+            for value in ResolutionSetting.allCases {
+                var candidate = capture
+                candidate.resolution = value
+                result.append(videoOption(
+                    title: label(value),
+                    candidate: candidate,
+                    isAuto: value == .auto,
+                    isSelected: capture.resolution == value,
+                    mode: mode,
+                    table: table
+                ))
+            }
+        case .frameRate:
+            for value in FrameRateSetting.allCases {
+                var candidate = capture
+                candidate.frameRate = value
+                result.append(videoOption(
+                    title: label(value),
+                    candidate: candidate,
+                    isAuto: value == .auto,
+                    isSelected: capture.frameRate == value,
+                    mode: mode,
+                    table: table
+                ))
+            }
+        case .dynamicRange:
+            for value in DynamicRange.allCases {
+                var candidate = capture
+                candidate.dynamicRange = value
+                result.append(videoOption(
+                    title: label(value),
+                    candidate: candidate,
+                    isAuto: false,
+                    isSelected: capture.dynamicRange == value,
+                    mode: mode,
+                    table: table
+                ))
+            }
+        case .saveMode:
+            for value in SaveMode.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.saveMode == value,
+                    reason: nil,
+                    change: { $0.saveMode = value }
+                ))
+            }
+        case .layout:
+            for value in LayoutPreset.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.defaultLayout == value,
+                    reason: nil,
+                    change: { $0.defaultLayout = value }
+                ))
+            }
+        case .mirror, .diagnostics, .version:
+            break
+        }
+        return result
+    }
+
+    private func videoOption(
+        title: String,
+        candidate: CaptureSettings,
+        isAuto: Bool,
+        isSelected: Bool,
+        mode: CaptureMode,
+        table: CapabilityTable
+    ) -> Option {
+        var reason: String?
+        if !isAuto, !table.entries.isEmpty, !table.isSelectable(candidate, mode: mode) {
+            reason = unavailableReason(for: candidate, title: title, mode: mode)
+        }
+        return Option(
+            title: title,
+            isSelected: isSelected,
+            reason: reason,
+            change: { $0.setCapture(candidate, for: mode) }
+        )
+    }
+
+    private func unavailableReason(for candidate: CaptureSettings, title: String, mode: CaptureMode) -> String {
+        let combination = describe(candidate)
+        let isDual = mode == .dual
+        if combination == title {
+            return L10n.tr(isDual ? "settings.unavailable.dual" : "settings.unavailable.single")
+        }
+        let key = isDual ? "settings.unavailable.combo.dual" : "settings.unavailable.combo.single"
+        return L10n.format(key, combination)
+    }
+
+    private func presentChoices(for row: Row, at indexPath: IndexPath) {
+        let message = valueText(row).map { L10n.format("settings.current", $0) }
+        let sheet = UIAlertController(title: rowTitle(row), message: message, preferredStyle: .actionSheet)
+        for (index, option) in options(for: row).enumerated() {
+            var text = option.title
+            if let reason = option.reason {
+                text = L10n.format("settings.option.unavailable", option.title, reason)
+            }
+            let action = UIAlertAction(title: text, style: .default) { [weak self] _ in
+                self?.choose(row, index: index)
+            }
+            action.isEnabled = option.reason == nil
+            sheet.addAction(action)
+        }
+        sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = tableView
+            popover.sourceRect = tableView.rectForRow(at: indexPath)
+        }
+        present(sheet, animated: true)
+    }
+
+    private func choose(_ row: Row, index: Int) {
+        let list = options(for: row)
+        guard list.indices.contains(index), list[index].reason == nil else { return }
+        SettingsStore.shared.update(list[index].change)
+    }
+
+    // MARK: Actions
+
+    @objc private func doneTapped() {
+        dismiss(animated: true)
+    }
+
+    @objc private func mirrorChanged(_ sender: UISwitch) {
+        let value = sender.isOn
+        SettingsStore.shared.update { $0.mirrorFront = value }
+    }
+
+    private func makeMirrorSwitch() -> UISwitch {
+        let toggle = UISwitch()
+        toggle.isOn = settings.mirrorFront
+        toggle.accessibilityIdentifier = identifier(.mirror)
+        toggle.accessibilityLabel = rowTitle(.mirror)
+        toggle.addTarget(self, action: #selector(mirrorChanged(_:)), for: .valueChanged)
+        return toggle
+    }
+
+    // MARK: Table
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        groups.count
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        groups[section].rows.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        groups[section].header
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        groups[section].footer
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let row = item(at: indexPath)
+        let locked = isLocked(row)
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        var content = UIListContentConfiguration.valueCell()
+        content.text = rowTitle(row)
+        content.secondaryText = valueText(row)
+        if locked {
+            content.textProperties.color = .secondaryLabel
+            content.secondaryTextProperties.color = .tertiaryLabel
+            cell.accessibilityTraits.insert(.notEnabled)
+        }
+        cell.contentConfiguration = content
+        cell.accessibilityIdentifier = identifier(row)
+        if isSelectable(row) {
+            cell.selectionStyle = .default
+        } else {
+            cell.selectionStyle = .none
+        }
+        switch row {
+        case .diagnostics:
+            cell.accessoryType = .disclosureIndicator
+        case .mirror:
+            let toggle = makeMirrorSwitch()
+            toggle.isEnabled = !locked
+            cell.accessoryView = toggle
+        case .mode, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version:
+            break
+        }
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+        isSelectable(item(at: indexPath)) ? indexPath : nil
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let row = item(at: indexPath)
+        switch row {
+        case .diagnostics:
+            navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
+        case .mode, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout:
+            presentChoices(for: row, at: indexPath)
+        case .mirror, .version:
+            break
+        }
+    }
+}

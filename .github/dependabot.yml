@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # One PR for all action bumps. codeql-action/init and /analyze must move together.
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    groups:
+      github-actions:
+        patterns:
+          - '*'

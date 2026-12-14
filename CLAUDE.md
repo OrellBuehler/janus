@@ -1,0 +1,45 @@
+# Janus
+
+Native iOS dual-camera app: front and back camera at once, composited live with Metal. Swift 6 language mode, UIKit, iOS 26, iPhone only, no third-party dependencies. The README has the overview, CI and the release process.
+
+## Commands
+
+```bash
+cd JanusKit && ~/.local/share/swift-6.4/usr/bin/swift test   # pure logic, runs on Linux
+swiftformat .                                                # fix formatting; CI runs it with --lint
+python3 brand/build.py                                       # after changing the icon; CI runs --check
+```
+
+## The app is compile-gated by CI
+
+There is no Mac. Only `JanusKit` compiles locally. Push, then read the checks of `ios.yml`: `lint` and `core-tests` first, then `ios-build` (simulator and device SDK), then `ios-tests`. Failed tests upload `ios-test-results` (xcresult bundles).
+
+- Put every rule that needs no Apple framework into `JanusKit` and test it there. The app targets should only adapt AVFoundation, Metal and UIKit to it.
+- The pipeline classes (`CaptureEngine`, `Compositor`, recorders, frame sources) are `@unchecked Sendable` and confined to one serial queue. Do not add locks around queue-confined state; do not touch it from the main thread. What the main thread shares with the engine (layout, preview layer, snapshot) is behind the engine's lock.
+- `CVPixelBuffer` and `CMSampleBuffer` are not `Sendable`: wrap them (`CameraFrame`, `AudioSample`, `Unchecked`) before they cross a closure.
+- Split expressions the compiler cannot type-check in time; that failure shows up only in CI.
+
+## The camera only exists on a device
+
+The simulator has no camera, so `AppEnvironment.makeSource` gives the app `SyntheticFrameSource` there: two test patterns behind the same `FrameSource` protocol as `MultiCamFrameSource`. Everything after the source is tested in CI. What only a device can show (real formats, hardware cost, HDR in dual mode, rotation angles, thermal behaviour, interruptions) is checked by the user through a TestFlight build and the Diagnostics export. Say so when a change touches those parts.
+
+## Rules of the pipeline
+
+- Formats are never hard-coded. `FormatSelector.plan` orders candidates, the source applies the first whose `hardwareCost` is at most 1.
+- Camera buffers stay in sensor orientation. Rotation is a per-camera quarter-turn count applied in the shader (and as the track transform of a raw file), never `videoRotationAngle` on a data output.
+- One `LayoutState` (normalised 0 to 1) drives preview, composited recording, the sidecar and recomposition.
+- The compositor works on biplanar video-range YCbCr in and out (`420v` for SDR, `x420` for HLG) and composes in the signal's own encoding. `ColorCoding` in JanusKit and `Shaders.metal` must agree.
+- A recording always ends as a playable file: every path that stops capture goes through `CaptureEngine.finishRecording`.
+- The sidecar is a file format: new fields are optional when decoding, and a breaking change bumps `Sidecar.currentVersion`.
+
+## Strings
+
+English and German (`Janus/en.lproj`, `Janus/de.lproj`), always both, read through `L10n`. German uses Swiss spelling (ss, no eszett). No hardcoded UI text.
+
+## UI tests
+
+Launched with `-uitest` (default settings, empty library, no Photos access). They find elements by `accessibilityIdentifier`; `capture.preview` carries the layout as its accessibility value. Update the tests when an identifier changes.
+
+## Git
+
+Lowercase imperative commit messages, no attribution lines. Stage files by path. Signing material is gitignored and must never be committed.

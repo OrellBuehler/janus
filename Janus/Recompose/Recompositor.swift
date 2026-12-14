@@ -1,0 +1,166 @@
+@preconcurrency import AVFoundation
+import JanusKit
+
+enum LayoutChoice: Hashable {
+    case recorded
+    case preset(LayoutPreset, primary: CameraPosition)
+}
+
+enum RecompositorError: Error {
+    case noSidecar
+    case missingTrack
+    case cannotRead(String)
+    case noCompositor
+    case writer(String)
+}
+
+/// Turns a two-file recording into one composited file, with the recorded layout or a new one.
+enum Recompositor {
+    static func turns(from transform: CGAffineTransform) -> Int {
+        let angle = atan2(Double(transform.b), Double(transform.a))
+        return (Int((angle / (.pi / 2)).rounded()) % 4 + 4) % 4
+    }
+
+    static func export(
+        sidecarURL: URL,
+        choice: LayoutChoice,
+        output: URL,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws -> URL {
+        guard let data = try? Data(contentsOf: sidecarURL), let sidecar = try? Sidecar.decode(data) else {
+            throw RecompositorError.noSidecar
+        }
+        let directory = sidecarURL.deletingLastPathComponent()
+        let assets: [CameraPosition: AVURLAsset] = [
+            .back: AVURLAsset(url: directory.appendingPathComponent(sidecar.files.back)),
+            .front: AVURLAsset(url: directory.appendingPathComponent(sidecar.files.front)),
+        ]
+        var tracks: [CameraPosition: AVAssetTrack] = [:]
+        var turns: [CameraPosition: Int] = [:]
+        for (camera, asset) in assets {
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw RecompositorError.missingTrack
+            }
+            tracks[camera] = track
+            turns[camera] = try await Recompositor.turns(from: track.load(.preferredTransform))
+        }
+        guard
+            let backAsset = assets[.back], let frontAsset = assets[.front],
+            let backTrack = tracks[.back], let frontTrack = tracks[.front]
+        else {
+            throw RecompositorError.missingTrack
+        }
+        let duration = try await backAsset.load(.duration).seconds
+        let audioTrack = try await backAsset.loadTracks(withMediaType: .audio).first
+        let frameRate = sidecar.frameRate ?? 30
+
+        let pixelSettings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: sidecar.dynamicRange),
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ]
+        func videoOutput(_ track: AVAssetTrack, reader: AVAssetReader) throws -> AVAssetReaderTrackOutput {
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { throw RecompositorError.cannotRead("video output") }
+            reader.add(output)
+            return output
+        }
+        let backReader = try AVAssetReader(asset: backAsset)
+        let frontReader = try AVAssetReader(asset: frontAsset)
+        let backOutput = try videoOutput(backTrack, reader: backReader)
+        let frontOutput = try videoOutput(frontTrack, reader: frontReader)
+        var audioOutput: AVAssetReaderTrackOutput?
+        if let audioTrack {
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM]
+            let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
+            if backReader.canAdd(output) {
+                backReader.add(output)
+                audioOutput = output
+            }
+        }
+        guard backReader.startReading(), frontReader.startReading() else {
+            let message = backReader.error?.localizedDescription ?? frontReader.error?.localizedDescription ?? "start"
+            throw RecompositorError.cannotRead(message)
+        }
+
+        guard let compositor = try? Compositor(), let pool = PixelBufferPool(
+            canvas: sidecar.canvas,
+            range: sidecar.dynamicRange
+        )
+        else {
+            throw RecompositorError.noCompositor
+        }
+        compositor.configure(canvas: sidecar.canvas, range: sidecar.dynamicRange)
+        let format = VideoFormat(
+            width: sidecar.canvas.width,
+            height: sidecar.canvas.height,
+            range: sidecar.dynamicRange,
+            frameRate: frameRate
+        )
+        let writer = try VideoWriter(url: output, format: format, audio: audioOutput != nil, realTime: false)
+
+        let fixedLayout: LayoutState? = switch choice {
+        case .recorded: nil
+        case let .preset(preset, primary): LayoutState.preset(
+                preset,
+                primary: primary,
+                canvasAspect: sidecar.canvas.aspect
+            )
+        }
+        var front = frontOutput.copyNextSampleBuffer()
+        var nextFront = frontOutput.copyNextSampleBuffer()
+        var pendingAudio = audioOutput?.copyNextSampleBuffer()
+        var frames = 0
+
+        while let back = backOutput.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let time = CMSampleBufferGetPresentationTimeStamp(back)
+            while let candidate = nextFront, CMSampleBufferGetPresentationTimeStamp(candidate) <= time {
+                front = candidate
+                nextFront = frontOutput.copyNextSampleBuffer()
+            }
+            guard let backBuffer = CMSampleBufferGetImageBuffer(back), let target = pool.next() else { continue }
+            if !writer.isStarted {
+                try writer.start(at: time)
+            }
+            var buffers: [CameraPosition: CVPixelBuffer] = [.back: backBuffer]
+            if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
+                buffers[.front] = frontBuffer
+            }
+            let layout = fixedLayout ?? sidecar.layout(at: time.seconds) ?? .preset(
+                .pip,
+                canvasAspect: sidecar.canvas.aspect
+            )
+            var request = RenderRequest(layout: layout, buffers: buffers)
+            request.mirrorFront = sidecar.mirrorFront
+            request.turns = turns
+            request.output = target
+            compositor.render(request, wait: true)
+            guard writer.appendBlocking(target, at: time) else {
+                throw RecompositorError.writer(writer.error ?? "append failed")
+            }
+            frames += 1
+            while let audio = pendingAudio, CMSampleBufferGetPresentationTimeStamp(audio) <= time {
+                writer.appendBlocking(audio: audio)
+                pendingAudio = audioOutput?.copyNextSampleBuffer()
+            }
+            if duration > 0, frames % 10 == 0 {
+                progress(min(time.seconds / duration, 1))
+            }
+        }
+        while let audio = pendingAudio {
+            writer.appendBlocking(audio: audio)
+            pendingAudio = audioOutput?.copyNextSampleBuffer()
+        }
+        if backReader.status == .failed {
+            throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "read failed")
+        }
+
+        let result: Result<URL, Error> = await withCheckedContinuation { continuation in
+            writer.finish { continuation.resume(returning: $0) }
+        }
+        progress(1)
+        Diagnostics.shared.log("export", "recomposed \(frames) frames to \(output.lastPathComponent)")
+        return try result.get()
+    }
+}

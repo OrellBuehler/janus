@@ -1,0 +1,175 @@
+@preconcurrency import AVFoundation
+import JanusKit
+import VideoToolbox
+
+enum VideoWriterError: Error {
+    case cannotAddInput
+    case notStarted
+    case failed(String)
+}
+
+struct VideoFormat {
+    var width: Int
+    var height: Int
+    var range: DynamicRange
+    var frameRate: Int
+    var transform: CGAffineTransform = .identity
+
+    var bitrate: Int {
+        StoragePolicy.bitrate(canvas: Canvas(width: width, height: height), frameRate: frameRate, range: range)
+    }
+
+    var settings: [String: Any] {
+        let color: [String: Any] = switch range {
+        case .sdr:
+            [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ]
+        case .hlg:
+            [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+            ]
+        }
+        let profile = range == .hlg ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel
+        return [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoColorPropertiesKey: color,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoExpectedSourceFrameRateKey: frameRate,
+                AVVideoProfileLevelKey: profile as String,
+            ] as [String: Any],
+        ]
+    }
+}
+
+/// One HEVC .mov with an optional audio track. Not thread safe: use from one queue.
+final class VideoWriter: @unchecked Sendable {
+    let url: URL
+    private let writer: AVAssetWriter
+    private let videoInput: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private let audioInput: AVAssetWriterInput?
+    private(set) var startTime: CMTime?
+    private(set) var frameCount = 0
+    private(set) var lastTime = CMTime.invalid
+
+    init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true) throws {
+        self.url = url
+        try? FileManager.default.removeItem(at: url)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.shouldOptimizeForNetworkUse = false
+        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: format.settings)
+        videoInput.expectsMediaDataInRealTime = realTime
+        videoInput.transform = format.transform
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoInput, sourcePixelBufferAttributes: nil)
+        guard writer.canAdd(videoInput) else { throw VideoWriterError.cannotAddInput }
+        writer.add(videoInput)
+        if audio {
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 96000,
+            ]
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+            input.expectsMediaDataInRealTime = realTime
+            if writer.canAdd(input) {
+                writer.add(input)
+                audioInput = input
+            } else {
+                audioInput = nil
+            }
+        } else {
+            audioInput = nil
+        }
+    }
+
+    var isStarted: Bool {
+        startTime != nil
+    }
+
+    var isReady: Bool {
+        videoInput.isReadyForMoreMediaData
+    }
+
+    var error: String? {
+        writer.status == .failed ? (writer.error?.localizedDescription ?? "writer failed") : nil
+    }
+
+    func start(at time: CMTime) throws {
+        guard startTime == nil else { return }
+        guard writer.startWriting() else {
+            throw VideoWriterError.failed(writer.error?.localizedDescription ?? "cannot start writing")
+        }
+        writer.startSession(atSourceTime: time)
+        startTime = time
+    }
+
+    @discardableResult
+    func append(_ buffer: CVPixelBuffer, at time: CMTime) -> Bool {
+        guard let startTime, writer.status == .writing, time >= startTime else { return false }
+        if lastTime.isValid, time <= lastTime { return false }
+        guard videoInput.isReadyForMoreMediaData else { return false }
+        guard adaptor.append(buffer, withPresentationTime: time) else { return false }
+        lastTime = time
+        frameCount += 1
+        return true
+    }
+
+    func append(audio sample: CMSampleBuffer) {
+        guard let audioInput, let startTime, writer.status == .writing else { return }
+        guard CMSampleBufferGetPresentationTimeStamp(sample) >= startTime,
+              audioInput.isReadyForMoreMediaData
+        else { return }
+        audioInput.append(sample)
+    }
+
+    /// For offline writing: waits for the inputs instead of dropping.
+    func appendBlocking(_ buffer: CVPixelBuffer, at time: CMTime) -> Bool {
+        var waited = 0
+        while !videoInput.isReadyForMoreMediaData, writer.status == .writing, waited < 5000 {
+            usleep(2000)
+            waited += 2
+        }
+        return append(buffer, at: time)
+    }
+
+    func appendBlocking(audio sample: CMSampleBuffer) {
+        guard let audioInput else { return }
+        var waited = 0
+        while !audioInput.isReadyForMoreMediaData, writer.status == .writing, waited < 5000 {
+            usleep(2000)
+            waited += 2
+        }
+        append(audio: sample)
+    }
+
+    func finish(completion: @escaping @Sendable (Result<URL, Error>) -> Void) {
+        let url = url
+        guard startTime != nil, writer.status == .writing else {
+            let message = writer.error?.localizedDescription
+            if writer.status == .writing || writer.status == .unknown {
+                writer.cancelWriting()
+            }
+            completion(.failure(message.map(VideoWriterError.failed) ?? VideoWriterError.notStarted))
+            return
+        }
+        videoInput.markAsFinished()
+        audioInput?.markAsFinished()
+        let writer = writer
+        writer.finishWriting {
+            if writer.status == .completed {
+                completion(.success(url))
+            } else {
+                completion(.failure(VideoWriterError.failed(writer.error?.localizedDescription ?? "finish failed")))
+            }
+        }
+    }
+}

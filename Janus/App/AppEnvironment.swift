@@ -1,0 +1,58 @@
+import Foundation
+import JanusKit
+
+enum AppEnvironment {
+    static var arguments: [String] {
+        ProcessInfo.processInfo.arguments
+    }
+
+    static var isUITest: Bool {
+        arguments.contains("-uitest")
+    }
+
+    /// Not under test: the permission alert would block the run.
+    static var savesToPhotos: Bool {
+        !isUITest && NSClassFromString("XCTestCase") == nil
+    }
+
+    static var usesSyntheticCamera: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return arguments.contains("-synthetic")
+        #endif
+    }
+
+    static func value(after flag: String) -> String? {
+        guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1]
+    }
+
+    static func makeSource(queue: DispatchQueue) -> FrameSource {
+        if usesSyntheticCamera {
+            return SyntheticFrameSource(queue: queue)
+        }
+        return MultiCamFrameSource(outputQueue: queue)
+    }
+
+    /// UI tests start from a known state: default settings, an empty library, and the options they pass.
+    static func prepareForUITest() {
+        guard isUITest else { return }
+        CapabilityCache.clear()
+        for item in Library.shared.items() {
+            try? FileManager.default.removeItem(at: item.directory)
+        }
+        var settings = AppSettings()
+        if let raw = value(after: "-saveMode"), let mode = SaveMode(rawValue: raw) {
+            settings.saveMode = mode
+        }
+        if let raw = value(after: "-range"), let range = DynamicRange(rawValue: raw) {
+            settings.dual.dynamicRange = range
+            settings.single.dynamicRange = range
+        }
+        if let raw = value(after: "-layout"), let preset = LayoutPreset(rawValue: raw) {
+            settings.defaultLayout = preset
+        }
+        SettingsStore.shared.settings = settings
+    }
+}

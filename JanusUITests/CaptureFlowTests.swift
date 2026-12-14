@@ -1,0 +1,96 @@
+import XCTest
+
+@MainActor
+final class CaptureFlowTests: XCTestCase {
+    private func launch(_ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-range", "sdr"] + extra
+        app.launch()
+        return app
+    }
+
+    private func waitForValue(
+        _ element: XCUIElement,
+        timeout: TimeInterval = 20,
+        _ condition: @escaping (String) -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.exists, let value = element.value as? String, condition(value) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return false
+    }
+
+    private func waitForLabel(
+        _ element: XCUIElement,
+        timeout: TimeInterval = 20,
+        _ condition: @escaping (String) -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.exists, condition(element.label) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return false
+    }
+
+    func testLaunchShowsTheActiveFormat() {
+        let app = launch()
+        let badge = app.staticTexts["capture.badge"]
+        XCTAssertTrue(waitForLabel(badge) { $0.contains("1080p 30") && $0.contains("SDR") })
+        XCTAssertTrue(app.buttons["capture.shutter"].isEnabled)
+    }
+
+    func testGesturesChangeTheLayoutWhileRecording() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).doubleTap()
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|front") })
+
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).press(forDuration: 1.0)
+        let sideBySide = app.buttons["Side by side"]
+        XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
+        sideBySide.tap()
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("sideBySide|front") && $0.contains("0.500") })
+
+        let divider = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        divider.press(
+            forDuration: 0.2,
+            thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        )
+        XCTAssertTrue(waitForValue(preview) { $0.contains("0.700") })
+
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.notice"]) { $0.contains("Saved") })
+    }
+
+    func testPiPDragSnapsToACorner() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        let pip = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.83))
+        pip.press(forDuration: 0.2, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.25)))
+        XCTAssertTrue(waitForValue(preview) { $0.contains("front:0.040,") })
+    }
+
+    func testSettingsAndLibraryOpen() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["capture.settings"].waitForExistence(timeout: 20))
+        app.buttons["capture.settings"].tap()
+        XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
+        app.buttons["settings.done"].tap()
+        app.buttons["capture.library"].tap()
+        XCTAssertTrue(app.buttons["library.done"].waitForExistence(timeout: 10))
+    }
+}

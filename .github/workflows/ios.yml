@@ -1,0 +1,188 @@
+name: iOS Build & Test
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The same SwiftFormat version as the pre-commit hook expects locally.
+      - name: Install SwiftFormat
+        env:
+          SWIFTFORMAT_VERSION: 0.60.1
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/swiftformat.zip" \
+            "https://github.com/nicklockwood/SwiftFormat/releases/download/$SWIFTFORMAT_VERSION/swiftformat_linux.zip"
+          unzip -q "$RUNNER_TEMP/swiftformat.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/swiftformat_linux"
+
+      - name: Check Swift formatting
+        run: |
+          "$RUNNER_TEMP/swiftformat_linux" --lint .
+
+      - name: Check the brand files are generated from the masters
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 brand/build.py --check
+
+  # JanusKit is plain Swift without Apple frameworks: layout, format selection,
+  # sidecar, thermal policy. Its tests run on Linux in about a minute, long
+  # before a macOS runner is free, and with the Swift version of the pinned Xcode.
+  core-tests:
+    runs-on: ubuntu-latest
+    container: swift:6.4
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test JanusKit
+        working-directory: JanusKit
+        run: swift test
+
+  # Fast compile signal: the simulator build, then the device SDK build (the
+  # camera only exists there, and Metal shaders compile per SDK).
+  ios-build:
+    needs: [lint, core-tests]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up the Xcode runner
+        uses: ./.github/actions/ios-setup
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build for the simulator
+        run: |
+          xcodebuild build \
+            -project Janus.xcodeproj \
+            -scheme Janus \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64
+
+      - name: Build for the device
+        run: |
+          xcodebuild build \
+            -project Janus.xcodeproj \
+            -scheme Janus \
+            -destination 'generic/platform=iOS' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64
+
+  # The simulator has no camera: the app runs on its synthetic frame source
+  # there, so everything behind the capture session is tested here.
+  ios-tests:
+    needs: ios-build
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up the Xcode runner
+        uses: ./.github/actions/ios-setup
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Pick the test simulator
+        run: |
+          DEVICE_ID=$(scripts/ios/pick-simulator.sh)
+          echo "DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
+
+      - name: Build tests
+        id: build-tests
+        run: |
+          xcodebuild build-for-testing \
+            -project Janus.xcodeproj \
+            -scheme Janus \
+            -destination "id=$DEVICE_ID" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64
+
+      - name: Run unit tests
+        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
+        run: |
+          xcodebuild test-without-building \
+            -project Janus.xcodeproj \
+            -scheme Janus \
+            -destination "id=$DEVICE_ID" \
+            -configuration Debug \
+            -parallel-testing-enabled NO \
+            -only-testing:JanusTests \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64
+
+      # Serial and without retries, so a flaky flow shows up red. A test that
+      # hangs fails on its own time allowance instead of taking the job along.
+      - name: Run UI tests
+        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
+        run: |
+          xcodebuild test-without-building \
+            -project Janus.xcodeproj \
+            -scheme Janus \
+            -destination "id=$DEVICE_ID" \
+            -configuration Debug \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 240 \
+            -maximum-test-execution-time-allowance 240 \
+            -only-testing:JanusUITests \
+            -resultBundlePath UITestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64
+
+      # A crash of the test host leaves nothing in stdout: the backtrace and the
+      # failure attachments (rendered frames, recorded files) are only in here.
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ios-test-results
+          path: |
+            TestResults.xcresult
+            UITestResults.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Always-reporting required check: a failed or cancelled job fails the gate.
+  ios-gate:
+    if: always()
+    permissions: {}
+    needs: [lint, core-tests, ios-build, ios-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require iOS jobs to have passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          if echo "$RESULTS" | grep -qE 'failure|cancelled|skipped'; then
+            exit 1
+          fi

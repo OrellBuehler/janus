@@ -1,0 +1,77 @@
+<p align="center"><img src="brand/icon-dark-1024.png" width="128" alt="Janus icon"></p>
+
+# Janus
+
+A native iOS camera app that records the front and the back camera at the same time: as picture in picture, side by side or stacked, in one composited file or as two files that can be recomposited later. Swift, UIKit, AVFoundation and Metal; no third-party code.
+
+Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 26.
+
+## What it does
+
+- Dual capture with `AVCaptureMultiCamSession`. The app asks the device which formats it can run on both cameras at once (resolution, frame rate, SDR or 10-bit HLG) and never assumes a table.
+- Three layouts, each movable and resizable, also while recording.
+- Two save modes: one composited HEVC file, or one file per camera plus a JSON sidecar with every layout change. A two-file recording can be exported later with the recorded layout or a new one.
+- Single-camera mode for formats that dual capture cannot reach.
+- Dual photos from the same pipeline.
+
+## Layout
+
+| Path | Content |
+| --- | --- |
+| `JanusKit/` | Swift package without Apple frameworks: layout model and gestures, format selection, capability table, sidecar, thermal policy. Builds and tests on Linux. |
+| `Janus/` | The app. `Capture/` cameras and the engine, `Render/` Metal compositor and preview, `Record/` writers, `Recompose/` export, `UI/` screens, `Support/` settings, library, diagnostics. |
+| `JanusTests/`, `JanusUITests/` | Simulator tests. The simulator has no camera, so the app runs on a synthetic frame source there. |
+| `brand/` | Icon masters and their generator, see `brand/README.md`. |
+| `project.yml` | XcodeGen project. `Janus.xcodeproj` is generated and not committed. |
+| `.github/` | CI and release workflows, the Xcode runner setup action, Dependabot. |
+
+## Build
+
+```bash
+brew install xcodegen
+xcodegen generate
+open Janus.xcodeproj
+```
+
+The pure logic needs no Mac:
+
+```bash
+cd JanusKit && swift test
+```
+
+## CI
+
+| Workflow | Runs on | Does |
+| --- | --- | --- |
+| `ios.yml` | pull requests, pushes to `main` | SwiftFormat lint and brand file check, JanusKit tests on Linux, simulator and device builds, unit and UI tests on a simulator. `ios-gate` is the always-reporting required check. |
+| `release.yml` | published GitHub release, manual run | Signed build to TestFlight, see below. |
+| `codeql-swift.yml` | pushes to `main`, weekly | CodeQL for Swift. |
+| `security.yml` | pull requests, pushes to `main`, weekly | Gitleaks and Trivy. |
+
+Actions are pinned to commit SHAs with a version comment.
+
+## Release
+
+Publishing a GitHub release (tag such as `v1.0.0`) builds that version and uploads it to TestFlight. Starting the workflow by hand with a `version` builds the chosen branch, which is how test builds reach a phone. The build number is the workflow run number.
+
+The job archives with App Store Connect API key cloud signing, revokes the development certificates that created, exports with manual signing (Apple Distribution certificate and the stored profile), verifies the signature and uploads with `altool`.
+
+| Secret | Content |
+| --- | --- |
+| `APP_STORE_CONNECT_API_KEY_BASE64` | The `.p8` API key: `openssl base64 -A -in AuthKey_XXXXXXXXXX.p8 \| gh secret set APP_STORE_CONNECT_API_KEY_BASE64` |
+| `APP_STORE_CONNECT_KEY_ID` | Key ID of that key |
+| `APP_STORE_CONNECT_ISSUER_ID` | Issuer ID of the App Store Connect team |
+| `APPLE_TEAM_ID` | Apple Developer team ID |
+| `IOS_DIST_CERT_P12_BASE64` | Apple Distribution certificate with private key: `openssl base64 -A -in dist.p12 \| gh secret set IOS_DIST_CERT_P12_BASE64` |
+| `IOS_DIST_CERT_PASSWORD` | Password of the `.p12` |
+| `IOS_PROFILE_APP_BASE64` | App Store provisioning profile for `ch.orellbuehler.janus`, named exactly `Janus App Store`: `openssl base64 -A -in Janus_App_Store.mobileprovision \| gh secret set IOS_PROFILE_APP_BASE64` |
+
+One-time setup: register the App ID `ch.orellbuehler.janus`, create the app in App Store Connect and create the profile `Janus App Store` with the Apple Distribution certificate. The app needs no capabilities.
+
+## Diagnostics
+
+Settings → Diagnostics shows what the device reported: the capability tables for SDR and HDR, the active format with its hardware cost, dropped frames and the session log. The share button exports it as JSON.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE)
