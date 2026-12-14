@@ -74,4 +74,4 @@ Settings → Diagnostics shows what the device reported: the capability tables f
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE)
+[MIT](LICENSE)
