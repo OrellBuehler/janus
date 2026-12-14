@@ -170,7 +170,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # Always-reporting required check: a failed or cancelled job fails the gate.
+  # Always-reporting required check: anything but success in every job fails the gate.
   ios-gate:
     if: always()
     permissions: {}
@@ -183,6 +183,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          if echo "$RESULTS" | grep -qE 'failure|cancelled|skipped'; then
-            exit 1
-          fi
+          echo "$RESULTS" | jq -e 'all(. == "success")' > /dev/null
