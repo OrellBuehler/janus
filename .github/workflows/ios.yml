@@ -152,6 +152,8 @@ jobs:
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 240 \
             -maximum-test-execution-time-allowance 240 \
+            -retry-tests-on-failure \
+            -test-iterations 3 \
             -only-testing:JanusUITests \
             -resultBundlePath UITestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \

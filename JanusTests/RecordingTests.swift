@@ -194,15 +194,28 @@ final class RecordingTests: XCTestCase {
         )
         let video = try await videoSize(recorded)
         XCTAssertEqual(video.size, CGSize(width: 360, height: 640))
-        let source = try await videoSize(result.videos[0])
-        XCTAssertEqual(video.duration, source.duration, accuracy: 0.1)
+        let backFile = try await videoSize(result.videos[0])
+        XCTAssertEqual(video.duration, backFile.duration, accuracy: 0.1)
         let split = try await Recompositor.export(
             sidecarURL: sidecar,
             choice: .preset(.sideBySide, primary: .front),
             output: directory.appendingPathComponent("split.mov")
         )
 
-        let asset = AVURLAsset(url: split)
+        let source = try await frames(of: result.videos[1], count: 1)
+        try assertColor(TestBuffers.color(in: XCTUnwrap(source.first), x: 0.5, y: 0.5), .frontColor, accuracy: 0.08)
+
+        let exported = try await frames(of: split, count: 6)
+        let first = try XCTUnwrap(exported.first)
+        let later = try XCTUnwrap(exported.last)
+        try assertColor(TestBuffers.color(in: later, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: later, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: first, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+    }
+
+    private func frames(of url: URL, count: Int) async throws -> [CVPixelBuffer] {
+        let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let track = try XCTUnwrap(tracks.first)
         let reader = try AVAssetReader(asset: asset)
@@ -211,9 +224,13 @@ final class RecordingTests: XCTestCase {
         ])
         reader.add(output)
         XCTAssertTrue(reader.startReading())
-        let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(XCTUnwrap(output.copyNextSampleBuffer())))
-        try assertColor(TestBuffers.color(in: buffer, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
-        try assertColor(TestBuffers.color(in: buffer, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+        var buffers: [CVPixelBuffer] = []
+        while buffers.count < count, let sample = output.copyNextSampleBuffer() {
+            if let buffer = CMSampleBufferGetImageBuffer(sample) {
+                buffers.append(buffer)
+            }
+        }
+        return buffers
     }
 
     func testTransformTurnsRoundTrip() {
