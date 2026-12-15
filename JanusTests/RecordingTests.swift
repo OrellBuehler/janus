@@ -154,7 +154,8 @@ final class RecordingTests: XCTestCase {
                 layout.swap()
             }
             recorder.record(layout, at: time(frame))
-            usleep(33000)
+            // Slower than real time: the simulator's two software encoders need it to keep every frame.
+            usleep(100_000)
         }
         return finish(recorder)
     }
@@ -193,7 +194,8 @@ final class RecordingTests: XCTestCase {
         )
         let video = try await videoSize(recorded)
         XCTAssertEqual(video.size, CGSize(width: 360, height: 640))
-        XCTAssertEqual(video.duration, 1.0, accuracy: 0.15)
+        let source = try await videoSize(result.videos[0])
+        XCTAssertEqual(video.duration, source.duration, accuracy: 0.1)
         let split = try await Recompositor.export(
             sidecarURL: sidecar,
             choice: .preset(.sideBySide, primary: .front),
