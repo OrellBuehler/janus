@@ -394,6 +394,7 @@ final class CaptureViewController: UIViewController {
         let text: String = switch notice {
         case .thermalWarning: L10n.tr("notice.thermal.warning")
         case .thermalStepDown: L10n.tr("notice.thermal.stepDown")
+        case .thermalFrameRateLowered: L10n.tr("notice.thermal.frameRate")
         case .thermalShutdown: L10n.tr("notice.thermal.shutdown")
         case .interrupted: L10n.tr("notice.interrupted")
         case .stopped(.thermal): L10n.tr("notice.stopped.thermal")

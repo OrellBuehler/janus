@@ -104,4 +104,55 @@ struct ThermalTests {
         #expect(ThermalGovernor.mayReconfigure(isRecording: true, level: .shutdown))
         #expect(ThermalGovernor.mayReconfigure(isRecording: false, level: .shutdown))
     }
+
+    @Test(arguments: [ThermalLevel.nominal, .fair])
+    func calmLevelsNeverCapTheRecordingRate(level: ThermalLevel) {
+        #expect(ThermalGovernor.recordingFrameRate(for: level, current: 60, supports: { _ in true }) == nil)
+    }
+
+    @Test func seriousCapsTheRecordingAtThirty() {
+        #expect(ThermalGovernor.recordingFrameRate(for: .serious, current: 60, supports: { _ in true }) == 30)
+        #expect(ThermalGovernor.recordingFrameRate(for: .serious, current: 120, supports: { _ in true }) == 30)
+        #expect(ThermalGovernor.recordingFrameRate(for: .serious, current: 30, supports: { _ in true }) == nil)
+        #expect(ThermalGovernor.recordingFrameRate(for: .serious, current: 24, supports: { _ in true }) == nil)
+    }
+
+    @Test(arguments: [ThermalLevel.critical, .shutdown])
+    func criticalCapsTheRecordingAtTwentyFourWhenTheFormatAllowsIt(level: ThermalLevel) {
+        #expect(ThermalGovernor.recordingFrameRate(for: level, current: 60, supports: { _ in true }) == 24)
+        #expect(ThermalGovernor.recordingFrameRate(for: level, current: 30, supports: { _ in true }) == 24)
+        #expect(ThermalGovernor.recordingFrameRate(for: level, current: 24, supports: { _ in true }) == nil)
+        let noTwentyFour: (Int) -> Bool = { $0 != 24 }
+        #expect(ThermalGovernor.recordingFrameRate(for: level, current: 60, supports: noTwentyFour) == 30)
+        #expect(ThermalGovernor.recordingFrameRate(for: level, current: 30, supports: noTwentyFour) == nil)
+    }
+
+    @Test func theRecordingRateIsNeverRaised() {
+        var rate = 60
+        for level in [ThermalLevel.serious, .critical, .serious, .fair, .nominal, .serious] {
+            if let capped = ThermalGovernor.recordingFrameRate(for: level, current: rate, supports: { _ in true }) {
+                #expect(capped < rate)
+                rate = capped
+            }
+        }
+        #expect(rate == 24)
+    }
+
+    @Test func aRateTheFormatCannotRunIsNotChosen() {
+        #expect(ThermalGovernor.recordingFrameRate(for: .serious, current: 60, supports: { _ in false }) == nil)
+    }
+
+    @Test func theNormalRateReturnsOnlyWhenCoolAndNotRecording() {
+        for level in ThermalLevel.allCasesForTests {
+            #expect(!ThermalGovernor.mayRestoreFrameRate(isRecording: true, level: level))
+        }
+        #expect(ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: .nominal))
+        #expect(ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: .fair))
+        #expect(!ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: .serious))
+        #expect(!ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: .critical))
+    }
+}
+
+private extension ThermalLevel {
+    static let allCasesForTests: [ThermalLevel] = [.nominal, .fair, .serious, .critical, .shutdown]
 }

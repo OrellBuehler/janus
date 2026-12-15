@@ -70,6 +70,12 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var outputCameras: [ObjectIdentifier: CameraPosition] = [:]
     private var pressure: [String: ThermalLevel] = [:]
     private let stateLock = NSLock()
+    /// Session queue only, except `photoReady`.
+    private var videoPorts: [CameraPosition: AVCaptureInput.Port] = [:]
+    private var photoOutputs: [CameraPosition: PhotoPath] = [:]
+    private var photoDelegates: [UUID: [PhotoDelegate]] = [:]
+    private var photoReady = false
+    private var activeRate = 0
     private var audioOutput: AVCaptureAudioDataOutput?
     private var audioConnection: AVCaptureConnection?
     /// Session queue only.
@@ -233,6 +239,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             let connection = AVCaptureConnection(inputPorts: [port], output: output)
             guard session.canAddConnection(connection) else { return nil }
             session.addConnection(connection)
+            videoPorts[camera] = port
             if connection.isVideoRotationAngleSupported(0) {
                 connection.videoRotationAngle = 0
             }
@@ -287,6 +294,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             outputCameras = [:]
             pressure = [:]
         }
+        photoOutputs = [:]
+        photoDelegates = [:]
+        videoPorts = [:]
+        activeRate = 0
+        stateLock.withLock { photoReady = false }
         audioOutput = nil
         audioConnection = nil
         session = nil
@@ -374,7 +386,173 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 return false
             }
         }
+        activeRate = pair.frameRate
         return true
+    }
+
+    // MARK: Photo outputs
+
+    /// One photo output per camera in use, wired by hand like the video outputs. All or none: a camera without
+    /// one would leave the photo half taken.
+    private func attachPhotoOutputs(to session: AVCaptureSession) {
+        guard photoOutputs.isEmpty, !videoPorts.isEmpty else { return }
+        session.beginConfiguration()
+        var added: [CameraPosition: PhotoPath] = [:]
+        var complete = true
+        for (camera, port) in videoPorts {
+            let output = AVCapturePhotoOutput()
+            guard session.canAddOutput(output) else {
+                complete = false
+                break
+            }
+            session.addOutputWithNoConnections(output)
+            let connection = AVCaptureConnection(inputPorts: [port], output: output)
+            guard session.canAddConnection(connection) else {
+                session.removeOutput(output)
+                complete = false
+                break
+            }
+            session.addConnection(connection)
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
+            output.maxPhotoQualityPrioritization = .quality
+            added[camera] = PhotoPath(output: output, connection: connection)
+        }
+        if !complete {
+            for path in added.values {
+                session.removeConnection(path.connection)
+                session.removeOutput(path.output)
+            }
+            added = [:]
+            Diagnostics.shared.log("photo", "photo outputs cannot be added")
+        }
+        session.commitConfiguration()
+        photoOutputs = added
+        publishPhotoState()
+    }
+
+    private func detachPhotoOutputs(from session: AVCaptureSession, reason: String?) {
+        guard !photoOutputs.isEmpty else { return }
+        session.beginConfiguration()
+        for path in photoOutputs.values {
+            session.removeConnection(path.connection)
+            session.removeOutput(path.output)
+        }
+        session.commitConfiguration()
+        photoOutputs = [:]
+        publishPhotoState()
+        if let reason {
+            Diagnostics.shared.log("photo", "photo outputs removed: \(reason)")
+        }
+    }
+
+    private func publishPhotoState() {
+        let ready = !photoOutputs.isEmpty
+        stateLock.withLock { photoReady = ready }
+    }
+
+    /// The largest photo the active format of each device allows; a format change makes the old value invalid.
+    private func configurePhotoDimensions() {
+        for (camera, path) in photoOutputs {
+            guard let device = captureDevice(camera, second: sessionSecond),
+                  let best = device.activeFormat.supportedMaxPhotoDimensions.max(by: {
+                      Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+                  })
+            else { continue }
+            let current = path.output.maxPhotoDimensions
+            if current.width != best.width || current.height != best.height {
+                path.output.maxPhotoDimensions = best
+            }
+        }
+    }
+
+    var hasPhotoOutputs: Bool {
+        stateLock.withLock { photoReady }
+    }
+
+    func capturePhotos(
+        of cameras: [CameraPosition],
+        turns: [CameraPosition: Int],
+        completion: @escaping @Sendable (PhotoOutcome) -> Void
+    ) {
+        sessionQueue.async {
+            let queue = self.outputQueue
+            guard let session = self.session, session.isRunning, !cameras.isEmpty else {
+                queue.async { completion(.unsupported) }
+                return
+            }
+            var shots: [(camera: CameraPosition, path: PhotoPath, settings: AVCapturePhotoSettings)] = []
+            for camera in cameras {
+                let angle = CGFloat((((turns[camera] ?? 0) % 4) + 4) % 4 * 90)
+                guard
+                    let path = self.photoOutputs[camera],
+                    path.output.availablePhotoCodecTypes.contains(.hevc),
+                    path.connection.isVideoRotationAngleSupported(angle)
+                else {
+                    queue.async { completion(.unsupported) }
+                    return
+                }
+                path.connection.videoRotationAngle = angle
+                let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+                settings.flashMode = .off
+                let size = path.output.maxPhotoDimensions
+                if size.width > 0, size.height > 0 {
+                    settings.maxPhotoDimensions = size
+                }
+                settings.photoQualityPrioritization = path.output.maxPhotoQualityPrioritization
+                Diagnostics.shared.log(
+                    "photo",
+                    "request \(camera.rawValue) max \(size.width)x\(size.height) "
+                        + "quality \(settings.photoQualityPrioritization.rawValue)"
+                )
+                shots.append((camera, path, settings))
+            }
+            let id = UUID()
+            let batch = PhotoBatch(cameras: cameras) { [weak self] outcome in
+                if let self {
+                    sessionQueue.async { self.photoDelegates[id] = nil }
+                }
+                queue.async { completion(outcome) }
+            }
+            let delegates = shots.map { PhotoDelegate(camera: $0.camera, batch: batch) }
+            // The photo output does not keep its delegate alive.
+            self.photoDelegates[id] = delegates
+            for (shot, delegate) in zip(shots, delegates) {
+                shot.path.output.capturePhoto(with: shot.settings, delegate: delegate)
+            }
+            self.sessionQueue.asyncAfter(deadline: .now() + 30) { self.photoDelegates[id] = nil }
+        }
+    }
+
+    // MARK: Frame rate
+
+    func capFrameRate(_ rate: Int?) {
+        sessionQueue.async {
+            guard self.activeRate > 0 else { return }
+            let target = rate.map { min($0, self.activeRate) } ?? self.activeRate
+            for device in self.sessionDevices {
+                let supported = device.activeFormat.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= Double(target) && Double(target) <= $0.maxFrameRate
+                }
+                guard supported, (try? device.lockForConfiguration()) != nil else {
+                    Diagnostics.shared.log("thermal", "frame rate \(target) not applied to \(device.localizedName)")
+                    continue
+                }
+                let duration = CMTime(value: 1, timescale: CMTimeScale(target))
+                // Keep minimum and maximum consistent step by step: slower sets the longer duration first.
+                if duration > device.activeVideoMinFrameDuration {
+                    device.activeVideoMaxFrameDuration = duration
+                    device.activeVideoMinFrameDuration = duration
+                } else {
+                    device.activeVideoMinFrameDuration = duration
+                    device.activeVideoMaxFrameDuration = duration
+                }
+                device.unlockForConfiguration()
+            }
+            Diagnostics.shared.log("thermal", "frame rate \(target) fps")
+        }
     }
 
     private func cost(of session: AVCaptureSession) -> Double? {
@@ -413,6 +591,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             let usable = self.isMultiCamSupported && availability == .available
             let session = usable ? self.buildSession(mode: .dual, camera: .back, second: second) : nil
+            if let session {
+                // The table describes the cameras; the photo outputs are weighed when a format is applied.
+                self.detachPhotoOutputs(from: session, reason: "probe")
+            }
             if let session, session.isRunning {
                 session.stopRunning()
             }
@@ -466,9 +648,20 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         request: SourceRequest
     ) -> CapabilityEntry? {
         for candidate in candidates {
+            // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
+            detachPhotoOutputs(from: session, reason: nil)
             guard set(candidate.pair, on: session) else { continue }
-            let cost = cost(of: session)
-            let pressure = pressureCost(of: session)
+            attachPhotoOutputs(to: session)
+            configurePhotoDimensions()
+            var cost = cost(of: session)
+            var pressure = pressureCost(of: session)
+            if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1 {
+                // The photo outputs must not cost a format: it runs without them and photos use the frame grab.
+                logCost("apply with photo outputs", hardware: cost, pressure: pressure)
+                detachPhotoOutputs(from: session, reason: "cost")
+                cost = self.cost(of: session)
+                pressure = pressureCost(of: session)
+            }
             let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
             let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
             logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
@@ -510,11 +703,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 if let lighter = self.firstUsable(candidates, on: session, request: request) {
                     running = lighter
                 } else if !candidates.isEmpty {
-                    // A refused lighter format leaves the session on it: back to the one a recording uses.
+                    // A refused lighter format leaves the session on it: back to the one a recording uses,
+                    // without photo outputs (their size belongs to the other format).
+                    self.detachPhotoOutputs(from: session, reason: "format change")
                     _ = self.set(pair, on: session)
                 }
             }
             result = AppliedFormat(target: target, running: running)
+            Diagnostics.shared.log("photo", self.photoOutputs.isEmpty ? "no photo outputs" : "photo outputs on")
             session.startRunning()
         }
     }
@@ -553,5 +749,56 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
         let key = kCMSampleBufferAttachmentKey_DroppedFrameReason
         let reason = CMGetAttachment(sampleBuffer, key: key, attachmentModeOut: nil) as? String
         Diagnostics.shared.count("captureDrop.\(reason ?? "unknown")")
+    }
+}
+
+private struct PhotoPath {
+    let output: AVCapturePhotoOutput
+    let connection: AVCaptureConnection
+}
+
+/// Collects the photos of one request and reports once, when every camera has answered.
+private final class PhotoBatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: Set<CameraPosition>
+    private var photos: [CapturedPhoto] = []
+    private var failure: String?
+    private let done: @Sendable (PhotoOutcome) -> Void
+
+    init(cameras: [CameraPosition], done: @escaping @Sendable (PhotoOutcome) -> Void) {
+        pending = Set(cameras)
+        self.done = done
+    }
+
+    func deliver(camera: CameraPosition, data: Data?, error: Error?) {
+        let outcome: PhotoOutcome? = lock.withLock {
+            guard pending.remove(camera) != nil else { return nil }
+            if let data {
+                photos.append(CapturedPhoto(camera: camera, data: data))
+            } else if failure == nil {
+                failure = error?.localizedDescription ?? "no photo data"
+            }
+            guard pending.isEmpty else { return nil }
+            if let failure { return .failed(failure) }
+            return .captured(photos)
+        }
+        if let outcome {
+            done(outcome)
+        }
+    }
+}
+
+private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    private let camera: CameraPosition
+    private let batch: PhotoBatch
+
+    init(camera: CameraPosition, batch: PhotoBatch) {
+        self.camera = camera
+        self.batch = batch
+    }
+
+    func photoOutput(_: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        let data = error == nil ? photo.fileDataRepresentation() : nil
+        batch.deliver(camera: camera, data: data, error: error)
     }
 }

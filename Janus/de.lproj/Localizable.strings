@@ -14,6 +14,7 @@
 "capture.layout.topBottom" = "Übereinander";
 "notice.thermal.warning" = "Das iPhone ist warm. Die nächste Aufnahme nutzt eine tiefere Bildrate.";
 "notice.thermal.stepDown" = "Das iPhone ist heiss. Das Format wurde reduziert.";
+"notice.thermal.frameRate" = "Das iPhone ist heiss. Die Bildrate wurde gesenkt, damit die Aufnahme weiterläuft.";
 "notice.thermal.shutdown" = "Das iPhone ist zu heiss. Die Kamera wurde gestoppt.";
 "notice.interrupted" = "Die Kamera wurde unterbrochen.";
 "notice.stopped.thermal" = "Aufnahme gestoppt: Das iPhone ist zu heiss. Die Aufnahme wurde gespeichert.";

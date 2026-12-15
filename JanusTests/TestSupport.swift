@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 @testable import Janus
 import JanusKit
@@ -121,5 +122,97 @@ enum Encoders {
             key: kVTCompressionPropertyKey_ProfileLevel,
             value: kVTProfileLevel_HEVC_Main10_AutoLevel
         ) == noErr
+    }
+}
+
+/// The synthetic cameras with photo outputs: delivers HEIC photos like `AVCapturePhotoOutput` would.
+final class PhotoOutputSource: FrameSource, @unchecked Sendable {
+    private let inner: SyntheticFrameSource
+    private let queue: DispatchQueue
+    private(set) var photoRequests = 0
+    private(set) var delivered: [CameraPosition: Data] = [:]
+
+    init(queue: DispatchQueue) {
+        inner = SyntheticFrameSource(queue: queue)
+        self.queue = queue
+    }
+
+    var sink: FrameSink? {
+        get { inner.sink }
+        set { inner.sink = newValue }
+    }
+
+    var isMultiCamSupported: Bool {
+        inner.isMultiCamSupported
+    }
+
+    var hasAudio: Bool {
+        inner.hasAudio
+    }
+
+    var orientation: SourceOrientation {
+        inner.orientation
+    }
+
+    var hasPhotoOutputs: Bool {
+        true
+    }
+
+    func formats(for camera: CameraPosition) -> [FormatDescriptor] {
+        inner.formats(for: camera)
+    }
+
+    func secondFormats(_ second: SecondSource) -> [FormatDescriptor] {
+        inner.secondFormats(second)
+    }
+
+    func availability(of second: SecondSource) -> SecondAvailability {
+        inner.availability(of: second)
+    }
+
+    func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
+        inner.probe(second: second, completion: completion)
+    }
+
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
+        inner.apply(request, completion: completion)
+    }
+
+    func stop(completion: (@Sendable () -> Void)?) {
+        inner.stop(completion: completion)
+    }
+
+    func capFrameRate(_ rate: Int?) {
+        inner.capFrameRate(rate)
+    }
+
+    func capturePhotos(
+        of cameras: [CameraPosition],
+        turns _: [CameraPosition: Int],
+        completion: @escaping @Sendable (PhotoOutcome) -> Void
+    ) {
+        queue.async {
+            self.photoRequests += 1
+            let colors: [CameraPosition: CIColor] = [
+                .back: CIColor(red: 0.2, green: 0.4, blue: 0.8),
+                .front: CIColor(red: 0.9, green: 0.5, blue: 0.2),
+            ]
+            var photos: [CapturedPhoto] = []
+            for camera in cameras {
+                let rect = CGRect(x: 0, y: 0, width: 600, height: 800)
+                let image = CIImage(color: colors[camera] ?? .black).cropped(to: rect)
+                let space = CGColorSpace(name: CGColorSpace.sRGB)
+                guard let space, let data = CIContext().heifRepresentation(
+                    of: image,
+                    format: .RGBA8,
+                    colorSpace: space,
+                    options: [:]
+                )
+                else { continue }
+                self.delivered[camera] = data
+                photos.append(CapturedPhoto(camera: camera, data: data))
+            }
+            completion(.captured(photos))
+        }
     }
 }

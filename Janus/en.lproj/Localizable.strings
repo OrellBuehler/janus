@@ -14,6 +14,7 @@
 "capture.layout.topBottom" = "Top and bottom";
 "notice.thermal.warning" = "The phone is warm. The next recording uses a lower frame rate.";
 "notice.thermal.stepDown" = "The phone is hot. The format was lowered.";
+"notice.thermal.frameRate" = "The phone is hot. The frame rate was lowered to keep recording.";
 "notice.thermal.shutdown" = "The phone is too hot. The camera was stopped.";
 "notice.interrupted" = "The camera was interrupted.";
 "notice.stopped.thermal" = "Recording stopped: the phone is too hot. The recording was saved.";

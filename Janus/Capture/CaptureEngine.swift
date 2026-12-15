@@ -13,6 +13,8 @@ enum StopReason: Equatable {
 enum EngineNotice: Equatable {
     case thermalWarning
     case thermalStepDown
+    /// A hot recording went on at a lower frame rate.
+    case thermalFrameRateLowered
     case thermalShutdown
     case interrupted
     case lowStorage
@@ -83,6 +85,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var deferredStart = false
     private var photoPending = false
     private var photoTicket = 0
+    /// The photo was asked of the photo outputs and has not come back yet.
+    private var photoViaOutputs = false
+    /// The rate a hot recording was capped at; nil while the format's own rate runs.
+    private var cappedRate: Int?
     private var isSuspended = false
     private var stoppedForHeat = false
     private var restarts = 0
@@ -220,6 +226,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.startPending = false
             self.deferredStart = false
             self.photoPending = false
+            self.photoViaOutputs = false
             self.publish { $0.isStarting = false }
             self.finishRecording(reason: .interrupted, then: completion)
             self.source.stop(completion: nil)
@@ -339,6 +346,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.second = second
             self.active = entry
             self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
+            self.cappedRate = nil
             self.appliedCeiling = ceiling
             self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)
@@ -400,7 +408,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
     private var holdsFullFormat: Bool {
-        startPending || photoPending
+        startPending || (photoPending && !photoViaOutputs)
     }
 
     private static func lighterPlan(
@@ -534,14 +542,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         if let rung = active?.rung {
             ceiling = ThermalGovernor.ceiling(for: level, active: rung)
         }
+        let lowered = action != .finalizeAndStop && adjustFrameRate(for: level)
         switch action {
         case .none:
             ceiling = .none
             publish { $0.thermal = level }
         case .warn:
-            publish(notice: .thermalWarning) { $0.thermal = level }
+            publish(notice: lowered ? .thermalFrameRateLowered : .thermalWarning) { $0.thermal = level }
         case .stepDown:
-            publish(notice: .thermalStepDown) { $0.thermal = level }
+            publish(notice: lowered ? .thermalFrameRateLowered : .thermalStepDown) { $0.thermal = level }
             if recorder == nil, ceiling != appliedCeiling {
                 configure()
             }
@@ -556,6 +565,32 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             isSuspended = true
             stoppedForHeat = true
         }
+    }
+
+    /// A hot recording sheds load by lowering the frame rate on the running session; the writers follow the
+    /// timestamps of the frames, so nothing else changes. The normal rate returns when nothing records and the
+    /// heat is gone. True when the rate was lowered now.
+    @discardableResult
+    private func adjustFrameRate(for level: ThermalLevel) -> Bool {
+        guard let pair = active?.pair else { return false }
+        if recorder != nil {
+            let formats = [pair.back, pair.front].compactMap(\.self)
+            let rate = ThermalGovernor
+                .recordingFrameRate(for: level, current: cappedRate ?? pair.frameRate) { candidate in
+                    formats.allSatisfy { $0.supports(frameRate: candidate) }
+                }
+            guard let rate else { return false }
+            cappedRate = rate
+            source.capFrameRate(rate)
+            Diagnostics.shared.log("thermal", "recording frame rate lowered to \(rate) at \(level)")
+            return true
+        }
+        if cappedRate != nil, ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: level) {
+            cappedRate = nil
+            source.capFrameRate(nil)
+            Diagnostics.shared.log("thermal", "frame rate back to \(pair.frameRate)")
+        }
+        return false
     }
 
     // MARK: Rendering
@@ -687,6 +722,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.recordingStart = Date()
                 $0.droppedFrames = 0
             }
+            if adjustFrameRate(for: thermal) {
+                publish(notice: .thermalFrameRateLowered)
+            }
         } catch {
             source.setAudioEnabled(false)
             Diagnostics.shared.log("record", "cannot start: \(error)")
@@ -746,6 +784,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// Back to the preview format, or to a new format if the heat asked for one.
     private func afterRecording() {
         guard !isSuspended else { return }
+        adjustFrameRate(for: thermal)
         if ceiling != appliedCeiling {
             configure()
         } else {
@@ -776,17 +815,55 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.photoPending = true
             self.photoTicket += 1
             let ticket = self.photoTicket
-            if self.recorder == nil, !self.isConfiguring, self.runningPreview {
-                self.configure()
+            // The photo outputs take the photo from the running format: no switch away from the preview.
+            let viaOutputs = self.source.hasPhotoOutputs && !self.isConfiguring && self.active != nil
+            self.queue.asyncAfter(deadline: .now() + (viaOutputs ? 12 : 6)) { self.photoTimedOut(ticket) }
+            if viaOutputs {
+                self.photoViaOutputs = true
+                self.requestPhotoOutputs(ticket)
+            } else {
+                self.startFrameGrab()
             }
-            self.queue.asyncAfter(deadline: .now() + 6) { self.photoTimedOut(ticket) }
-            self.takePhotoWhenReady()
+        }
+    }
+
+    private func startFrameGrab() {
+        if recorder == nil, !isConfiguring, runningPreview {
+            configure()
+        }
+        takePhotoWhenReady()
+    }
+
+    private func requestPhotoOutputs(_ ticket: Int) {
+        let cameras: [CameraPosition] = mode == .dual && second != .same ? [.back, .front] : [driver]
+        var turns: [CameraPosition: Int] = [:]
+        for camera in CameraPosition.allCases {
+            turns[camera] = orientation.turns(for: camera)
+        }
+        source.capturePhotos(of: cameras, turns: turns) { outcome in
+            self.queue.async { self.photosArrived(outcome, ticket: ticket) }
+        }
+    }
+
+    private func photosArrived(_ outcome: PhotoOutcome, ticket: Int) {
+        guard photoPending, photoViaOutputs, ticket == photoTicket else { return }
+        photoViaOutputs = false
+        switch outcome {
+        case .unsupported:
+            Diagnostics.shared.log("photo", "no photo outputs, taking the photo from the video frames")
+            startFrameGrab()
+        case let .failed(message):
+            Diagnostics.shared.log("photo", "photo output failed (\(message)), taking the photo from the video frames")
+            startFrameGrab()
+        case let .captured(photos):
+            photoPending = false
+            savePhotos(photos)
         }
     }
 
     /// The photo is taken from the first frame at the full format; the lighter preview format comes back after.
     private func takePhotoWhenReady() {
-        guard photoPending, !isConfiguring, active != nil else { return }
+        guard photoPending, !photoViaOutputs, !isConfiguring, active != nil else { return }
         if recorder == nil, runningPreview { return }
         let ready = mode == .dual ? latest[.back] != nil && latest[.front] != nil : latest[driver] != nil
         guard ready else { return }
@@ -798,6 +875,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func photoTimedOut(_ ticket: Int) {
         guard photoPending, ticket == photoTicket else { return }
         photoPending = false
+        photoViaOutputs = false
         publish(notice: .photoFailed)
         restorePreview()
     }
@@ -824,14 +902,29 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// The queue only picks what to save; encoding and writing happen on a background queue, and the notice comes
     /// once the files exist. Callable from any queue.
     private func savePhoto(_ images: [PhotoImage], folder: (name: String, url: URL), sidecar: Data?) {
+        writePhotos(folder: folder, sidecar: sidecar) {
+            images.compactMap { image in
+                let ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+                return self.heic(ciImage).map { EncodedPhoto(suffix: image.suffix, data: $0) }
+            }
+        }
+    }
+
+    /// Writes what `encode` returns, off the capture queue, then the sidecar, the Photos copy and the notice.
+    private func writePhotos(
+        folder: (name: String, url: URL),
+        sidecar: Data?,
+        encode: @escaping @Sendable () -> [EncodedPhoto]
+    ) {
         let library = library
         DispatchQueue.global(qos: .userInitiated).async {
             var written: [URL] = []
-            for image in images {
-                let url = folder.url.appendingPathComponent("\(folder.name)\(image.suffix).heic")
-                let ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
-                if let data = self.heic(ciImage), (try? data.write(to: url, options: .atomic)) != nil {
+            for file in encode() {
+                let url = folder.url.appendingPathComponent("\(folder.name)\(file.suffix).heic")
+                if (try? file.data.write(to: url, options: .atomic)) != nil {
                     written.append(url)
+                    let size = PhotoComposer.pixelSize(of: file.data)
+                    Diagnostics.shared.log("photo", "wrote \(url.lastPathComponent) \(size) \(file.data.count) bytes")
                 }
             }
             if let sidecar {
@@ -847,6 +940,57 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             Library.saveToPhotos(written, kind: .photo) { saved in
                 self.publish(notice: .photoSaved(inPhotos: saved))
             }
+        }
+    }
+
+    /// Photos from the photo outputs: two files as delivered, or one composed photo with the current layout.
+    private func savePhotos(_ photos: [CapturedPhoto]) {
+        guard let folder = try? library.newDirectory(kind: .photo) else {
+            publish(notice: .photoFailed)
+            return
+        }
+        var data: [CameraPosition: Data] = [:]
+        for photo in photos where data[photo.camera] == nil {
+            data[photo.camera] = photo.data
+        }
+        let layout = layout
+        let mirror = settings.mirrorFront && second.isMirrored
+        if mode == .dual, settings.effectiveSaveMode == .twoFiles {
+            guard let back = data[.back], let front = data[.front] else {
+                library.removeIfEmpty(folder.url)
+                publish(notice: .photoFailed)
+                return
+            }
+            let sidecar = Sidecar(
+                canvas: canvas,
+                dynamicRange: .sdr,
+                frameRate: nil,
+                mirrorFront: mirror,
+                secondSource: second,
+                files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
+                layoutEvents: [LayoutEvent(time: 0, layout: layout)]
+            )
+            let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
+            writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }
+        } else if mode == .dual {
+            guard let back = data[.back] else {
+                library.removeIfEmpty(folder.url)
+                publish(notice: .photoFailed)
+                return
+            }
+            // One camera shown twice has one photo; its second picture is the crop of the same one.
+            let both: [CameraPosition: Data] = [.back: back, .front: data[.front] ?? back]
+            let canvas = canvas
+            writePhotos(folder: folder, sidecar: nil) {
+                let composed = PhotoComposer.compose(photos: both, layout: layout, canvas: canvas, mirrorFront: mirror)
+                return composed.map { [EncodedPhoto(suffix: "", data: $0)] } ?? []
+            }
+        } else if let only = data[driver] {
+            let files = [EncodedPhoto(suffix: "", data: only)]
+            writePhotos(folder: folder, sidecar: nil) { files }
+        } else {
+            library.removeIfEmpty(folder.url)
+            publish(notice: .photoFailed)
         }
     }
 
@@ -907,6 +1051,11 @@ private struct PhotoImage: @unchecked Sendable {
     let buffer: CVPixelBuffer
     let orientation: CGImagePropertyOrientation
     let suffix: String
+}
+
+private struct EncodedPhoto {
+    let suffix: String
+    let data: Data
 }
 
 enum CapabilityCache {

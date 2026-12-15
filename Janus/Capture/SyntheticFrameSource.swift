@@ -104,6 +104,9 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var request: SourceRequest?
     private var active: Candidate?
     private var portrait = true
+    private var baseRate = 30
+    /// Queue only; tests read it through the queue.
+    private(set) var currentFrameRate = 30
 
     var orientation: SourceOrientation {
         SourceOrientation(portrait: portrait)
@@ -203,12 +206,23 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             }
             self.request = request
             self.active = running
+            self.baseRate = running.pair.frameRate
+            self.currentFrameRate = running.pair.frameRate
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now(), repeating: 1.0 / Double(running.pair.frameRate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
             completion(AppliedFormat(target: entry(target), running: entry(running)))
+        }
+    }
+
+    func capFrameRate(_ rate: Int?) {
+        queue.async {
+            guard let timer = self.timer else { return }
+            let target = rate.map { min($0, self.baseRate) } ?? self.baseRate
+            self.currentFrameRate = target
+            timer.schedule(deadline: .now(), repeating: 1.0 / Double(max(target, 1)))
         }
     }
 

@@ -1,9 +1,13 @@
+import CoreImage
 @testable import Janus
 import JanusKit
 import XCTest
 
 final class EngineTests: XCTestCase {
-    private func makeEngine(_ change: (inout AppSettings) -> Void) throws -> (CaptureEngine, Library) {
+    private func makeEngine(
+        source: ((DispatchQueue) -> FrameSource)? = nil,
+        _ change: (inout AppSettings) -> Void
+    ) throws -> (CaptureEngine, Library) {
         let suite = "engine-tests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let store = SettingsStore(defaults: defaults)
@@ -16,7 +20,7 @@ final class EngineTests: XCTestCase {
         let queue = DispatchQueue(label: "engine-tests")
         CapabilityCache.clear()
         let engine = CaptureEngine(
-            source: SyntheticFrameSource(queue: queue),
+            source: source?(queue) ?? SyntheticFrameSource(queue: queue),
             queue: queue,
             library: library,
             store: store
@@ -234,5 +238,81 @@ final class EngineTests: XCTestCase {
         engine.queue.async { engine.receive(.thermal(.critical)) }
         XCTAssertTrue(wait(engine) { $0.active?.rung == Rung(.uhd4k, 30) })
         XCTAssertEqual(engine.snapshot.thermal, .critical)
+    }
+
+    private func photoSize(_ url: URL) throws -> CGSize {
+        let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
+        return image.extent.size
+    }
+
+    func testPhotoOutputsTakeAComposedPhotoWithoutLeavingThePreviewFormat() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make) { $0.dual.resolution = .hd720 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+        XCTAssertEqual(engine.queue.sync { box.source?.photoRequests }, 1)
+        let photo = try XCTUnwrap(library.items().first { $0.kind == .photo })
+        XCTAssertEqual(photo.files.count, 1)
+        let size = try photoSize(XCTUnwrap(photo.primaryFile))
+        XCTAssertEqual(size.width / size.height, 1080.0 / 1920.0, accuracy: 0.01)
+    }
+
+    func testPhotoOutputsWriteTwoFilesAsDelivered() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.saveMode = .twoFiles
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        let photo = try XCTUnwrap(library.items().first { $0.kind == .photo })
+        XCTAssertEqual(photo.files.map(\.lastPathComponent), ["IMG_0001_back.heic", "IMG_0001_front.heic"])
+        XCTAssertNotNil(photo.sidecar)
+        let delivered = engine.queue.sync { box.source?.delivered ?? [:] }
+        XCTAssertEqual(try Data(contentsOf: photo.files[0]), delivered[.back])
+        XCTAssertEqual(try Data(contentsOf: photo.files[1]), delivered[.front])
+    }
+
+    func testAHotRecordingLowersTheFrameRateAndKeepsItLow() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.lowPowerPreview = false
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        func rate() -> Int {
+            engine.queue.sync { source.currentFrameRate }
+        }
+        XCTAssertEqual(rate(), 60)
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.queue.async { engine.receive(.thermal(.serious)) }
+        XCTAssertTrue(wait(engine) { $0.notice == .thermalFrameRateLowered })
+        XCTAssertEqual(rate(), 30)
+        engine.queue.async { engine.receive(.thermal(.fair)) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(rate(), 30)
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        XCTAssertTrue(wait(engine) { _ in rate() == 60 })
+    }
+}
+
+private final class SourceBox: @unchecked Sendable {
+    private(set) var source: PhotoOutputSource?
+
+    func make(_ queue: DispatchQueue) -> FrameSource {
+        let made = PhotoOutputSource(queue: queue)
+        source = made
+        return made
     }
 }

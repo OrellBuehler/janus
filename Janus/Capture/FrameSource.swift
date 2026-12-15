@@ -1,5 +1,6 @@
 import CoreMedia
 import CoreVideo
+import Foundation
 import JanusKit
 
 struct CameraFrame: @unchecked Sendable {
@@ -38,6 +39,19 @@ protocol FrameSink: AnyObject, Sendable {
     func receive(_ event: SourceEvent)
 }
 
+/// One camera's photo as its photo output encoded it (HEIC), already upright through its orientation tag.
+struct CapturedPhoto {
+    let camera: CameraPosition
+    let data: Data
+}
+
+enum PhotoOutcome {
+    case captured([CapturedPhoto])
+    /// The running session has no photo outputs: the engine takes the photo from the video frames.
+    case unsupported
+    case failed(String)
+}
+
 enum SecondAvailability: Equatable {
     case available
     case noDevice
@@ -74,10 +88,35 @@ protocol FrameSource: AnyObject, Sendable {
     func stop(completion: (@Sendable () -> Void)?)
     /// Audio is only delivered while enabled: the engine switches it on for a recording.
     func setAudioEnabled(_ enabled: Bool)
+    /// True while the running session has a photo output for every camera in use.
+    var hasPhotoOutputs: Bool { get }
+    /// One photo per camera through its photo output, without changing the running format. `turns` are the
+    /// quarter turns that make each camera upright. Completes on the queue the source was created with.
+    func capturePhotos(
+        of cameras: [CameraPosition],
+        turns: [CameraPosition: Int],
+        completion: @escaping @Sendable (PhotoOutcome) -> Void
+    )
+    /// Caps the running frame rate without reconfiguring the session; nil returns to the rate of the format.
+    func capFrameRate(_ rate: Int?)
 }
 
 extension FrameSource {
     func setAudioEnabled(_: Bool) {}
+
+    var hasPhotoOutputs: Bool {
+        false
+    }
+
+    func capturePhotos(
+        of _: [CameraPosition],
+        turns _: [CameraPosition: Int],
+        completion: @escaping @Sendable (PhotoOutcome) -> Void
+    ) {
+        completion(.unsupported)
+    }
+
+    func capFrameRate(_: Int?) {}
 
     /// One camera shown twice has no pair to measure: its rows are the back camera's single rows.
     func sameTable() -> [CapabilityEntry] {

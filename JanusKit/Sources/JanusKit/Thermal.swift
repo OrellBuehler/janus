@@ -62,6 +62,27 @@ public enum ThermalGovernor {
         !isRecording || level == .shutdown
     }
 
+    /// The frame rate to cap a running recording at, or nil to leave it: 30 from serious on, 24 from critical on
+    /// when the format allows it (else 30). Only ever lowers the rate: a recording is never sped up.
+    public static func recordingFrameRate(for level: ThermalLevel, current: Int, supports: (Int) -> Bool) -> Int? {
+        let target: Int
+        switch level {
+        case .nominal, .fair:
+            return nil
+        case .serious:
+            target = 30
+        case .critical, .shutdown:
+            target = supports(24) ? 24 : 30
+        }
+        guard target < current, supports(target) else { return nil }
+        return target
+    }
+
+    /// The normal rate comes back once the heat is gone and nothing records.
+    public static func mayRestoreFrameRate(isRecording: Bool, level: ThermalLevel) -> Bool {
+        !isRecording && level <= .fair
+    }
+
     static func lowerFrameRate(_ frameRate: Int) -> Int {
         frameRate > 30 ? 30 : frameRate
     }
