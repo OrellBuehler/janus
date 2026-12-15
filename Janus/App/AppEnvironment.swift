@@ -55,6 +55,7 @@ enum AppEnvironment {
         var settings = AppSettings()
         if let raw = value(after: "-saveMode"), let mode = SaveMode(rawValue: raw) {
             settings.saveMode = mode
+            settings.photoSaveMode = mode
         }
         if let raw = value(after: "-range"), let range = DynamicRange(rawValue: raw) {
             settings.dual.dynamicRange = range

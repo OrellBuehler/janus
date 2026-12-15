@@ -143,3 +143,8 @@
 "capture.sleep" = "Kameras pausiert, um Akku zu sparen. Tippe, um weiterzumachen.";
 "export.preview.label" = "Vorschau des exportierten Videos";
 "export.preview.hint" = "Ziehe das kleine Bild, um es zu platzieren.";
+"settings.section.photo" = "Foto";
+"settings.photoSize" = "Grösse";
+"settings.photoSize.largest" = "Grösste";
+"settings.photoSize.value" = "Bis %ld MP";
+"settings.photo.footer" = "Die Kamera liefert die nächstliegende Grösse, die ihr aktuelles Videoformat anbietet. Die grösste Grösse kann einen Moment länger dauern und wird reduziert, wenn zwei Kameras sie nicht verkraften.";

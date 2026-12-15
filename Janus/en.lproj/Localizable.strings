@@ -143,3 +143,8 @@
 "capture.sleep" = "Cameras paused to save battery. Tap to continue.";
 "export.preview.label" = "Preview of the exported video";
 "export.preview.hint" = "Drag the small picture to place it.";
+"settings.section.photo" = "Photo";
+"settings.photoSize" = "Size";
+"settings.photoSize.largest" = "Largest";
+"settings.photoSize.value" = "Up to %ld MP";
+"settings.photo.footer" = "The camera delivers the closest size its current video format offers. The largest size can take a moment longer and is reduced when two cameras cannot spare it.";

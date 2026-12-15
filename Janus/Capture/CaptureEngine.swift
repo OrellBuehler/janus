@@ -267,6 +267,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
+                || new.photoResolution != old.photoResolution
                 || (self.mode == .dual && (new.saveMode != old.saveMode || layoutChanged))
             if new.singleCamera != old.singleCamera {
                 // The single-camera rows of the table belong to one camera.
@@ -339,7 +340,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             singleCamera: camera,
             second: second,
             plan: candidates,
-            previewPlan: previewPlan
+            previewPlan: previewPlan,
+            photoPixelLimit: settings.photoResolution.pixelLimit
         )
         latest = [:]
         source.apply(request) { applied in
@@ -965,7 +967,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         let layout = layout
         let mirror = settings.mirrorFront && second.isMirrored
-        if mode == .dual, settings.effectiveSaveMode == .twoFiles {
+        if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = data[.back], let front = data[.front] else {
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
@@ -1010,7 +1012,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         let layout = layout
-        if mode == .dual, settings.effectiveSaveMode == .twoFiles {
+        if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = latest[.back], let front = latest[.front] else {
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)

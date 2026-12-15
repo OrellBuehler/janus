@@ -35,6 +35,38 @@ public enum SaveMode: String, Codable, CaseIterable, Sendable {
     case twoFiles
 }
 
+public enum PhotoResolution: String, Codable, CaseIterable, Sendable {
+    case largest
+    case mp12
+    case mp8
+    case mp2
+
+    public var megapixels: Int? {
+        switch self {
+        case .largest: nil
+        case .mp12: 12
+        case .mp8: 8
+        case .mp2: 2
+        }
+    }
+
+    public var pixelLimit: Int? {
+        switch self {
+        case .largest: nil
+        case .mp12: 13_000_000
+        case .mp8: 9_000_000
+        case .mp2: 2_500_000
+        }
+    }
+
+    /// The largest size within the limit; the smallest one when all are above it.
+    public static func pick(from pixelCounts: [Int], limit: Int?) -> Int? {
+        let order = pixelCounts.indices.sorted { pixelCounts[$0] < pixelCounts[$1] }
+        guard let limit else { return order.last }
+        return order.last { pixelCounts[$0] <= limit } ?? order.first
+    }
+}
+
 public enum SecondSource: String, Codable, CaseIterable, Sendable {
     case front
     case ultraWide
@@ -111,6 +143,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var mirrorFront: Bool
     public var secondSource: SecondSource
     public var lowPowerPreview: Bool
+    public var photoResolution: PhotoResolution
+    public var photoSaveMode: SaveMode
 
     public init(
         dual: CaptureSettings = .auto,
@@ -121,7 +155,9 @@ public struct AppSettings: Codable, Hashable, Sendable {
         defaultLayout: LayoutPreset = .pip,
         mirrorFront: Bool = true,
         secondSource: SecondSource = .front,
-        lowPowerPreview: Bool = true
+        lowPowerPreview: Bool = true,
+        photoResolution: PhotoResolution = .mp12,
+        photoSaveMode: SaveMode? = nil
     ) {
         self.dual = dual
         self.single = single
@@ -132,10 +168,13 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.mirrorFront = mirrorFront
         self.secondSource = secondSource
         self.lowPowerPreview = lowPowerPreview
+        self.photoResolution = photoResolution
+        self.photoSaveMode = photoSaveMode ?? saveMode
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
+        case photoResolution, photoSaveMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -149,11 +188,17 @@ public struct AppSettings: Codable, Hashable, Sendable {
         mirrorFront = try container.decode(Bool.self, forKey: .mirrorFront)
         secondSource = (try? container.decodeIfPresent(SecondSource.self, forKey: .secondSource)) ?? .front
         lowPowerPreview = try container.decodeIfPresent(Bool.self, forKey: .lowPowerPreview) ?? true
+        photoResolution = (try? container.decodeIfPresent(PhotoResolution.self, forKey: .photoResolution)) ?? .mp12
+        photoSaveMode = (try? container.decodeIfPresent(SaveMode.self, forKey: .photoSaveMode)) ?? saveMode
     }
 
     /// The second picture of one camera is a crop of the first: two identical raw files would be pointless.
     public var effectiveSaveMode: SaveMode {
         mode == .dual && secondSource.forcesComposited ? .composited : saveMode
+    }
+
+    public var effectivePhotoSaveMode: SaveMode {
+        mode == .dual && secondSource.forcesComposited ? .composited : photoSaveMode
     }
 
     public func capture(for mode: CaptureMode) -> CaptureSettings {

@@ -11,6 +11,8 @@ final class SettingsViewController: UITableViewController {
         case dynamicRange
         case lowPower
         case saveMode
+        case photoSize
+        case photoSaveMode
         case layout
         case mirror
         case diagnostics
@@ -136,6 +138,15 @@ final class SettingsViewController: UITableViewController {
             footer: savingFooter.joined(separator: "\n\n"),
             rows: [.saveMode, .layout, .mirror]
         ))
+        var photoFooter = [L10n.tr("settings.photo.footer")]
+        if isLocked(.photoSaveMode) {
+            photoFooter.append(L10n.tr("settings.saveMode.forced"))
+        }
+        result.append(Group(
+            header: L10n.tr("settings.section.photo"),
+            footer: photoFooter.joined(separator: "\n\n"),
+            rows: activeMode == .dual ? [.photoSize, .photoSaveMode] : [.photoSize]
+        ))
         result.append(Group(
             header: L10n.tr("settings.section.about"),
             footer: nil,
@@ -155,9 +166,9 @@ final class SettingsViewController: UITableViewController {
 
     private func isLocked(_ row: Row) -> Bool {
         switch row {
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .lowPower:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .lowPower, .photoSize:
             isRecording
-        case .saveMode:
+        case .saveMode, .photoSaveMode:
             activeMode == .dual && settings.secondSource.forcesComposited
         case .mirror:
             activeMode == .dual && !settings.secondSource.isMirrored
@@ -170,7 +181,8 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .mirror, .lowPower, .version:
             false
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics,
+             .photoSize, .photoSaveMode:
             !isLocked(row)
         }
     }
@@ -187,6 +199,8 @@ final class SettingsViewController: UITableViewController {
         case .dynamicRange: L10n.tr("settings.dynamicRange")
         case .lowPower: L10n.tr("settings.lowPower")
         case .saveMode: L10n.tr("settings.saveMode")
+        case .photoSize: L10n.tr("settings.photoSize")
+        case .photoSaveMode: L10n.tr("settings.saveMode")
         case .layout: L10n.tr("settings.layout")
         case .mirror: L10n.tr("settings.mirror")
         case .diagnostics: L10n.tr("settings.diagnostics")
@@ -204,6 +218,8 @@ final class SettingsViewController: UITableViewController {
         case .dynamicRange: "settings.dynamicRange"
         case .lowPower: "settings.lowPower"
         case .saveMode: "settings.saveMode"
+        case .photoSize: "settings.photoSize"
+        case .photoSaveMode: "settings.photoSaveMode"
         case .layout: "settings.layout"
         case .mirror: "settings.mirror"
         case .diagnostics: "settings.diagnostics"
@@ -223,6 +239,10 @@ final class SettingsViewController: UITableViewController {
         case .dynamicRange: return label(capture.dynamicRange)
         case .saveMode:
             let saveMode: SaveMode = isLocked(.saveMode) ? .composited : current.saveMode
+            return label(saveMode)
+        case .photoSize: return label(current.photoResolution)
+        case .photoSaveMode:
+            let saveMode: SaveMode = isLocked(.photoSaveMode) ? .composited : current.photoSaveMode
             return label(saveMode)
         case .layout: return label(current.defaultLayout)
         case .version: return versionText
@@ -275,6 +295,11 @@ final class SettingsViewController: UITableViewController {
         case .composited: L10n.tr("settings.saveMode.composited")
         case .twoFiles: L10n.tr("settings.saveMode.twoFiles")
         }
+    }
+
+    private func label(_ value: PhotoResolution) -> String {
+        guard let megapixels = value.megapixels else { return L10n.tr("settings.photoSize.largest") }
+        return L10n.format("settings.photoSize.value", megapixels)
     }
 
     private func label(_ value: LayoutPreset) -> String {
@@ -385,6 +410,24 @@ final class SettingsViewController: UITableViewController {
                     isSelected: current.saveMode == value,
                     reason: nil,
                     change: { $0.saveMode = value }
+                ))
+            }
+        case .photoSize:
+            for value in PhotoResolution.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.photoResolution == value,
+                    reason: nil,
+                    change: { $0.photoResolution = value }
+                ))
+            }
+        case .photoSaveMode:
+            for value in SaveMode.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.photoSaveMode == value,
+                    reason: nil,
+                    change: { $0.photoSaveMode = value }
                 ))
             }
         case .layout:
@@ -556,7 +599,8 @@ final class SettingsViewController: UITableViewController {
             let toggle = makeLowPowerSwitch()
             toggle.isEnabled = !locked
             cell.accessoryView = toggle
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version,
+             .photoSize, .photoSaveMode:
             break
         }
         return cell
@@ -572,7 +616,8 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .diagnostics:
             navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
+             .photoSaveMode:
             presentChoices(for: row, at: indexPath)
         case .mirror, .lowPower, .version:
             break

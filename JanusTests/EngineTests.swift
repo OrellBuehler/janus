@@ -125,6 +125,7 @@ final class EngineTests: XCTestCase {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
         }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
@@ -147,6 +148,7 @@ final class EngineTests: XCTestCase {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
             $0.secondSource = .same
         }
         engine.start()
@@ -198,6 +200,7 @@ final class EngineTests: XCTestCase {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
             $0.secondSource = .ultraWide
         }
         engine.start()
@@ -320,6 +323,7 @@ final class EngineTests: XCTestCase {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
         }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })

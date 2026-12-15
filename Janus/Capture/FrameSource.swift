@@ -71,6 +71,8 @@ struct SourceRequest {
     var plan: [Candidate]
     /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
     var previewPlan: (@Sendable (Candidate) -> [Candidate])?
+    /// The most pixels a photo may have; none asks for the largest the format offers.
+    var photoPixelLimit: Int? = PhotoResolution.mp12.pixelLimit
 }
 
 protocol FrameSource: AnyObject, Sendable {

@@ -182,4 +182,30 @@ struct SecondSourceTests {
         let data = try JSONSerialization.data(withJSONObject: object)
         #expect(try JSONDecoder().decode(AppSettings.self, from: data).secondSource == .front)
     }
+
+    @Test func photoSizeIsTheLargestWithinTheLimit() {
+        let sizes = [3840 * 2160, 1920 * 1080, 4224 * 2376, 8064 * 6048]
+        #expect(PhotoResolution.pick(from: sizes, limit: PhotoResolution.largest.pixelLimit) == 3)
+        #expect(PhotoResolution.pick(from: sizes, limit: PhotoResolution.mp12.pixelLimit) == 2)
+        #expect(PhotoResolution.pick(from: sizes, limit: PhotoResolution.mp8.pixelLimit) == 0)
+        #expect(PhotoResolution.pick(from: sizes, limit: PhotoResolution.mp2.pixelLimit) == 1)
+        #expect(PhotoResolution.pick(from: [3840 * 2160], limit: PhotoResolution.mp2.pixelLimit) == 0)
+        #expect(PhotoResolution.pick(from: [], limit: nil) == nil)
+    }
+
+    @Test func photoSaveModeFollowsTheVideoOneUntilItIsSet() throws {
+        #expect(AppSettings(saveMode: .twoFiles).photoSaveMode == .twoFiles)
+        let old = """
+        {"dual":{"resolution":"auto","frameRate":"auto","dynamicRange":"sdr"},\
+        "single":{"resolution":"auto","frameRate":"auto","dynamicRange":"sdr"},\
+        "mode":"dual","singleCamera":"back","saveMode":"twoFiles","defaultLayout":"pip","mirrorFront":true}
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(old.utf8))
+        #expect(decoded.photoSaveMode == .twoFiles)
+        #expect(decoded.photoResolution == .mp12)
+        var settings = AppSettings(photoSaveMode: .twoFiles)
+        #expect(settings.saveMode == .composited)
+        settings.secondSource = .same
+        #expect(settings.effectivePhotoSaveMode == .composited)
+    }
 }

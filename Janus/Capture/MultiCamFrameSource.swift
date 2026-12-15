@@ -470,20 +470,18 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         stateLock.withLock { photoReady = ready }
     }
 
-    /// The largest photo up to 12 megapixels the active format of each device allows (more needs resources the
-    /// two cameras cannot spare); a format change makes the old value invalid.
-    private func configurePhotoDimensions() {
+    /// The largest photo within the limit the active format of each device allows; a format change makes the
+    /// old value invalid.
+    private func configurePhotoDimensions(limit: Int?) {
         for (camera, path) in photoOutputs {
             if path.output.isZeroShutterLagSupported {
                 path.output.isZeroShutterLagEnabled = false
             }
             guard let device = captureDevice(camera, second: sessionSecond) else { continue }
-            let sizes = device.activeFormat.supportedMaxPhotoDimensions.sorted {
-                Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
-            }
-            let limit = 13_000_000
-            guard let best = sizes.last(where: { Int($0.width) * Int($0.height) <= limit }) ?? sizes.first
-            else { continue }
+            let sizes = device.activeFormat.supportedMaxPhotoDimensions
+            let pixels = sizes.map { Int($0.width) * Int($0.height) }
+            guard let index = PhotoResolution.pick(from: pixels, limit: limit) else { continue }
+            let best = sizes[index]
             let current = path.output.maxPhotoDimensions
             if current.width != best.width || current.height != best.height {
                 path.output.maxPhotoDimensions = best
@@ -713,9 +711,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             let bare = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) without photo outputs"
             logCost(bare, hardware: self.cost(of: session), pressure: pressureCost(of: session))
             attachPhotoOutputs(to: session)
-            configurePhotoDimensions()
+            configurePhotoDimensions(limit: request.photoPixelLimit)
             var cost = cost(of: session)
             var pressure = pressureCost(of: session)
+            let standard = PhotoResolution.mp12.pixelLimit
+            if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1,
+               request.photoPixelLimit.map({ $0 > (standard ?? 0) }) ?? true
+            {
+                // Larger photos than the cameras can spare: back to the standard size before giving them up.
+                logCost("apply with large photos", hardware: cost, pressure: pressure)
+                configurePhotoDimensions(limit: standard)
+                cost = self.cost(of: session)
+                pressure = pressureCost(of: session)
+            }
             if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1 {
                 // The photo outputs must not cost a format: it runs without them and photos use the frame grab.
                 logCost("apply with photo outputs", hardware: cost, pressure: pressure)
