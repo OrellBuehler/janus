@@ -82,7 +82,14 @@ final class CaptureFlowTests: XCTestCase {
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
         let notice = app.staticTexts["capture.notice"]
-        XCTAssertTrue(waitForLabel(notice) { $0.contains("Saved") }, "notice: \(notice.label)")
+        var seen: [String] = []
+        let saved = waitForLabel(notice) { label in
+            if seen.last != label {
+                seen.append(label)
+            }
+            return label.contains("Saved")
+        }
+        XCTAssertTrue(saved, "notices seen: \(seen)")
     }
 
     func testPiPDragSnapsToACorner() {

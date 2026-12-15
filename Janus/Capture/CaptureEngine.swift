@@ -703,7 +703,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 frameRate: pair.frameRate,
                 audio: source.hasAudio,
                 mirrorFront: settings.mirrorFront && second.isMirrored,
-                driver: driver
+                driver: driver,
+                second: second
             )
             if setup.audio {
                 source.setAudioEnabled(true)

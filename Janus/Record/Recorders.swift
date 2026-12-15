@@ -20,6 +20,7 @@ struct RecordingSetup {
     var audio: Bool
     var mirrorFront: Bool
     var driver: CameraPosition
+    var second = SecondSource.front
 }
 
 /// Both recorders are driven from the pipeline queue only.
@@ -143,6 +144,7 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
                     dynamicRange: setup.range,
                     frameRate: setup.frameRate,
                     mirrorFront: setup.mirrorFront,
+                    secondSource: setup.second,
                     files: SidecarFiles(back: "\(setup.name)_back.mov", front: "\(setup.name)_front.mov"),
                     layoutEvents: events
                 )
