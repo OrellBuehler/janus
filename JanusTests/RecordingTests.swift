@@ -85,6 +85,23 @@ final class RecordingTests: XCTestCase {
         return finish(recorder)
     }
 
+    func testFramesThatWereNotRenderedGiveTheirBufferBack() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let recorder = try CompositedRecorder(setup: setup(temporaryDirectory(), range: .sdr))
+        for frame in 0 ..< 10 {
+            var output: CVPixelBuffer?
+            for _ in 0 ..< 500 where output == nil {
+                output = recorder.outputBuffer(at: time(frame))
+                if output == nil {
+                    usleep(4000)
+                }
+            }
+            XCTAssertNotNil(output, "frame \(frame)")
+            recorder.discard()
+        }
+        _ = finish(recorder)
+    }
+
     func testCompositedRecordingInSDR() async throws {
         let result = try recordComposited(range: .sdr)
         XCTAssertEqual(result.errors, [])

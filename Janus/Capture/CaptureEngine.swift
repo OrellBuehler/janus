@@ -90,9 +90,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
     private var isSuspended = false
+    /// A screen that does not show the cameras is open: they stay off, also when the app comes back.
+    private var isHeld = false
     private var stoppedForHeat = false
-    private var restarts = 0
+    private var restarts = RestartBudget()
     private var storageCheck = Date.distantPast
+    /// Asked for ahead of time: the system can take long to answer, which must not delay a recording.
+    private var freeBytes: Int64?
+    private var startAsked: CFTimeInterval?
     private var settingsObserver: NSObjectProtocol?
 
     init(
@@ -178,6 +183,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             } else {
                 guard self.recorder == nil else { return }
                 self.table = CapabilityTable()
+                self.source.forgetFormats()
             }
             self.refreshLocalRows()
             self.tableReady()
@@ -237,11 +243,41 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     func resume() {
+        queue.async { self.resumeNow() }
+    }
+
+    private func resumeNow() {
+        guard isSuspended, !isHeld, !stoppedForHeat else { return }
+        isSuspended = false
+        restarts = RestartBudget()
+        configure()
+    }
+
+    /// Switches the cameras off while a screen covers them. Not during a recording.
+    func hold() {
         queue.async {
-            guard self.isSuspended, !self.stoppedForHeat else { return }
-            self.isSuspended = false
-            self.restarts = 0
-            self.configure()
+            guard !self.isHeld, self.recorder == nil, !self.startPending else { return }
+            self.isHeld = true
+            self.stopForHold()
+        }
+    }
+
+    /// A photo that is still being taken comes first.
+    private func stopForHold() {
+        guard isHeld else { return }
+        if photoPending {
+            queue.asyncAfter(deadline: .now() + 0.3) { self.stopForHold() }
+            return
+        }
+        isSuspended = true
+        source.stop(completion: nil)
+    }
+
+    func release() {
+        queue.async {
+            guard self.isHeld else { return }
+            self.isHeld = false
+            self.resumeNow()
         }
     }
 
@@ -291,6 +327,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func configure(then completion: (@Sendable () -> Void)? = nil) {
+        guard !isSuspended else {
+            completion?()
+            return
+        }
         guard !isConfiguring else {
             needsConfigure = true
             return
@@ -347,6 +387,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             photoPixelLimit: settings.photoResolution.pixelLimit
         )
         latest = [:]
+        let began = CACurrentMediaTime()
         source.apply(request) { applied in
             let entry: CapabilityEntry? = applied.map { value in
                 var copy = value.target
@@ -367,14 +408,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if let entry {
                 let cost = entry.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
                 let preview = self.runningPreview ? " preview \(running?.rung.label ?? "-")" : ""
+                let way = applied?.wasKnown == true ? "known" : "measured"
+                let took = CaptureEngine.seconds(since: began)
                 Diagnostics.shared.log(
                     "format",
-                    "\(mode.rawValue) \(entry.rung.label) \(entry.range.rawValue) cost \(cost)\(preview)"
+                    "\(mode.rawValue) \(entry.rung.label) \(entry.range.rawValue) cost \(cost)\(preview) "
+                        + "\(way) in \(took)"
                 )
             } else {
                 Diagnostics.shared.log("format", "no usable format for \(mode.rawValue)")
             }
             self.applyCanvas()
+            self.refreshFreeBytes()
             if mode == .single {
                 self.layout = .single(self.settings.singleCamera)
             } else if self.layout.isSingle {
@@ -494,7 +539,6 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             recorder.append(frame)
         }
         guard frame.camera == driver else { return }
-        restarts = 0
         render(at: frame.time)
         if let failure = recorder?.failure {
             Diagnostics.shared.log("record", "writer failed: \(failure)")
@@ -532,14 +576,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             Diagnostics.shared.log("session", "runtime error: \(message)")
             // A runtime error leaves the session stopped: bring it back, but not in a loop. A restart that
             // works needs no message.
-            let restarting = !isSuspended && restarts < 3
+            let restarting = !isSuspended && restarts.take(at: CACurrentMediaTime())
             if recorder != nil {
                 finishRecording(reason: .failed(message))
             } else if !restarting {
                 publish(notice: .failed(message))
             }
             if restarting {
-                restarts += 1
                 configure()
             }
         case let .thermal(level):
@@ -554,10 +597,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let action = ThermalGovernor.action(for: level)
         if stoppedForHeat, action != .finalizeAndStop {
             stoppedForHeat = false
-            isSuspended = false
-            configure()
+            resumeNow()
         }
-        if let rung = active?.rung {
+        // Measured from the format the settings ask for, not from the already lowered one: a phone that goes
+        // hot, warm and hot again must not lose another step each time.
+        let wanted = table.resolve(settings.capture(for: mode), mode: mode, second: second)?.entry.rung
+        if let rung = wanted ?? active?.rung {
             ceiling = ThermalGovernor.ceiling(for: level, active: rung)
         }
         let lowered = action != .finalizeAndStop && adjustFrameRate(for: level)
@@ -627,8 +672,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             request.output = output
             let box = Unchecked(output)
             let queue = queue
-            compositor.render(request) {
-                queue.async { composited.commit(box.value, at: time) }
+            let rendered = compositor.render(request) { succeeded in
+                queue.async {
+                    if succeeded {
+                        composited.commit(box.value, at: time)
+                    } else {
+                        composited.discard()
+                    }
+                }
+            }
+            if !rendered {
+                composited.discard()
             }
         } else {
             compositor.render(request)
@@ -641,6 +695,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         queue.async {
             guard self.recorder == nil, !self.startPending else { return }
             self.startPending = true
+            self.startAsked = CACurrentMediaTime()
             if self.isConfiguring {
                 // The camera is being set up (back to the preview format, say): start once that is done.
                 self.deferredStart = true
@@ -689,7 +744,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             height: descriptor.height,
             range: pair.range,
             frameRate: pair.frameRate,
-            transform: CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2)
+            transform: CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2),
+            quality: settings.videoQuality
         )
     }
 
@@ -704,9 +760,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         }
         let bitrates = composited
-            ? [StoragePolicy.bitrate(canvas: canvas, frameRate: pair.frameRate, range: pair.range)]
+            ? [StoragePolicy.bitrate(
+                canvas: canvas,
+                frameRate: pair.frameRate,
+                range: pair.range,
+                quality: settings.videoQuality
+            )]
             : formats.values.map(\.bitrate)
-        guard StoragePolicy.canStart(freeBytes: Library.freeBytes, bitrates: bitrates) else {
+        guard StoragePolicy.canStart(freeBytes: freeBytes ?? Library.freeBytes, bitrates: bitrates) else {
+            refreshFreeBytes()
             Diagnostics.shared.log("storage", "not enough free space to start")
             publish(notice: .lowStorage)
             return
@@ -722,7 +784,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 audio: source.hasAudio,
                 mirrorFront: settings.mirrorFront && second.isMirrored,
                 driver: driver,
-                second: second
+                second: second,
+                quality: settings.videoQuality
             )
             if setup.audio {
                 source.setAudioEnabled(true)
@@ -732,9 +795,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             } else {
                 recorder = try TwoFileRecorder(setup: setup, formats: formats, layout: layout)
             }
+            let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
+            let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
             Diagnostics.shared.log(
                 "record",
-                "start \(setup.name) \(composited ? "composited" : "raw") \(active.rung.label)"
+                "start \(setup.name) \(composited ? "composited" : "raw") \(active.rung.label) "
+                    + "\(megabits) Mbit/s, \(delay) after the tap"
             )
             publish {
                 $0.isRecording = true
@@ -811,6 +877,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
+    private static func seconds(since start: CFTimeInterval) -> String {
+        String(format: "%.2f s", CACurrentMediaTime() - start)
+    }
+
+    private func refreshFreeBytes() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let free = Library.freeBytes
+            guard let self else { return }
+            queue.async { self.freeBytes = free }
+        }
+    }
+
     private func checkStorage() {
         guard recorder != nil, Date().timeIntervalSince(storageCheck) > 2 else { return }
         storageCheck = Date()
@@ -819,6 +897,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let free = Library.freeBytes
             guard let self else { return }
             queue.async {
+                self.freeBytes = free
                 guard self.recorder != nil, StoragePolicy.mustStop(freeBytes: free) else { return }
                 Diagnostics.shared.log("storage", "low storage, stopping")
                 self.finishRecording(reason: .lowStorage)
@@ -1049,7 +1128,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
             let image = PhotoImage(buffer: output, orientation: .up, suffix: "")
-            let rendered = compositor.render(request) {
+            let rendered = compositor.render(request) { succeeded in
+                guard succeeded else {
+                    self.library.removeIfEmpty(folder.url)
+                    self.publish(notice: .photoFailed)
+                    return
+                }
                 self.savePhoto([image], folder: folder, sidecar: nil)
             }
             if !rendered {
@@ -1077,25 +1161,40 @@ private struct EncodedPhoto {
     let data: Data
 }
 
+/// What the cameras of this phone can do, kept across app updates. A new iOS version can change the formats, so
+/// it measures again; raise `scheme` when the way of measuring changes.
 enum CapabilityCache {
-    private static var key: String {
-        let info = Bundle.main.infoDictionary
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "capabilities.\(Diagnostics.deviceModel).\(ProcessInfo.processInfo.operatingSystemVersionString).\(build)"
+    private static let scheme = 1
+
+    private static func key(_ name: String) -> String {
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        return "\(name).v\(scheme).\(Diagnostics.deviceModel).\(system)"
+    }
+
+    static func loadFormats() -> KnownFormats? {
+        guard let data = UserDefaults.standard.data(forKey: key("formats")) else { return nil }
+        return try? JSONDecoder().decode(KnownFormats.self, from: data)
+    }
+
+    static func save(_ formats: KnownFormats) {
+        if let data = try? JSONEncoder().encode(formats) {
+            UserDefaults.standard.set(data, forKey: key("formats"))
+        }
     }
 
     static func load() -> CapabilityTable? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        guard let data = UserDefaults.standard.data(forKey: key("capabilities")) else { return nil }
         return try? JSONDecoder().decode(CapabilityTable.self, from: data)
     }
 
     static func save(_ table: CapabilityTable) {
         if let data = try? JSONEncoder().encode(table) {
-            UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.set(data, forKey: key("capabilities"))
         }
     }
 
     static func clear() {
-        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key("capabilities"))
+        UserDefaults.standard.removeObject(forKey: key("formats"))
     }
 }

@@ -761,7 +761,16 @@ final class CaptureViewController: UIViewController {
     }
 
     @objc private func openLibrary() {
-        let navigation = UINavigationController(rootViewController: LibraryViewController())
+        let navigation = CoveringNavigationController(rootViewController: LibraryViewController())
+        // Nothing to hold without camera access: the cameras were never started.
+        if deniedView == nil {
+            // Watching or exporting a recording needs no cameras: they only heat the phone.
+            navigation.onCover = { [weak self] in self?.engine.hold() }
+            navigation.onUncover = { [weak self] in
+                self?.engine.release()
+                self?.restartSleepTimer()
+            }
+        }
         present(navigation, animated: true)
     }
 
@@ -1030,6 +1039,25 @@ final class CaptureViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
         sheet.popoverPresentationController?.sourceView = previewView
         present(sheet, animated: true)
+    }
+}
+
+/// Tells when it covers the camera screen and when it starts to go away. A swipe down that is let go again covers
+/// it once more.
+final class CoveringNavigationController: UINavigationController {
+    var onCover: (() -> Void)?
+    var onUncover: (() -> Void)?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onCover?()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed {
+            onUncover?()
+        }
     }
 }
 

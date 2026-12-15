@@ -117,6 +117,33 @@ struct AppSettingsTests {
     }
 }
 
+struct VideoQualityTests {
+    @Test func sliderPositionsRoundTrip() {
+        #expect(VideoQuality.allCases.map(\.position) == [0, 0.25, 0.5, 0.75, 1])
+        for quality in VideoQuality.allCases {
+            #expect(VideoQuality(position: quality.position) == quality)
+        }
+        #expect(VideoQuality(position: 0.6) == .standard)
+        #expect(VideoQuality(position: -1) == .smallest)
+        #expect(VideoQuality(position: 2) == .highest)
+    }
+
+    @Test func missingOrUnknownStoredValuesMeanStandard() throws {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings(videoQuality: .high))) as? [String: Any]
+        )
+        func decode() throws -> VideoQuality {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            return try JSONDecoder().decode(AppSettings.self, from: data).videoQuality
+        }
+        #expect(try decode() == .high)
+        object["videoQuality"] = "extreme"
+        #expect(try decode() == .standard)
+        object["videoQuality"] = nil
+        #expect(try decode() == .standard)
+    }
+}
+
 struct SecondSourceTests {
     @Test func defaultsToTheFrontCamera() {
         #expect(AppSettings().secondSource == .front)

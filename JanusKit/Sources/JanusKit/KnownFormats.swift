@@ -1,0 +1,70 @@
+/// What a format was tried for: the same pair costs more with larger photos or another second camera.
+public struct FormatKey: Codable, Hashable, Sendable {
+    public var mode: CaptureMode
+    public var singleCamera: CameraPosition
+    public var second: SecondSource
+    public var photoPixelLimit: Int?
+    public var candidate: Candidate
+
+    public init(
+        mode: CaptureMode,
+        singleCamera: CameraPosition,
+        second: SecondSource,
+        photoPixelLimit: Int?,
+        candidate: Candidate
+    ) {
+        self.mode = mode
+        // The camera only matters in single mode, the second picture only in dual mode.
+        self.singleCamera = mode == .single ? singleCamera : .back
+        self.second = mode == .dual ? second : .front
+        self.photoPixelLimit = photoPixelLimit
+        self.candidate = candidate
+    }
+}
+
+public struct FormatVerdict: Codable, Hashable, Sendable {
+    public var usable: Bool
+    public var hardwareCost: Double?
+    public var photoOutputs: Bool
+    /// The photo limit that fitted the budget; can be lower than the one asked for.
+    public var photoPixelLimit: Int?
+
+    public init(usable: Bool, hardwareCost: Double? = nil, photoOutputs: Bool = false, photoPixelLimit: Int? = nil) {
+        self.usable = usable
+        self.hardwareCost = hardwareCost
+        self.photoOutputs = photoOutputs
+        self.photoPixelLimit = photoPixelLimit
+    }
+
+    public static let rejected = FormatVerdict(usable: false)
+}
+
+/// Formats the cameras already accepted or refused, so a switch to a known one needs no trial.
+public struct KnownFormats: Codable, Hashable, Sendable {
+    public enum Pick: Hashable, Sendable {
+        case known(Candidate, FormatVerdict)
+        /// Every candidate was refused before.
+        case none
+        /// A candidate that was never tried comes before the first usable one.
+        case unknown
+    }
+
+    private var verdicts: [FormatKey: FormatVerdict] = [:]
+
+    public init() {}
+
+    public subscript(key: FormatKey) -> FormatVerdict? {
+        get { verdicts[key] }
+        set { verdicts[key] = newValue }
+    }
+
+    public func pick(from plan: [Candidate], key: (Candidate) -> FormatKey) -> Pick {
+        for candidate in plan {
+            guard let verdict = verdicts[key(candidate)] else { return .unknown }
+            if verdict.usable {
+                return .known(candidate, verdict)
+            }
+        }
+        return .none
+    }
+}

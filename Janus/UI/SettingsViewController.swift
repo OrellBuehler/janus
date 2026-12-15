@@ -9,6 +9,7 @@ final class SettingsViewController: UITableViewController {
         case resolution
         case frameRate
         case dynamicRange
+        case videoQuality
         case lowPower
         case saveMode
         case photoSize
@@ -126,8 +127,9 @@ final class SettingsViewController: UITableViewController {
         }
         result.append(Group(
             header: L10n.tr("settings.section.video"),
-            footer: L10n.tr("settings.lowPower.footer"),
-            rows: [.resolution, .frameRate, .dynamicRange, .lowPower]
+            footer: [L10n.tr("settings.videoQuality.footer"), L10n.tr("settings.lowPower.footer")]
+                .joined(separator: "\n\n"),
+            rows: [.resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower]
         ))
         var savingFooter = [L10n.tr("settings.saving.footer")]
         if isLocked(.saveMode) {
@@ -178,7 +180,8 @@ final class SettingsViewController: UITableViewController {
 
     private func isLocked(_ row: Row) -> Bool {
         switch row {
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .lowPower, .photoSize:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower,
+             .photoSize:
             isRecording
         case .saveMode, .photoSaveMode:
             activeMode == .dual && settings.secondSource.forcesComposited
@@ -191,7 +194,7 @@ final class SettingsViewController: UITableViewController {
 
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
-        case .mirror, .lowPower, .version, .pipRoundness, .pipFeather:
+        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics,
              .photoSize, .photoSaveMode:
@@ -209,6 +212,7 @@ final class SettingsViewController: UITableViewController {
         case .resolution: L10n.tr("settings.resolution")
         case .frameRate: L10n.tr("settings.frameRate")
         case .dynamicRange: L10n.tr("settings.dynamicRange")
+        case .videoQuality: L10n.tr("settings.videoQuality")
         case .lowPower: L10n.tr("settings.lowPower")
         case .saveMode: L10n.tr("settings.saveMode")
         case .photoSize: L10n.tr("settings.photoSize")
@@ -230,6 +234,7 @@ final class SettingsViewController: UITableViewController {
         case .resolution: "settings.resolution"
         case .frameRate: "settings.frameRate"
         case .dynamicRange: "settings.dynamicRange"
+        case .videoQuality: "settings.videoQuality"
         case .lowPower: "settings.lowPower"
         case .saveMode: "settings.saveMode"
         case .photoSize: "settings.photoSize"
@@ -261,9 +266,27 @@ final class SettingsViewController: UITableViewController {
             let saveMode: SaveMode = isLocked(.photoSaveMode) ? .composited : current.photoSaveMode
             return label(saveMode)
         case .layout: return label(current.defaultLayout)
+        case .videoQuality: return qualityText(current.videoQuality)
         case .version: return versionText
         case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather: return nil
         }
+    }
+
+    /// What a step means for the format the settings choose: bitrate and file size.
+    private func qualityText(_ quality: VideoQuality) -> String? {
+        let mode = activeMode
+        let second: SecondSource = mode == .dual ? settings.secondSource : .front
+        let resolved = engine.snapshot.table.resolve(settings.capture(for: mode), mode: mode, second: second)
+        guard let entry = resolved?.entry ?? engine.snapshot.active else { return nil }
+        let bitrate = StoragePolicy.bitrate(
+            canvas: entry.rung.resolution.canvas(portrait: true),
+            frameRate: entry.rung.frameRate,
+            range: entry.range,
+            quality: quality
+        )
+        let megabits = Int((Double(bitrate) / 1_000_000).rounded())
+        let megabytes = Int((Double(bitrate) * 60 / 8 / 1_000_000).rounded())
+        return L10n.format("settings.videoQuality.value", megabits, megabytes)
     }
 
     private func label(_ value: CaptureMode) -> String {
@@ -455,7 +478,7 @@ final class SettingsViewController: UITableViewController {
                     change: { $0.defaultLayout = value }
                 ))
             }
-        case .mirror, .lowPower, .diagnostics, .version, .pipRoundness, .pipFeather:
+        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .pipRoundness, .pipFeather:
             break
         }
         return result
@@ -558,6 +581,44 @@ final class SettingsViewController: UITableViewController {
         return slider
     }
 
+    private func makeQualitySlider() -> UISlider {
+        let slider = UISlider(frame: CGRect(x: 0, y: 0, width: 170, height: 30))
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.trackConfiguration = UISlider.TrackConfiguration(
+            allowsTickValuesOnly: true,
+            neutralValue: 0,
+            enabledRange: 0 ... 1,
+            numberOfTicks: VideoQuality.allCases.count
+        )
+        slider.value = Float(settings.videoQuality.position)
+        slider.accessibilityIdentifier = identifier(.videoQuality)
+        slider.accessibilityLabel = rowTitle(.videoQuality)
+        slider.accessibilityValue = valueText(.videoQuality)
+        slider.addTarget(self, action: #selector(qualityChanged(_:)), for: .valueChanged)
+        slider.addTarget(self, action: #selector(slidingBegan), for: .touchDown)
+        slider.addTarget(
+            self,
+            action: #selector(slidingEnded),
+            for: [.touchUpInside, .touchUpOutside, .touchCancel]
+        )
+        return slider
+    }
+
+    @objc private func qualityChanged(_ sender: UISlider) {
+        let quality = VideoQuality(position: Double(sender.value))
+        guard quality != settings.videoQuality else { return }
+        SettingsStore.shared.update { $0.videoQuality = quality }
+        let text = qualityText(quality)
+        sender.accessibilityValue = text
+        // The table does not reload while a finger is on the slider: only the numbers of this row follow.
+        for cell in tableView.visibleCells where cell.accessoryView === sender {
+            guard var content = cell.contentConfiguration as? UIListContentConfiguration else { continue }
+            content.secondaryText = text
+            cell.contentConfiguration = content
+        }
+    }
+
     @objc private func slidingBegan() {
         isSliding = true
     }
@@ -638,7 +699,12 @@ final class SettingsViewController: UITableViewController {
         let row = item(at: indexPath)
         let locked = isLocked(row)
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        var content = UIListContentConfiguration.valueCell()
+        // The numbers of the quality row sit below its title: the slider needs the room beside it.
+        var content: UIListContentConfiguration = if case .videoQuality = row {
+            .subtitleCell()
+        } else {
+            .valueCell()
+        }
         let choices = options(for: row)
         content.text = rowTitle(row)
         content.secondaryText = choices.isEmpty ? valueText(row) : nil
@@ -665,6 +731,10 @@ final class SettingsViewController: UITableViewController {
             let toggle = makeLowPowerSwitch()
             toggle.isEnabled = !locked
             cell.accessoryView = toggle
+        case .videoQuality:
+            let slider = makeQualitySlider()
+            slider.isEnabled = !locked
+            cell.accessoryView = slider
         case .pipRoundness, .pipFeather:
             cell.accessoryView = makeSlider(for: row)
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
@@ -689,7 +759,7 @@ final class SettingsViewController: UITableViewController {
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
              .photoSaveMode:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
-        case .mirror, .lowPower, .version, .pipRoundness, .pipFeather:
+        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather:
             break
         }
     }

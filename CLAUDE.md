@@ -28,9 +28,11 @@ The simulator has no camera, so `AppEnvironment.makeSource` gives the app `Synth
 - Formats are never hard-coded. `FormatSelector.plan` orders candidates, the source applies the first whose `hardwareCost` is at most 1.
 - Camera buffers stay in sensor orientation. Rotation is a per-camera quarter-turn count applied in the shader (and as the track transform of a raw file), never `videoRotationAngle` on a data output.
 - While nothing records, the session runs the lighter format of `PreviewPolicy` (at most 1080p 30, same range). A recording switches to the full format first and the engine returns to the preview format afterwards; `EngineSnapshot.active` always is the format a recording uses. Photos come from one `AVCapturePhotoOutput` per camera and need no switch; without photo outputs (simulator, or a format whose cost they would break) a photo is a grab of the video frame and switches like a recording.
+- Formats that were tried are remembered (`KnownFormats`, stored per device and iOS version by `CapabilityCache`). A known format is applied in one configuration block without stopping the session; only a new one goes through the slow trial in `firstUsable`. Raise `CapabilityCache.scheme` when the way of measuring changes.
+- `suspend`/`resume` follow the app, `hold`/`release` a screen that covers the cameras; held cameras stay off when the app comes back.
 - A hot recording is never reconfigured: from `.serious` the engine only caps the frame rate live (`FrameSource.capFrameRate`), and the normal rate returns when nothing records and the heat is gone.
 - One `LayoutState` (normalised 0 to 1) drives preview, composited recording, the sidecar and recomposition.
-- The compositor works on biplanar video-range YCbCr in and out (`420v` for SDR, `x420` for HLG) and composes in the signal's own encoding. `ColorCoding` in JanusKit and `Shaders.metal` must agree.
+- The compositor works on biplanar video-range YCbCr in and out (`420v` for SDR, `x420` for HLG) and composes in the signal's own encoding: a recorded frame is drawn straight into the luma and chroma planes of the output, the preview into a small RGB texture. `ColorCoding` in JanusKit and `Shaders.metal` must agree.
 - A recording always ends as a playable file: every path that stops capture goes through `CaptureEngine.finishRecording`.
 - The sidecar is a file format: new fields are optional when decoding, and a breaking change bumps `Sidecar.currentVersion`.
 

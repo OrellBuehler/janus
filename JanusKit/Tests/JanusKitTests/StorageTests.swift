@@ -119,8 +119,24 @@ struct StoragePolicyTests {
 
     @Test func bitrateValue() {
         let canvas = Canvas(width: 1080, height: 1920)
-        #expect(abs(StoragePolicy.bitrate(canvas: canvas, frameRate: 30, range: .sdr) - 3_732_480) <= 1)
-        #expect(abs(StoragePolicy.bitrate(canvas: canvas, frameRate: 30, range: .hlg) - 4_665_600) <= 1)
+        #expect(abs(StoragePolicy.bitrate(canvas: canvas, frameRate: 30, range: .sdr) - 6_220_800) <= 1)
+        #expect(abs(StoragePolicy.bitrate(canvas: canvas, frameRate: 30, range: .hlg) - 7_776_000) <= 1)
+    }
+
+    @Test func everyQualityStepRaisesTheBitrateUpToTheLimit() {
+        for resolution in VideoResolution.allCases {
+            let rates = VideoQuality.allCases.map {
+                StoragePolicy.bitrate(
+                    canvas: resolution.canvas(portrait: true),
+                    frameRate: 60,
+                    range: .hlg,
+                    quality: $0
+                )
+            }
+            #expect(rates == rates.sorted())
+            #expect(Set(rates).count == rates.count)
+            #expect(rates.allSatisfy { $0 <= StoragePolicy.maxBitrate })
+        }
     }
 
     @Test func bitrateIsIndependentOfOrientation() {

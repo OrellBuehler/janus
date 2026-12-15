@@ -26,6 +26,7 @@ enum Recompositor {
         sidecarURL: URL,
         choice: LayoutChoice,
         output: URL,
+        quality: VideoQuality = .standard,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> URL {
         guard let data = try? Data(contentsOf: sidecarURL), let sidecar = try? Sidecar.decode(data) else {
@@ -96,7 +97,8 @@ enum Recompositor {
             width: sidecar.canvas.width,
             height: sidecar.canvas.height,
             range: sidecar.dynamicRange,
-            frameRate: frameRate
+            frameRate: frameRate,
+            quality: quality
         )
         // The simulator's software encoder needs seconds per frame in its offline mode.
         #if targetEnvironment(simulator)

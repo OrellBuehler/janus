@@ -107,6 +107,9 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var baseRate = 30
     /// Queue only; tests read it through the queue.
     private(set) var currentFrameRate = 30
+    var isRunning: Bool {
+        timer != nil
+    }
 
     var orientation: SourceOrientation {
         SourceOrientation(portrait: portrait)

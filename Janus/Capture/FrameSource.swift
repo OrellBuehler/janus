@@ -62,6 +62,8 @@ enum SecondAvailability: Equatable {
 struct AppliedFormat {
     var target: CapabilityEntry
     var running: CapabilityEntry
+    /// Both formats were known from before, so the session switched without trying them.
+    var wasKnown = false
 }
 
 struct SourceRequest {
@@ -87,6 +89,8 @@ protocol FrameSource: AnyObject, Sendable {
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void)
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void)
     var orientation: SourceOrientation { get }
+    /// Drops what `apply` remembers about formats, so the next one measures them again.
+    func forgetFormats()
     func stop(completion: (@Sendable () -> Void)?)
     /// Audio is only delivered while enabled: the engine switches it on for a recording.
     func setAudioEnabled(_ enabled: Bool)
@@ -105,6 +109,8 @@ protocol FrameSource: AnyObject, Sendable {
 
 extension FrameSource {
     func setAudioEnabled(_: Bool) {}
+
+    func forgetFormats() {}
 
     var hasPhotoOutputs: Bool {
         false

@@ -27,10 +27,17 @@ public enum StoragePolicy {
     public static let stopBelowBytes: Int64 = 300_000_000
     public static let startSeconds = 30.0
 
-    public static func bitrate(canvas: Canvas, frameRate: Int, range: DynamicRange) -> Int {
+    public static let maxBitrate = 120_000_000
+
+    public static func bitrate(
+        canvas: Canvas,
+        frameRate: Int,
+        range: DynamicRange,
+        quality: VideoQuality = .standard
+    ) -> Int {
         let pixels = Double(canvas.width * canvas.height)
-        let base = pixels * Double(frameRate) * 0.06
-        return Int(base * (range == .hlg ? 1.25 : 1))
+        let base = pixels * Double(frameRate) * quality.bitsPerPixel
+        return min(Int(base * (range == .hlg ? 1.25 : 1)), maxBitrate)
     }
 
     public static func requiredToStart(bitrates: [Int]) -> Int64 {
