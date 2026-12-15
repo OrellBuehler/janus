@@ -43,6 +43,10 @@ targets:
       properties:
         # Only standard (exempt) encryption is used: TestFlight then skips the export-compliance prompt.
         ITSAppUsesNonExemptEncryption: false
+        # App Store validation wants the plain key in the bundle, not only the iPhone variant.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIRequiresFullScreen: true
         CFBundleLocalizations:
           - en
           - de
