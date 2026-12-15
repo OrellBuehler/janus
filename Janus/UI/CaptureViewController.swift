@@ -424,6 +424,8 @@ final class CaptureViewController: UIViewController {
         noticeTask?.cancel()
         UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 1 }
         UIAccessibility.post(notification: .announcement, argument: text)
+        // A UI test reads the notice by polling, which can take longer than the notice stays.
+        guard !AppEnvironment.isUITest else { return }
         noticeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }

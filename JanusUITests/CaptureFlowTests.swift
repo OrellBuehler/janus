@@ -111,7 +111,7 @@ final class CaptureFlowTests: XCTestCase {
     }
 
     func testTheSameCameraShownTwiceCanHaveAHorizontalPiP() {
-        let app = launch(["-second", "same"])
+        let app = launch(["-second", "same", "-resolution", "hd720"])
         let preview = app.otherElements["capture.preview"]
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") && $0.split(separator: "|").count == 4 })
         let before = secondPane(preview.value as? String ?? "")
