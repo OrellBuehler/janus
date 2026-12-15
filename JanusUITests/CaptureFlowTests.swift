@@ -158,6 +158,8 @@ final class CaptureFlowTests: XCTestCase {
         let export = app.buttons["Export as one file…"]
         XCTAssertTrue(export.waitForExistence(timeout: 10))
         export.tap()
+        let exportPreview = app.descendants(matching: .any)["export.preview"].firstMatch
+        XCTAssertTrue(exportPreview.waitForExistence(timeout: 10))
         let start = app.buttons["export.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()

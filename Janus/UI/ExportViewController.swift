@@ -4,7 +4,13 @@ import JanusKit
 import UIKit
 
 final class ExportViewController: UIViewController {
+    private static let previewSeconds = 0.3
     private let item: LibraryItem
+    private let sidecar: Sidecar?
+    private var pipFrame: LayoutRect?
+    private let previewView = ExportPreviewView()
+    private let previewContainer = UIView()
+    private let previewHint = UILabel()
     private let explanationLabel = UILabel()
     private let layoutCaption = UILabel()
     private let layoutControl = UISegmentedControl()
@@ -18,6 +24,9 @@ final class ExportViewController: UIViewController {
 
     init(item: LibraryItem) {
         self.item = item
+        sidecar = item.sidecar.flatMap { url in
+            (try? Data(contentsOf: url)).flatMap { try? Sidecar.decode($0) }
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -33,7 +42,10 @@ final class ExportViewController: UIViewController {
         view.backgroundColor = .systemBackground
         buildControls()
         buildLayout()
+        buildPreview()
         updatePrimaryEnabled()
+        refreshPreview()
+        loadPreviewImages()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -70,6 +82,7 @@ final class ExportViewController: UIViewController {
         case .front, .same: [L10n.tr("export.primary.back"), L10n.tr("export.primary.front")]
         }
         configureSegments(primaryControl, titles: primaryTitles, identifier: "export.primary")
+        primaryControl.addTarget(self, action: #selector(primaryChanged), for: .valueChanged)
 
         exportButton.configuration?.title = L10n.tr("export.start")
         exportButton.configuration?.buttonSize = .large
@@ -92,9 +105,102 @@ final class ExportViewController: UIViewController {
         playButton.isHidden = true
     }
 
+    private var canvasAspect: Double {
+        sidecar?.canvas.aspect ?? 9.0 / 16.0
+    }
+
+    private func buildPreview() {
+        previewView.canvasAspect = canvasAspect
+        previewView.mirrorFront = sidecar?.mirrorFront ?? true
+        previewView.isAccessibilityElement = true
+        previewView.accessibilityIdentifier = "export.preview"
+        previewView.accessibilityLabel = L10n.tr("export.preview.label")
+        previewView.accessibilityTraits = .image
+        previewView.onMove = { [weak self] delta in
+            self?.movePiP(by: delta)
+        }
+        previewView.onEnd = { [weak self] in
+            self?.releasePiP()
+        }
+        previewView.translatesAutoresizingMaskIntoConstraints = false
+        previewContainer.addSubview(previewView)
+        let preferred = previewView.heightAnchor.constraint(
+            equalTo: view.heightAnchor,
+            multiplier: 0.3
+        )
+        preferred.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            previewView.topAnchor.constraint(equalTo: previewContainer.topAnchor),
+            previewView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
+            previewView.centerXAnchor.constraint(equalTo: previewContainer.centerXAnchor),
+            previewView.widthAnchor.constraint(equalTo: previewView.heightAnchor, multiplier: canvasAspect),
+            previewView.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.45),
+            previewView.widthAnchor.constraint(lessThanOrEqualTo: previewContainer.widthAnchor),
+            preferred,
+        ])
+
+        previewHint.text = L10n.tr("export.preview.hint")
+        previewHint.font = .preferredFont(forTextStyle: .footnote)
+        previewHint.adjustsFontForContentSizeCategory = true
+        previewHint.textColor = .secondaryLabel
+        previewHint.textAlignment = .center
+        previewHint.numberOfLines = 0
+        previewHint.accessibilityIdentifier = "export.preview.hint"
+    }
+
+    private func loadPreviewImages() {
+        guard let sidecar, let url = item.sidecar else { return }
+        let directory = url.deletingLastPathComponent()
+        let back = directory.appendingPathComponent(sidecar.files.back)
+        let front = directory.appendingPathComponent(sidecar.files.front)
+        Task { [weak self] in
+            let images = await Task.detached(priority: .userInitiated) {
+                await ExportPreviewImages.load(back: back, front: front)
+            }.value
+            self?.previewView.images = images
+        }
+    }
+
+    private func previewLayout() -> LayoutState {
+        switch currentChoice() {
+        case .recorded:
+            sidecar?.layout(at: Self.previewSeconds) ?? .preset(.pip, canvasAspect: canvasAspect)
+        case let .preset(preset, primary):
+            .preset(preset, primary: primary, canvasAspect: canvasAspect)
+        case let .custom(layout):
+            layout
+        }
+    }
+
+    private func refreshPreview() {
+        let pip = layoutControl.selectedSegmentIndex == 1
+        previewView.isDraggable = pip
+        previewHint.isHidden = !pip
+        previewView.layout = previewLayout()
+    }
+
+    private func storePiP(_ layout: LayoutState) {
+        if let index = layout.pipIndex {
+            pipFrame = layout.panes[index].frame
+        }
+        refreshPreview()
+    }
+
+    private func movePiP(by delta: LayoutPoint) {
+        var layout = previewLayout()
+        layout.movePiP(by: delta)
+        storePiP(layout)
+    }
+
+    private func releasePiP() {
+        var layout = previewLayout()
+        let aspect = canvasAspect
+        layout.snapPiP(canvasAspect: aspect, insets: .zero, within: LayoutLimits.pipAttachDistance)
+        storePiP(layout)
+    }
+
     private func recordedSecondSource() -> SecondSource {
-        guard let url = item.sidecar, let data = try? Data(contentsOf: url) else { return .front }
-        return (try? Sidecar.decode(data))?.secondSource ?? .front
+        sidecar?.secondSource ?? .front
     }
 
     private func configureCaption(_ label: UILabel, key: String) {
@@ -119,6 +225,8 @@ final class ExportViewController: UIViewController {
             layoutControl,
             primaryCaption,
             primaryControl,
+            previewContainer,
+            previewHint,
             exportButton,
             progressView,
             statusLabel,
@@ -155,7 +263,13 @@ final class ExportViewController: UIViewController {
     private func currentChoice() -> LayoutChoice {
         let primary: CameraPosition = primaryControl.selectedSegmentIndex == 1 ? .front : .back
         switch layoutControl.selectedSegmentIndex {
-        case 1: return .preset(.pip, primary: primary)
+        case 1:
+            guard let frame = pipFrame else { return .preset(.pip, primary: primary) }
+            var layout = LayoutState.preset(.pip, primary: primary, canvasAspect: canvasAspect)
+            if let index = layout.pipIndex {
+                layout.panes[index].frame = frame
+            }
+            return .custom(layout)
         case 2: return .preset(.sideBySide, primary: primary)
         case 3: return .preset(.topBottom, primary: primary)
         default: return .recorded
@@ -164,6 +278,11 @@ final class ExportViewController: UIViewController {
 
     @objc private func layoutChanged() {
         updatePrimaryEnabled()
+        refreshPreview()
+    }
+
+    @objc private func primaryChanged() {
+        refreshPreview()
     }
 
     @objc private func startExport() {

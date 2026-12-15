@@ -1,0 +1,134 @@
+@preconcurrency import AVFoundation
+import JanusKit
+import UIKit
+
+struct ExportPreviewImages: @unchecked Sendable {
+    var back: CGImage?
+    var front: CGImage?
+
+    static func load(back: URL, front: URL) async -> ExportPreviewImages {
+        let backImage = await frame(of: back)
+        let frontImage = await frame(of: front)
+        return ExportPreviewImages(back: backImage, front: frontImage)
+    }
+
+    private static func frame(of url: URL) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1080, height: 1080)
+        for seconds in [0.3, 0.0] {
+            let time = CMTime(seconds: seconds, preferredTimescale: 600)
+            do {
+                let result = try await generator.image(at: time)
+                return result.image
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+}
+
+/// A still of the exported video: one picture per camera, drawn into the panes of a layout.
+final class ExportPreviewView: UIView {
+    var images = ExportPreviewImages() {
+        didSet { setNeedsDisplay() }
+    }
+
+    var layout: LayoutState? {
+        didSet { setNeedsDisplay() }
+    }
+
+    var canvasAspect = 9.0 / 16.0
+    var mirrorFront = true
+    var isDraggable = false
+    var onMove: ((LayoutPoint) -> Void)?
+    var onEnd: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        contentMode = .redraw
+        clipsToBounds = true
+        layer.cornerRadius = 8
+        layer.cornerCurve = .continuous
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
+        addGestureRecognizer(pan)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isDraggable, bounds.width > 0, bounds.height > 0 else { return false }
+        guard let layout, let index = layout.pipIndex else { return false }
+        let location = gestureRecognizer.location(in: self)
+        let point = LayoutPoint(x: Double(location.x / bounds.width), y: Double(location.y / bounds.height))
+        let frame = layout.panes[index].frame
+        let slop = 0.05
+        let padded = LayoutRect(
+            x: frame.x - slop,
+            y: frame.y - slop,
+            width: frame.width + 2 * slop,
+            height: frame.height + 2 * slop
+        )
+        return padded.contains(point)
+    }
+
+    @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        switch recognizer.state {
+        case .changed:
+            let translation = recognizer.translation(in: self)
+            recognizer.setTranslation(.zero, in: self)
+            let delta = LayoutPoint(
+                x: Double(translation.x / bounds.width),
+                y: Double(translation.y / bounds.height)
+            )
+            onMove?(delta)
+        case .ended, .cancelled, .failed:
+            onEnd?()
+        default:
+            break
+        }
+    }
+
+    override func draw(_: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext(), let layout, canvasAspect > 0 else { return }
+        let width = bounds.width
+        let height = bounds.height
+        for pane in layout.sortedPanes {
+            let picture: CGImage? = pane.camera == .front ? images.front : images.back
+            guard let picture, picture.height > 0 else { continue }
+            let pictureWidth = Double(picture.width)
+            let pictureHeight = Double(picture.height)
+            let source = pane.sourceRect(canvasAspect: canvasAspect, sourceAspect: pictureWidth / pictureHeight)
+            let crop = CGRect(
+                x: source.x * pictureWidth,
+                y: source.y * pictureHeight,
+                width: source.width * pictureWidth,
+                height: source.height * pictureHeight
+            )
+            guard let cropped = picture.cropping(to: crop) else { continue }
+            let target = CGRect(
+                x: pane.frame.x * width,
+                y: pane.frame.y * height,
+                width: pane.frame.width * width,
+                height: pane.frame.height * height
+            )
+            context.saveGState()
+            let radius = pane.cornerRadius * target.height
+            let path = UIBezierPath(roundedRect: target, cornerRadius: radius)
+            context.addPath(path.cgPath)
+            context.clip()
+            if mirrorFront, pane.camera == .front {
+                context.translateBy(x: target.minX + target.maxX, y: 0)
+                context.scaleBy(x: -1, y: 1)
+            }
+            UIImage(cgImage: cropped).draw(in: target)
+            context.restoreGState()
+        }
+    }
+}

@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import JanusKit
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 final class CaptureViewController: UIViewController {
     private enum Drag {
@@ -20,7 +21,7 @@ final class CaptureViewController: UIViewController {
     private let badge = UILabel()
     private let badgeContainer = UIView()
     private let timerLabel = UILabel()
-    private let noticeLabel = UILabel()
+    private let noticeLabel = ChipLabel()
     private let shutter = UIButton(type: .custom)
     private let shutterCore = UIView()
     private var shutterCoreSize: NSLayoutConstraint?
@@ -32,6 +33,9 @@ final class CaptureViewController: UIViewController {
     private let swapButton = UIButton(type: .system)
     private let sideControls = UIStackView()
     private var deniedView: UIView?
+    private var sleepView: UIView?
+    private var sleepTask: Task<Void, Never>?
+    private static let sleepDelay = 120
 
     private var snapshot = EngineSnapshot()
     private var drag: Drag?
@@ -77,6 +81,69 @@ final class CaptureViewController: UIViewController {
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        let touches = TouchObserver { [weak self] in self?.restartSleepTimer() }
+        touches.cancelsTouchesInView = false
+        touches.delaysTouchesEnded = false
+        view.addGestureRecognizer(touches)
+        restartSleepTimer()
+    }
+
+    // MARK: Sleep
+
+    /// Two running cameras heat the phone and drain the battery: left alone, they stop until the next touch.
+    private func restartSleepTimer() {
+        sleepTask?.cancel()
+        guard !AppEnvironment.isUITest, sleepView == nil else { return }
+        sleepTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.sleepDelay))
+            guard !Task.isCancelled, let self else { return }
+            pauseCameras()
+        }
+    }
+
+    private func pauseCameras() {
+        guard !snapshot.isRecording, !snapshot.isStarting, snapshot.isReady, deniedView == nil, sleepView == nil,
+              SettingsStore.shared.settings.lowPowerPreview
+        else { return }
+        // Settings, the library and an export keep the cameras: a settings change restarts them anyway.
+        guard presentedViewController == nil else {
+            restartSleepTimer()
+            return
+        }
+        let cover = UIControl()
+        cover.backgroundColor = UIColor.black.withAlphaComponent(0.85)
+        cover.frame = view.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.accessibilityIdentifier = "capture.sleep"
+        cover.isAccessibilityElement = true
+        cover.accessibilityLabel = L10n.tr("capture.sleep")
+        cover.accessibilityTraits = .button
+        cover.addTarget(self, action: #selector(wake), for: .touchUpInside)
+        let label = UILabel()
+        label.text = L10n.tr("capture.sleep")
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 32),
+            label.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -32),
+        ])
+        view.addSubview(cover)
+        sleepView = cover
+        engine.suspend()
+    }
+
+    @objc private func wake() {
+        guard let cover = sleepView else { return }
+        cover.removeFromSuperview()
+        sleepView = nil
+        engine.resume()
+        restartSleepTimer()
     }
 
     // MARK: Views
@@ -147,7 +214,6 @@ final class CaptureViewController: UIViewController {
         noticeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
         noticeLabel.textAlignment = .center
         noticeLabel.numberOfLines = 0
-        noticeLabel.layer.cornerRadius = 10
         noticeLabel.layer.masksToBounds = true
         noticeLabel.alpha = 0
         noticeLabel.isUserInteractionEnabled = true
@@ -334,6 +400,9 @@ final class CaptureViewController: UIViewController {
             updateShutter(recording: snapshot.isRecording)
             shutter.accessibilityValue = snapshot.isRecording ? "recording" : "idle"
             shutter.accessibilityLabel = L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
+            // A recording nobody touches must not end because the screen locks.
+            UIApplication.shared.isIdleTimerDisabled = snapshot.isRecording
+            restartSleepTimer()
             settingsButton.isEnabled = !snapshot.isRecording
             libraryButton.isEnabled = !snapshot.isRecording
             timerLabel.isHidden = !snapshot.isRecording
@@ -420,7 +489,7 @@ final class CaptureViewController: UIViewController {
     }
 
     private func display(_ text: String, seconds: Int) {
-        noticeLabel.text = "  \(text)  "
+        noticeLabel.text = text
         noticeTask?.cancel()
         UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 1 }
         UIAccessibility.post(notification: .announcement, argument: text)
@@ -522,6 +591,12 @@ final class CaptureViewController: UIViewController {
     }
 
     @objc private func recheckAccess() {
+        // Coming back to the foreground restarts the cameras.
+        if let cover = sleepView {
+            cover.removeFromSuperview()
+            sleepView = nil
+        }
+        restartSleepTimer()
         guard let denied = deniedView, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
         denied.removeFromSuperview()
         deniedView = nil
@@ -696,7 +771,8 @@ final class CaptureViewController: UIViewController {
             if case .pip? = drag {
                 let insets = snapInsets
                 let aspect = snapshot.canvas.aspect
-                update { $0.snapPiP(canvasAspect: aspect, insets: insets) }
+                let distance = LayoutLimits.pipAttachDistance
+                update { $0.snapPiP(canvasAspect: aspect, insets: insets, within: distance) }
             }
             drag = nil
         default:
@@ -763,7 +839,7 @@ final class CaptureViewController: UIViewController {
                 let aspect = snapshot.canvas.aspect
                 update {
                     $0.snapPiPAspect(canvasAspect: aspect)
-                    $0.snapPiP(canvasAspect: aspect, insets: insets)
+                    $0.snapPiP(canvasAspect: aspect, insets: insets, within: LayoutLimits.pipAttachDistance)
                 }
             }
             pinchedPiP = false
@@ -825,5 +901,42 @@ final class CaptureViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
         sheet.popoverPresentationController?.sourceView = previewView
         present(sheet, animated: true)
+    }
+}
+
+/// A label with room around its text and fully round ends.
+final class ChipLabel: UILabel {
+    private let insets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + insets.left + insets.right, height: size.height + insets.top + insets.bottom)
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: insets))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        preferredMaxLayoutWidth = bounds.width - insets.left - insets.right
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = min(bounds.height / 2, 18)
+    }
+}
+
+/// Sees every touch on the view without taking it from anything.
+final class TouchObserver: UIGestureRecognizer {
+    private let touched: () -> Void
+
+    init(_ touched: @escaping () -> Void) {
+        self.touched = touched
+        super.init(target: nil, action: nil)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        touched()
+        state = .failed
     }
 }

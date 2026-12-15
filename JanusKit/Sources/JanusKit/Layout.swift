@@ -66,6 +66,7 @@ public enum LayoutLimits {
     public static let pipHorizontalAspect = 16.0 / 9.0
     public static let pipSnapAspects = [pipVerticalAspect, pipSquareAspect, pipHorizontalAspect]
     public static let pipSnapTolerance = 0.12
+    public static let pipAttachDistance = 0.06
 }
 
 public extension LayoutState {
@@ -231,17 +232,34 @@ public extension LayoutState {
         )
     }
 
-    mutating func snapPiP(canvasAspect: Double, insets: LayoutInsets = .zero) {
+    /// Without `within` the small picture goes to the nearest corner. With it the picture stays where it is and
+    /// only an edge closer than that distance (a fraction of the canvas width) attaches to the margin beside it.
+    mutating func snapPiP(canvasAspect: Double, insets: LayoutInsets = .zero, within distance: Double? = nil) {
         guard let index = pipIndex else { return }
         var frame = panes[index].frame
         let marginX = LayoutLimits.pipMargin
         let marginY = LayoutLimits.pipMargin * canvasAspect
         let left = insets.left + marginX
-        let right = 1 - insets.right - marginX - frame.width
+        let right = max(left, 1 - insets.right - marginX - frame.width)
         let top = insets.top + marginY
-        let bottom = 1 - insets.bottom - marginY - frame.height
-        frame.x = frame.center.x < 0.5 ? left : max(left, right)
-        frame.y = frame.center.y < 0.5 ? top : max(top, bottom)
+        let bottom = max(top, 1 - insets.bottom - marginY - frame.height)
+        guard let distance else {
+            frame.x = frame.center.x < 0.5 ? left : right
+            frame.y = frame.center.y < 0.5 ? top : bottom
+            panes[index].frame = frame
+            return
+        }
+        if frame.x <= left + distance {
+            frame.x = left
+        } else if frame.x >= right - distance {
+            frame.x = right
+        }
+        let distanceY = distance * canvasAspect
+        if frame.y <= top + distanceY {
+            frame.y = top
+        } else if frame.y >= bottom - distanceY {
+            frame.y = bottom
+        }
         panes[index].frame = frame
     }
 

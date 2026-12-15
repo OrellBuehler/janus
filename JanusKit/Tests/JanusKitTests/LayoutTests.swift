@@ -288,6 +288,31 @@ struct PiPGestureTests {
         #expect(isClose(pip(layout).maxY, 1 - LayoutLimits.pipMargin * portraitAspect))
     }
 
+    @Test func aDroppedPiPStaysWhereItIsAwayFromTheEdges() {
+        var layout = LayoutState.preset(.pip)
+        let frame = LayoutRect(x: 0.33, y: 0.4, width: 0.3, height: 0.2)
+        layout.panes[1].frame = frame
+        layout.snapPiP(canvasAspect: portraitAspect, within: LayoutLimits.pipAttachDistance)
+        #expect(pip(layout) == frame)
+    }
+
+    @Test func aDroppedPiPAttachesToACornerNearby() {
+        var layout = LayoutState.preset(.pip)
+        layout.panes[1].frame = LayoutRect(x: 0.01, y: 0.77, width: 0.3, height: 0.2)
+        layout.snapPiP(canvasAspect: portraitAspect, within: LayoutLimits.pipAttachDistance)
+        #expect(isClose(pip(layout).x, LayoutLimits.pipMargin))
+        #expect(isClose(pip(layout).maxY, 1 - LayoutLimits.pipMargin * portraitAspect))
+    }
+
+    @Test func aDroppedPiPAttachesToOneEdgeOnly() {
+        var layout = LayoutState.preset(.pip)
+        layout.panes[1].frame = LayoutRect(x: 0.66, y: 0.4, width: 0.3, height: 0.2)
+        let insets = LayoutInsets(right: 0.02)
+        layout.snapPiP(canvasAspect: portraitAspect, insets: insets, within: LayoutLimits.pipAttachDistance)
+        #expect(isClose(pip(layout).maxX, 1 - 0.02 - LayoutLimits.pipMargin))
+        #expect(pip(layout).y == 0.4)
+    }
+
     @Test func snapKeepsSizeAndPaneIdentity() {
         var layout = LayoutState.preset(.pip)
         layout.resizePiP(scale: 1.3)

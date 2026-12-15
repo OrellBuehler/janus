@@ -23,10 +23,10 @@
 "notice.stopped.failed" = "Recording stopped after an error. What was recorded was saved. (%@)";
 "notice.lowStorage" = "Not enough free storage to record. Free up space and try again.";
 "notice.failed" = "Something went wrong: %@";
-"notice.saved.photos" = "Saved to Photos.";
-"notice.saved.app" = "Saved in the app's library.";
-"notice.photo.photos" = "Photo saved to Photos.";
-"notice.photo.app" = "Photo saved in the app's library.";
+"notice.saved.photos" = "Saved to Photos";
+"notice.saved.app" = "Saved in the app's library";
+"notice.photo.photos" = "Photo saved to Photos";
+"notice.photo.app" = "Photo saved in the app's library";
 "notice.noFormat" = "No camera format is available for these settings.";
 "permission.camera.denied" = "Camera access is off. Allow it for Janus in Settings to record.";
 "permission.openSettings" = "Open Settings";
@@ -139,4 +139,7 @@
 "diagnostics.second.telephoto" = "telephoto";
 "diagnostics.second.same" = "same";
 "settings.lowPower" = "Low-power preview";
-"settings.lowPower.footer" = "While you are not recording, the camera runs at no more than 1080p and 30 fps to stay cooler. A recording starts a moment later, because the camera first switches to the selected format.";
+"settings.lowPower.footer" = "While you are not recording, the camera runs at no more than 1080p and 30 fps to stay cooler. A recording starts a moment later, because the camera first switches to the selected format. After two minutes without a touch the cameras pause until you tap.";
+"capture.sleep" = "Cameras paused to save battery. Tap to continue.";
+"export.preview.label" = "Preview of the exported video";
+"export.preview.hint" = "Drag the small picture to place it.";

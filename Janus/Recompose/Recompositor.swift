@@ -4,6 +4,7 @@ import JanusKit
 enum LayoutChoice: Hashable {
     case recorded
     case preset(LayoutPreset, primary: CameraPosition)
+    case custom(LayoutState)
 }
 
 enum RecompositorError: Error {
@@ -113,6 +114,7 @@ enum Recompositor {
                 primary: primary,
                 canvasAspect: sidecar.canvas.aspect
             )
+        case let .custom(layout): layout
         }
         var frames = 0
         do {

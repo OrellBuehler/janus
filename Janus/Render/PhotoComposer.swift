@@ -16,8 +16,10 @@ enum PhotoComposer {
         mirrorFront: Bool
     ) -> Data? {
         var images: [CameraPosition: CIImage] = [:]
+        var properties: [CameraPosition: [String: Any]] = [:]
         for (camera, data) in photos {
             guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { continue }
+            properties[camera] = image.properties
             let origin = CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
             images[camera] = image.transformed(by: origin)
         }
@@ -72,6 +74,9 @@ enum PhotoComposer {
             result = image.composited(over: result)
         }
         result = result.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        // The photo carries the lens and exposure of the main picture, not of whichever pane was drawn last.
+        let main = properties[layout.primary] ?? properties.values.first ?? [:]
+        result = result.settingProperties(metadata(from: main, width: size.width, height: size.height))
         guard let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
         let sources = images.map { "\($0.key.rawValue) \(Int($0.value.extent.width))x\(Int($0.value.extent.height))" }
         Diagnostics.shared.log(
@@ -79,6 +84,24 @@ enum PhotoComposer {
             "composed \(size.width)x\(size.height) from \(sources.sorted().joined(separator: ", "))"
         )
         return context.heifRepresentation(of: result, format: .RGBA8, colorSpace: colorSpace, options: [:])
+    }
+
+    /// The metadata of a source photo for the composed one: upright, with the size of the result.
+    private static func metadata(from source: [String: Any], width: Int, height: Int) -> [String: Any] {
+        var result = source
+        result[kCGImagePropertyOrientation as String] = 1
+        result[kCGImagePropertyPixelWidth as String] = width
+        result[kCGImagePropertyPixelHeight as String] = height
+        if var tiff = result[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+            tiff[kCGImagePropertyTIFFOrientation as String] = 1
+            result[kCGImagePropertyTIFFDictionary as String] = tiff
+        }
+        if var exif = result[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+            exif[kCGImagePropertyExifPixelXDimension as String] = width
+            exif[kCGImagePropertyExifPixelYDimension as String] = height
+            result[kCGImagePropertyExifDictionary as String] = exif
+        }
+        return result
     }
 
     /// "4032x3024" from the header of an encoded image, for the log.

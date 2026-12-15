@@ -23,10 +23,10 @@
 "notice.stopped.failed" = "Aufnahme nach einem Fehler gestoppt. Das Aufgenommene wurde gespeichert. (%@)";
 "notice.lowStorage" = "Zu wenig freier Speicher zum Aufnehmen. Gib Speicher frei und versuche es noch einmal.";
 "notice.failed" = "Etwas ist schiefgelaufen: %@";
-"notice.saved.photos" = "In Fotos gespeichert.";
-"notice.saved.app" = "In der App-Bibliothek gespeichert.";
-"notice.photo.photos" = "Foto in Fotos gespeichert.";
-"notice.photo.app" = "Foto in der App-Bibliothek gespeichert.";
+"notice.saved.photos" = "In Fotos gespeichert";
+"notice.saved.app" = "In der App-Bibliothek gespeichert";
+"notice.photo.photos" = "Foto in Fotos gespeichert";
+"notice.photo.app" = "Foto in der App-Bibliothek gespeichert";
 "notice.noFormat" = "Für diese Einstellungen gibt es kein Kameraformat.";
 "permission.camera.denied" = "Der Kamerazugriff ist ausgeschaltet. Erlaube ihn für Janus in den Einstellungen, um aufzunehmen.";
 "permission.openSettings" = "Einstellungen öffnen";
@@ -139,4 +139,7 @@
 "diagnostics.second.telephoto" = "Tele";
 "diagnostics.second.same" = "gleiche";
 "settings.lowPower" = "Stromsparende Vorschau";
-"settings.lowPower.footer" = "Solange du nicht aufnimmst, läuft die Kamera mit höchstens 1080p und 30 fps, damit das Gerät kühler bleibt. Eine Aufnahme startet einen Moment später, weil die Kamera zuerst auf das gewählte Format umschaltet.";
+"settings.lowPower.footer" = "Solange du nicht aufnimmst, läuft die Kamera mit höchstens 1080p und 30 fps, damit das Gerät kühler bleibt. Eine Aufnahme startet einen Moment später, weil die Kamera zuerst auf das gewählte Format umschaltet. Nach zwei Minuten ohne Berührung pausieren die Kameras, bis du tippst.";
+"capture.sleep" = "Kameras pausiert, um Akku zu sparen. Tippe, um weiterzumachen.";
+"export.preview.label" = "Vorschau des exportierten Videos";
+"export.preview.hint" = "Ziehe das kleine Bild, um es zu platzieren.";
