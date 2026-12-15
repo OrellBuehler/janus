@@ -108,3 +108,70 @@ struct AppSettingsTests {
         #expect(decoded == settings)
     }
 }
+
+struct SecondSourceTests {
+    @Test func defaultsToTheFrontCamera() {
+        #expect(AppSettings().secondSource == .front)
+    }
+
+    @Test func rawValuesAreStable() {
+        #expect(SecondSource.allCases.map(\.rawValue) == ["front", "ultraWide", "telephoto", "same"])
+    }
+
+    @Test func onlyTheSameCameraNeedsNoSecondDevice() {
+        #expect(SecondSource.allCases.filter { !$0.usesSecondCamera } == [.same])
+    }
+
+    @Test func onlyTheFrontCameraIsMirrored() {
+        #expect(SecondSource.allCases.filter(\.isMirrored) == [.front])
+    }
+
+    @Test func theSameCameraStartsZoomedIn() {
+        #expect(SecondSource.same.cropZoom == 2)
+        #expect(SecondSource.allCases.filter { $0 != .same }.allSatisfy { $0.cropZoom == 1 })
+    }
+
+    @Test func theSameCameraForcesACompositedFile() {
+        var settings = AppSettings(saveMode: .twoFiles)
+        #expect(settings.effectiveSaveMode == .twoFiles)
+        settings.secondSource = .ultraWide
+        #expect(settings.effectiveSaveMode == .twoFiles)
+        settings.secondSource = .same
+        #expect(settings.effectiveSaveMode == .composited)
+        #expect(settings.saveMode == .twoFiles)
+        settings.mode = .single
+        #expect(settings.effectiveSaveMode == .twoFiles)
+    }
+
+    @Test func roundTripsThroughJSON() throws {
+        let settings = AppSettings(saveMode: .twoFiles, secondSource: .telephoto)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded == settings)
+        #expect(decoded.secondSource == .telephoto)
+    }
+
+    @Test func storedSettingsWithoutTheFieldStillDecode() throws {
+        let json = """
+        {"dual":{"resolution":"hd1080","frameRate":"auto","dynamicRange":"sdr"},\
+        "single":{"resolution":"auto","frameRate":"auto","dynamicRange":"hlg"},\
+        "mode":"dual","singleCamera":"front","saveMode":"twoFiles","defaultLayout":"sideBySide",\
+        "mirrorFront":false}
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        #expect(decoded.secondSource == .front)
+        #expect(decoded.saveMode == .twoFiles)
+        #expect(decoded.defaultLayout == .sideBySide)
+        #expect(decoded.singleCamera == .front)
+        #expect(decoded.dual.resolution == .hd1080)
+        #expect(!decoded.mirrorFront)
+    }
+
+    @Test func anUnknownStoredSecondSourceFallsBackToFront() throws {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings())) as? [String: Any]
+        )
+        object["secondSource"] = "periscope"
+        let data = try JSONSerialization.data(withJSONObject: object)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).secondSource == .front)
+    }
+}

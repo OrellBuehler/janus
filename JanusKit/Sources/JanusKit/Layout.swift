@@ -59,13 +59,21 @@ public enum LayoutLimits {
     public static let dividerMin = 0.3
     public static let dividerMax = 0.7
     public static let maxCropZoom = 4.0
+    public static let pipMinAspect = 0.5
+    public static let pipMaxAspect = 2.0
+    public static let pipVerticalAspect = 9.0 / 16.0
+    public static let pipSquareAspect = 1.0
+    public static let pipHorizontalAspect = 16.0 / 9.0
+    public static let pipSnapAspects = [pipVerticalAspect, pipSquareAspect, pipHorizontalAspect]
+    public static let pipSnapTolerance = 0.12
 }
 
 public extension LayoutState {
     static func preset(
         _ preset: LayoutPreset,
         primary: CameraPosition = .back,
-        canvasAspect: Double = 9.0 / 16.0
+        canvasAspect: Double = 9.0 / 16.0,
+        frontZoom: Double = 1
     ) -> LayoutState {
         let secondary = primary.other
         let panes: [Pane]
@@ -90,7 +98,11 @@ public extension LayoutState {
                 Pane(camera: secondary, frame: LayoutRect(x: 0, y: 0.5, width: 1, height: 0.5)),
             ]
         }
-        return LayoutState(preset: preset, primary: primary, panes: panes)
+        var layout = LayoutState(preset: preset, primary: primary, panes: panes)
+        for index in layout.panes.indices where layout.panes[index].camera == .front {
+            layout.panes[index].cropZoom = frontZoom
+        }
+        return layout
     }
 
     var pipIndex: Int? {
@@ -127,8 +139,8 @@ public extension LayoutState {
         return abs(position - fraction) <= tolerance
     }
 
-    mutating func apply(_ preset: LayoutPreset, canvasAspect: Double) {
-        self = .preset(preset, primary: primary, canvasAspect: canvasAspect)
+    mutating func apply(_ preset: LayoutPreset, canvasAspect: Double, frontZoom: Double = 1) {
+        self = .preset(preset, primary: primary, canvasAspect: canvasAspect, frontZoom: frontZoom)
     }
 
     mutating func swap() {
@@ -151,16 +163,72 @@ public extension LayoutState {
         panes[index].frame = frame
     }
 
+    func pipAspect(canvasAspect: Double) -> Double? {
+        pipIndex.map { panes[$0].pixelAspect(canvasAspect: canvasAspect) }
+    }
+
     mutating func resizePiP(scale: Double) {
         guard let index = pipIndex, scale > 0 else { return }
-        var frame = panes[index].frame
-        let center = frame.center
-        let size = (frame.width * scale).clamped(LayoutLimits.pipMinSize, LayoutLimits.pipMaxSize)
-        frame.width = size
-        frame.height = size
-        frame.x = (center.x - size / 2).clamped(0, 1 - size)
-        frame.y = (center.y - size / 2).clamped(0, 1 - size)
-        panes[index].frame = frame
+        let frame = panes[index].frame
+        let (width, height) = Self.limitedPiPSize(width: frame.width * scale, height: frame.height * scale)
+        panes[index].frame = Self.pipFrame(center: frame.center, width: width, height: height)
+    }
+
+    mutating func reshapePiP(scaleX: Double, scaleY: Double, canvasAspect: Double) {
+        guard let index = pipIndex, scaleX > 0, scaleY > 0, canvasAspect > 0 else { return }
+        let frame = panes[index].frame
+        var width = frame.width * scaleX
+        var height = frame.height * scaleY
+        let low = LayoutLimits.pipMinAspect / canvasAspect
+        let high = LayoutLimits.pipMaxAspect / canvasAspect
+        // At the aspect limit the side the fingers moved less follows the other one.
+        let widthLeads = max(scaleX, 1 / scaleX) >= max(scaleY, 1 / scaleY)
+        if width / height > high {
+            if widthLeads { height = width / high } else { width = height * high }
+        } else if width / height < low {
+            if widthLeads { height = width / low } else { width = height * low }
+        }
+        (width, height) = Self.limitedPiPSize(width: width, height: height)
+        panes[index].frame = Self.pipFrame(center: frame.center, width: width, height: height)
+    }
+
+    mutating func setPiPAspect(_ aspect: Double, canvasAspect: Double) {
+        guard let index = pipIndex, aspect > 0, canvasAspect > 0 else { return }
+        let frame = panes[index].frame
+        let target = aspect.clamped(LayoutLimits.pipMinAspect, LayoutLimits.pipMaxAspect)
+        let ratio = target / canvasAspect
+        let area = frame.width * frame.height
+        let height = (area / ratio).squareRoot()
+        let (width, limitedHeight) = Self.limitedPiPSize(width: height * ratio, height: height)
+        panes[index].frame = Self.pipFrame(center: frame.center, width: width, height: limitedHeight)
+    }
+
+    mutating func snapPiPAspect(canvasAspect: Double, tolerance: Double = LayoutLimits.pipSnapTolerance) {
+        guard let current = pipAspect(canvasAspect: canvasAspect), current > 0 else { return }
+        let nearest = LayoutLimits.pipSnapAspects.min { distance(current, $0) < distance(current, $1) }
+        guard let nearest, distance(current, nearest) <= tolerance else { return }
+        setPiPAspect(nearest, canvasAspect: canvasAspect)
+    }
+
+    private func distance(_ lhs: Double, _ rhs: Double) -> Double {
+        max(lhs / rhs, rhs / lhs) - 1
+    }
+
+    /// Scales both sides together so that the longer one stays within the size limits.
+    private static func limitedPiPSize(width: Double, height: Double) -> (Double, Double) {
+        let longer = max(width, height)
+        guard longer > 0 else { return (LayoutLimits.pipMinSize, LayoutLimits.pipMinSize) }
+        let factor = longer.clamped(LayoutLimits.pipMinSize, LayoutLimits.pipMaxSize) / longer
+        return (width * factor, height * factor)
+    }
+
+    private static func pipFrame(center: LayoutPoint, width: Double, height: Double) -> LayoutRect {
+        LayoutRect(
+            x: (center.x - width / 2).clamped(0, 1 - width),
+            y: (center.y - height / 2).clamped(0, 1 - height),
+            width: width,
+            height: height
+        )
     }
 
     mutating func snapPiP(canvasAspect: Double, insets: LayoutInsets = .zero) {
