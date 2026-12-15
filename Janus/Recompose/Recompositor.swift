@@ -120,6 +120,7 @@ enum Recompositor {
                     front = candidate
                     nextFront = frontOutput.copyNextSampleBuffer()
                 }
+                if writer.lastTime.isValid, time <= writer.lastTime { continue }
                 guard let backBuffer = CMSampleBufferGetImageBuffer(back), let target = pool.next() else { continue }
                 if !writer.isStarted {
                     try writer.start(at: time)
@@ -138,7 +139,8 @@ enum Recompositor {
                 request.output = target
                 compositor.render(request, wait: true)
                 guard writer.appendBlocking(target, at: time) else {
-                    throw RecompositorError.writer(writer.error ?? "append failed")
+                    let state = "at \(time.seconds) s, frame \(frames), ready \(writer.isReady)"
+                    throw RecompositorError.writer(writer.error ?? "append failed \(state)")
                 }
                 frames += 1
                 while let audio = pendingAudio, CMSampleBufferGetPresentationTimeStamp(audio) <= time {

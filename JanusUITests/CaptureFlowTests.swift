@@ -64,7 +64,7 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|front") })
 
         preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).press(forDuration: 1.0)
-        let sideBySide = app.buttons["Side by side"]
+        let sideBySide = app.buttons["Side by side"].firstMatch
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
         sideBySide.tap()
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("sideBySide|front") && $0.contains("0.500") })

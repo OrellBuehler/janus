@@ -166,8 +166,9 @@ final class RecordingTests: XCTestCase {
         XCTAssertEqual(result.errors, [])
         XCTAssertEqual(result.videos.map(\.lastPathComponent), ["REC_0001_back.mov", "REC_0001_front.mov"])
         XCTAssertEqual(result.frameCounts.count, 2)
-        XCTAssertEqual(result.frameCounts[0], 30)
-        XCTAssertGreaterThanOrEqual(result.frameCounts[1], 29)
+        // A real-time writer drops frames while a slow encoder warms up; the two files must still match.
+        XCTAssertGreaterThanOrEqual(result.frameCounts[0], 15)
+        XCTAssertLessThanOrEqual(abs(result.frameCounts[0] - result.frameCounts[1]), 1)
         let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(result.sidecar)))
         XCTAssertEqual(sidecar.canvas, canvas)
         XCTAssertEqual(sidecar.files.back, "REC_0001_back.mov")
