@@ -127,7 +127,10 @@ final class VideoWriter: @unchecked Sendable {
         guard !isFinished, let startTime, writer.status == .writing, time >= startTime else { return false }
         if lastTime.isValid, time <= lastTime { return false }
         guard videoInput.isReadyForMoreMediaData else { return false }
-        guard adaptor.append(buffer, withPresentationTime: time) else { return false }
+        // The second camera's first frame comes a little after the start: without this its file would begin
+        // with a gap, which plays and exports as a black frame.
+        let stamp = frameCount == 0 ? startTime : time
+        guard adaptor.append(buffer, withPresentationTime: stamp) else { return false }
         lastTime = time
         frameCount += 1
         return true
