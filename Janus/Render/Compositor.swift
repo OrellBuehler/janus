@@ -266,6 +266,7 @@ final class Compositor: @unchecked Sendable {
         }
 
         let keep = Retained(
+            cache: textureCache,
             textures: retained,
             buffers: Array(request.buffers.values) + [request.output].compactMap(\.self)
         )
@@ -411,10 +412,12 @@ final class Compositor: @unchecked Sendable {
 }
 
 private final class Retained: @unchecked Sendable {
+    private let cache: CVMetalTextureCache
     private var textures: [CVMetalTexture]
     private var buffers: [CVPixelBuffer]
 
-    init(textures: [CVMetalTexture], buffers: [CVPixelBuffer]) {
+    init(cache: CVMetalTextureCache, textures: [CVMetalTexture], buffers: [CVPixelBuffer]) {
+        self.cache = cache
         self.textures = textures
         self.buffers = buffers
     }
