@@ -60,6 +60,7 @@ final class VideoWriter: @unchecked Sendable {
     private(set) var frameCount = 0
     private(set) var lastTime = CMTime.invalid
     private var isFinished = false
+    private var audioFinished = false
 
     init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true) throws {
         self.url = url
@@ -133,7 +134,7 @@ final class VideoWriter: @unchecked Sendable {
     }
 
     func append(audio sample: CMSampleBuffer) {
-        guard !isFinished, let audioInput, let startTime, writer.status == .writing else { return }
+        guard !isFinished, !audioFinished, let audioInput, let startTime, writer.status == .writing else { return }
         guard CMSampleBufferGetPresentationTimeStamp(sample) >= startTime,
               audioInput.isReadyForMoreMediaData
         else { return }
@@ -160,6 +161,12 @@ final class VideoWriter: @unchecked Sendable {
         append(audio: sample)
     }
 
+    func finishAudio() {
+        guard let audioInput, !audioFinished, writer.status == .writing else { return }
+        audioFinished = true
+        audioInput.markAsFinished()
+    }
+
     func cancel() {
         if writer.status == .writing {
             writer.cancelWriting()
@@ -178,7 +185,7 @@ final class VideoWriter: @unchecked Sendable {
         }
         isFinished = true
         videoInput.markAsFinished()
-        audioInput?.markAsFinished()
+        finishAudio()
         let writer = writer
         writer.finishWriting {
             if writer.status == .completed {

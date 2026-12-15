@@ -147,6 +147,10 @@ enum Recompositor {
                     writer.appendBlocking(audio: audio)
                     pendingAudio = audioOutput?.copyNextSampleBuffer()
                 }
+                if pendingAudio == nil {
+                    // An offline writer holds the video back until the audio input catches up or is finished.
+                    writer.finishAudio()
+                }
                 if duration > 0, frames % 10 == 0 {
                     progress(min(time.seconds / duration, 1))
                 }
