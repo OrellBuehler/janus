@@ -81,7 +81,8 @@ final class CaptureFlowTests: XCTestCase {
 
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
-        XCTAssertTrue(waitForLabel(app.staticTexts["capture.notice"]) { $0.contains("Saved") })
+        let notice = app.staticTexts["capture.notice"]
+        XCTAssertTrue(waitForLabel(notice) { $0.contains("Saved") }, "notice: \(notice.label)")
     }
 
     func testPiPDragSnapsToACorner() {
