@@ -107,6 +107,71 @@ final class EngineTests: XCTestCase {
         XCTAssertNotNil(photo.sidecar)
     }
 
+    func testTheSameCameraShownTwiceRecordsOneCompositedFile() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.saveMode = .twoFiles
+            $0.secondSource = .same
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.mode, .dual)
+        XCTAssertEqual(engine.snapshot.second, .same)
+        XCTAssertEqual(engine.layout.panes.count, 2)
+        XCTAssertEqual(engine.layout.panes.first { $0.camera == .front }?.cropZoom, 2)
+        XCTAssertNil(engine.snapshot.active?.pair?.front)
+        record(engine)
+        let item = try XCTUnwrap(library.items().first)
+        XCTAssertEqual(item.files.map(\.lastPathComponent), ["REC_0001.mov"])
+        XCTAssertFalse(item.isTwoFile)
+    }
+
+    func testTheSameCameraReachesFormatsDualCannot() throws {
+        let (engine, _) = try makeEngine { $0.secondSource = .same }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.active?.rung, Rung(.uhd4k, 60))
+        XCTAssertTrue(engine.snapshot.table.isSupported(
+            mode: .dual,
+            range: .sdr,
+            rung: Rung(.uhd4k, 60),
+            second: .same
+        ))
+    }
+
+    func testASecondBackLensIsProbedAndConfigured() throws {
+        let (engine, _) = try makeEngine { $0.secondSource = .telephoto }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let snapshot = engine.snapshot
+        XCTAssertEqual(snapshot.second, .telephoto)
+        XCTAssertEqual(snapshot.active?.second, .telephoto)
+        XCTAssertNotNil(snapshot.active?.pair?.front)
+        XCTAssertTrue(snapshot.table.hasEntries(mode: .dual, second: .telephoto))
+        XCTAssertFalse(snapshot.table.hasEntries(mode: .dual, second: .front))
+        XCTAssertEqual(engine.layout.panes.first { $0.camera == .front }?.cropZoom, 1)
+    }
+
+    func testASecondBackLensRecordsTwoFilesWithoutMirroring() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.saveMode = .twoFiles
+            $0.secondSource = .ultraWide
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        record(engine)
+        let video = try XCTUnwrap(library.items().first { $0.kind == .video })
+        XCTAssertEqual(video.files.map(\.lastPathComponent), ["REC_0001_back.mov", "REC_0001_front.mov"])
+        let sidecarURL = try XCTUnwrap(video.sidecar)
+        let sidecar = try Sidecar.decode(Data(contentsOf: sidecarURL))
+        XCTAssertEqual(sidecar.secondSource, .ultraWide)
+        XCTAssertFalse(sidecar.mirrorFront)
+    }
+
     func testCriticalPressureStepsTheFormatDown() throws {
         let (engine, _) = try makeEngine { $0.mode = .single }
         engine.start()

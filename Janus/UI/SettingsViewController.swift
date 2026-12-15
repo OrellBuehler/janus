@@ -4,6 +4,7 @@ import UIKit
 final class SettingsViewController: UITableViewController {
     private enum Row {
         case mode
+        case secondSource
         case camera
         case resolution
         case frameRate
@@ -104,6 +105,9 @@ final class SettingsViewController: UITableViewController {
         var captureRows: [Row] = []
         if multiCam {
             captureRows.append(.mode)
+            if activeMode == .dual {
+                captureRows.append(.secondSource)
+            }
         }
         if activeMode == .single {
             captureRows.append(.camera)
@@ -119,9 +123,16 @@ final class SettingsViewController: UITableViewController {
             footer: nil,
             rows: [.resolution, .frameRate, .dynamicRange]
         ))
+        var savingFooter = [L10n.tr("settings.saving.footer")]
+        if isLocked(.saveMode) {
+            savingFooter.append(L10n.tr("settings.saveMode.forced"))
+        }
+        if isLocked(.mirror) {
+            savingFooter.append(L10n.tr("settings.mirror.locked"))
+        }
         result.append(Group(
             header: L10n.tr("settings.section.saving"),
-            footer: L10n.tr("settings.saving.footer"),
+            footer: savingFooter.joined(separator: "\n\n"),
             rows: [.saveMode, .layout, .mirror]
         ))
         result.append(Group(
@@ -143,9 +154,13 @@ final class SettingsViewController: UITableViewController {
 
     private func isLocked(_ row: Row) -> Bool {
         switch row {
-        case .mode, .camera, .resolution, .frameRate, .dynamicRange:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange:
             isRecording
-        case .saveMode, .layout, .mirror, .diagnostics, .version:
+        case .saveMode:
+            activeMode == .dual && settings.secondSource.forcesComposited
+        case .mirror:
+            activeMode == .dual && !settings.secondSource.isMirrored
+        case .layout, .diagnostics, .version:
             false
         }
     }
@@ -154,7 +169,7 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .mirror, .version:
             false
-        case .mode, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics:
             !isLocked(row)
         }
     }
@@ -164,6 +179,7 @@ final class SettingsViewController: UITableViewController {
     private func rowTitle(_ row: Row) -> String {
         switch row {
         case .mode: L10n.tr("settings.mode")
+        case .secondSource: L10n.tr("settings.second")
         case .camera: L10n.tr("settings.camera")
         case .resolution: L10n.tr("settings.resolution")
         case .frameRate: L10n.tr("settings.frameRate")
@@ -179,6 +195,7 @@ final class SettingsViewController: UITableViewController {
     private func identifier(_ row: Row) -> String {
         switch row {
         case .mode: "settings.mode"
+        case .secondSource: "settings.second"
         case .camera: "settings.camera"
         case .resolution: "settings.resolution"
         case .frameRate: "settings.frameRate"
@@ -196,11 +213,14 @@ final class SettingsViewController: UITableViewController {
         let capture = current.capture(for: activeMode)
         switch row {
         case .mode: return label(current.mode)
+        case .secondSource: return label(current.secondSource)
         case .camera: return label(current.singleCamera)
         case .resolution: return label(capture.resolution)
         case .frameRate: return label(capture.frameRate)
         case .dynamicRange: return label(capture.dynamicRange)
-        case .saveMode: return label(current.saveMode)
+        case .saveMode:
+            let saveMode: SaveMode = isLocked(.saveMode) ? .composited : current.saveMode
+            return label(saveMode)
         case .layout: return label(current.defaultLayout)
         case .version: return versionText
         case .mirror, .diagnostics: return nil
@@ -211,6 +231,15 @@ final class SettingsViewController: UITableViewController {
         switch value {
         case .dual: L10n.tr("settings.mode.dual")
         case .single: L10n.tr("settings.mode.single")
+        }
+    }
+
+    private func label(_ value: SecondSource) -> String {
+        switch value {
+        case .front: L10n.tr("settings.second.front")
+        case .ultraWide: L10n.tr("settings.second.ultraWide")
+        case .telephoto: L10n.tr("settings.second.telephoto")
+        case .same: L10n.tr("settings.second.same")
         }
     }
 
@@ -274,6 +303,7 @@ final class SettingsViewController: UITableViewController {
         let mode = activeMode
         let capture = current.capture(for: mode)
         let table = engine.snapshot.table
+        let second: SecondSource = mode == .dual ? current.secondSource : .front
         var result: [Option] = []
         switch row {
         case .mode:
@@ -283,6 +313,15 @@ final class SettingsViewController: UITableViewController {
                     isSelected: current.mode == value,
                     reason: nil,
                     change: { $0.mode = value }
+                ))
+            }
+        case .secondSource:
+            for value in SecondSource.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.secondSource == value,
+                    reason: unavailableReason(of: value, table: table),
+                    change: { $0.secondSource = value }
                 ))
             }
         case .camera:
@@ -304,6 +343,7 @@ final class SettingsViewController: UITableViewController {
                     isAuto: value == .auto,
                     isSelected: capture.resolution == value,
                     mode: mode,
+                    second: second,
                     table: table
                 ))
             }
@@ -317,6 +357,7 @@ final class SettingsViewController: UITableViewController {
                     isAuto: value == .auto,
                     isSelected: capture.frameRate == value,
                     mode: mode,
+                    second: second,
                     table: table
                 ))
             }
@@ -330,6 +371,7 @@ final class SettingsViewController: UITableViewController {
                     isAuto: false,
                     isSelected: capture.dynamicRange == value,
                     mode: mode,
+                    second: second,
                     table: table
                 ))
             }
@@ -363,10 +405,13 @@ final class SettingsViewController: UITableViewController {
         isAuto: Bool,
         isSelected: Bool,
         mode: CaptureMode,
+        second: SecondSource,
         table: CapabilityTable
     ) -> Option {
         var reason: String?
-        if !isAuto, !table.entries.isEmpty, !table.isSelectable(candidate, mode: mode) {
+        if !isAuto, table.hasEntries(mode: mode, second: second),
+           !table.isSelectable(candidate, mode: mode, second: second)
+        {
             reason = unavailableReason(for: candidate, title: title, mode: mode)
         }
         return Option(
@@ -375,6 +420,17 @@ final class SettingsViewController: UITableViewController {
             reason: reason,
             change: { $0.setCapture(candidate, for: mode) }
         )
+    }
+
+    private func unavailableReason(of value: SecondSource, table: CapabilityTable) -> String? {
+        switch engine.source.availability(of: value) {
+        case .noDevice: return L10n.tr("settings.second.noDevice")
+        case .notTogether: return L10n.tr("settings.second.notTogether")
+        case .available: break
+        }
+        let measured = table.hasEntries(mode: .dual, second: value)
+        let usable = DynamicRange.allCases.contains { table.supportsAny(mode: .dual, range: $0, second: value) }
+        return measured && !usable ? L10n.tr("settings.second.noFormat") : nil
     }
 
     private func unavailableReason(for candidate: CaptureSettings, title: String, mode: CaptureMode) -> String {
@@ -479,7 +535,7 @@ final class SettingsViewController: UITableViewController {
             let toggle = makeMirrorSwitch()
             toggle.isEnabled = !locked
             cell.accessoryView = toggle
-        case .mode, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version:
             break
         }
         return cell
@@ -495,7 +551,7 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .diagnostics:
             navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
-        case .mode, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout:
             presentChoices(for: row, at: indexPath)
         case .mirror, .version:
             break

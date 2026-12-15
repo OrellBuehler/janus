@@ -56,6 +56,9 @@ enum AppEnvironment {
         if let raw = value(after: "-layout"), let preset = LayoutPreset(rawValue: raw) {
             settings.defaultLayout = preset
         }
+        if let raw = value(after: "-second"), let second = SecondSource(rawValue: raw) {
+            settings.secondSource = second
+        }
         SettingsStore.shared.settings = settings
     }
 }

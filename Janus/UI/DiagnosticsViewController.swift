@@ -154,6 +154,15 @@ final class DiagnosticsViewController: UIViewController {
         return parts.joined(separator: " · ")
     }
 
+    private func secondKey(_ second: SecondSource) -> String {
+        switch second {
+        case .front: "diagnostics.front"
+        case .ultraWide: "diagnostics.second.ultraWide"
+        case .telephoto: "diagnostics.second.telephoto"
+        case .same: "diagnostics.second.same"
+        }
+    }
+
     private func tableLine(_ entry: CapabilityEntry?, rung: Rung) -> String {
         let name = rung.label.padding(toLength: 9, withPad: " ", startingAt: 0)
         guard let entry else {
@@ -166,7 +175,7 @@ final class DiagnosticsViewController: UIViewController {
         if let back = sizeText("diagnostics.back", entry.pair?.back) {
             parts.append(back)
         }
-        if let front = sizeText("diagnostics.front", entry.pair?.front) {
+        if let front = sizeText(secondKey(entry.second), entry.pair?.front) {
             parts.append(front)
         }
         if !entry.supported, let reason = entry.reason {
@@ -185,12 +194,21 @@ final class DiagnosticsViewController: UIViewController {
         lines.append(field("diagnostics.multiCam", yesNo(report.multiCamSupported)))
         lines.append(field("diagnostics.active", activeText(report.active)))
         for mode in CaptureMode.allCases {
-            for range in DynamicRange.allCases {
-                lines.append("")
-                lines.append(heading(L10n.format("diagnostics.table", modeLabel(mode), rangeLabel(range))))
-                for rung in Rung.ladder {
-                    let entry = report.capabilities.entry(mode: mode, range: range, rung: rung)
-                    lines.append(tableLine(entry, rung: rung))
+            let seconds: [SecondSource] = mode == .dual ? SecondSource.allCases : [.front]
+            for second in seconds {
+                let measured = report.capabilities.hasEntries(mode: mode, second: second)
+                guard second == .front || measured else { continue }
+                for range in DynamicRange.allCases {
+                    var title = L10n.format("diagnostics.table", modeLabel(mode), rangeLabel(range))
+                    if second != .front {
+                        title += " · " + L10n.tr(secondKey(second))
+                    }
+                    lines.append("")
+                    lines.append(heading(title))
+                    for rung in Rung.ladder {
+                        let entry = report.capabilities.entry(mode: mode, range: range, rung: rung, second: second)
+                        lines.append(tableLine(entry, rung: rung))
+                    }
                 }
             }
         }
