@@ -50,6 +50,9 @@ enum AppEnvironment {
             settings.dual.dynamicRange = range
             settings.single.dynamicRange = range
         }
+        if let raw = value(after: "-resolution"), let resolution = ResolutionSetting(rawValue: raw) {
+            settings.dual.resolution = resolution
+        }
         if let raw = value(after: "-layout"), let preset = LayoutPreset(rawValue: raw) {
             settings.defaultLayout = preset
         }

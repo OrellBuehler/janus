@@ -52,11 +52,12 @@ final class CaptureFlowTests: XCTestCase {
     }
 
     func testGesturesChangeTheLayoutWhileRecording() {
-        let app = launch()
+        // 720p: composing and encoding 1080p in software starves the simulator's main thread on CI.
+        let app = launch(["-resolution", "hd720"])
         let preview = app.otherElements["capture.preview"]
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
-        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("720p") })
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
 
