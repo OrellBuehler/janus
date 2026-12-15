@@ -44,11 +44,19 @@ enum SecondAvailability: Equatable {
     case notTogether
 }
 
+/// What the session runs while nothing records is the lighter `running` entry; `target` is what a recording uses.
+struct AppliedFormat {
+    var target: CapabilityEntry
+    var running: CapabilityEntry
+}
+
 struct SourceRequest {
     var mode: CaptureMode
     var singleCamera: CameraPosition
     var second: SecondSource = .front
     var plan: [Candidate]
+    /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
+    var previewPlan: (@Sendable (Candidate) -> [Candidate])?
 }
 
 protocol FrameSource: AnyObject, Sendable {
@@ -61,7 +69,7 @@ protocol FrameSource: AnyObject, Sendable {
     func availability(of second: SecondSource) -> SecondAvailability
     /// The dual rows of the back camera paired with `second`.
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void)
-    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void)
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void)
     var orientation: SourceOrientation { get }
     func stop(completion: (@Sendable () -> Void)?)
     /// Audio is only delivered while enabled: the engine switches it on for a recording.

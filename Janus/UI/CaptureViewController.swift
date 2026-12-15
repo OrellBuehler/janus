@@ -324,8 +324,8 @@ final class CaptureViewController: UIViewController {
                 }
             }
         }
-        shutter.isEnabled = snapshot.isReady
-        photoButton.isEnabled = snapshot.isReady
+        shutter.isEnabled = snapshot.isReady && !snapshot.isStarting
+        photoButton.isEnabled = snapshot.isReady && !snapshot.isStarting
         layoutButton.isHidden = snapshot.mode != .dual
         swapButton.isHidden = snapshot.mode != .dual && snapshot.isRecording
         if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {

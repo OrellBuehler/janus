@@ -137,3 +137,5 @@
 "diagnostics.second.ultraWide" = "Ultraweitwinkel";
 "diagnostics.second.telephoto" = "Tele";
 "diagnostics.second.same" = "gleiche";
+"settings.lowPower" = "Stromsparende Vorschau";
+"settings.lowPower.footer" = "Solange du nicht aufnimmst, läuft die Kamera mit höchstens 1080p und 30 fps, damit das Gerät kühler bleibt. Eine Aufnahme startet einen Moment später, weil die Kamera zuerst auf das gewählte Format umschaltet.";

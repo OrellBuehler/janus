@@ -27,6 +27,7 @@ The simulator has no camera, so `AppEnvironment.makeSource` gives the app `Synth
 
 - Formats are never hard-coded. `FormatSelector.plan` orders candidates, the source applies the first whose `hardwareCost` is at most 1.
 - Camera buffers stay in sensor orientation. Rotation is a per-camera quarter-turn count applied in the shader (and as the track transform of a raw file), never `videoRotationAngle` on a data output.
+- While nothing records, the session runs the lighter format of `PreviewPolicy` (at most 1080p 30, same range). A recording or a photo switches to the full format first and the engine returns to the preview format afterwards; `EngineSnapshot.active` always is the format a recording uses.
 - One `LayoutState` (normalised 0 to 1) drives preview, composited recording, the sidecar and recomposition.
 - The compositor works on biplanar video-range YCbCr in and out (`420v` for SDR, `x420` for HLG) and composes in the signal's own encoding. `ColorCoding` in JanusKit and `Shaders.metal` must agree.
 - A recording always ends as a playable file: every path that stops capture goes through `CaptureEngine.finishRecording`.

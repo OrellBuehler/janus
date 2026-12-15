@@ -137,3 +137,5 @@
 "diagnostics.second.ultraWide" = "ultra-wide";
 "diagnostics.second.telephoto" = "telephoto";
 "diagnostics.second.same" = "same";
+"settings.lowPower" = "Low-power preview";
+"settings.lowPower.footer" = "While you are not recording, the camera runs at no more than 1080p and 30 fps to stay cooler. A recording starts a moment later, because the camera first switches to the selected format.";

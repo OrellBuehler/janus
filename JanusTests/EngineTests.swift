@@ -172,6 +172,61 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(sidecar.mirrorFront)
     }
 
+    func testTheCameraRunsALighterFormatUntilARecordingStarts() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine { $0.dual.resolution = .hd720 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd720, 60))
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertNil(engine.snapshot.previewRung)
+        XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd720, 60))
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertFalse(engine.snapshot.isStarting)
+    }
+
+    func testNothingSwitchesWhenTheFormatIsAtOrBelowTheCapOrTheSettingIsOff() throws {
+        let (atCap, _) = try makeEngine {
+            $0.dual.resolution = .hd1080
+            $0.dual.frameRate = .fps30
+        }
+        atCap.start()
+        XCTAssertTrue(wait(atCap) { $0.isReady })
+        XCTAssertEqual(atCap.snapshot.active?.rung, Rung(.hd1080, 30))
+        XCTAssertNil(atCap.snapshot.previewRung)
+
+        let (off, _) = try makeEngine {
+            $0.mode = .single
+            $0.lowPowerPreview = false
+        }
+        off.start()
+        XCTAssertTrue(wait(off) { $0.isReady })
+        XCTAssertEqual(off.snapshot.active?.rung, Rung(.uhd4k, 60))
+        XCTAssertNil(off.snapshot.previewRung)
+
+        let (on, _) = try makeEngine { $0.mode = .single }
+        on.start()
+        XCTAssertTrue(wait(on) { $0.isReady })
+        XCTAssertEqual(on.snapshot.active?.rung, Rung(.uhd4k, 60))
+        XCTAssertEqual(on.snapshot.previewRung, Rung(.hd1080, 30))
+    }
+
+    func testAPhotoComesFromTheFullFormatAndThePreviewReturns() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine { $0.dual.resolution = .hd720 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(library.items().count(where: { $0.kind == .photo }), 1)
+    }
+
     func testCriticalPressureStepsTheFormatDown() throws {
         let (engine, _) = try makeEngine { $0.mode = .single }
         engine.start()

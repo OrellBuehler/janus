@@ -9,6 +9,7 @@ final class SettingsViewController: UITableViewController {
         case resolution
         case frameRate
         case dynamicRange
+        case lowPower
         case saveMode
         case layout
         case mirror
@@ -120,8 +121,8 @@ final class SettingsViewController: UITableViewController {
         }
         result.append(Group(
             header: L10n.tr("settings.section.video"),
-            footer: nil,
-            rows: [.resolution, .frameRate, .dynamicRange]
+            footer: L10n.tr("settings.lowPower.footer"),
+            rows: [.resolution, .frameRate, .dynamicRange, .lowPower]
         ))
         var savingFooter = [L10n.tr("settings.saving.footer")]
         if isLocked(.saveMode) {
@@ -154,7 +155,7 @@ final class SettingsViewController: UITableViewController {
 
     private func isLocked(_ row: Row) -> Bool {
         switch row {
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .lowPower:
             isRecording
         case .saveMode:
             activeMode == .dual && settings.secondSource.forcesComposited
@@ -167,7 +168,7 @@ final class SettingsViewController: UITableViewController {
 
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
-        case .mirror, .version:
+        case .mirror, .lowPower, .version:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics:
             !isLocked(row)
@@ -184,6 +185,7 @@ final class SettingsViewController: UITableViewController {
         case .resolution: L10n.tr("settings.resolution")
         case .frameRate: L10n.tr("settings.frameRate")
         case .dynamicRange: L10n.tr("settings.dynamicRange")
+        case .lowPower: L10n.tr("settings.lowPower")
         case .saveMode: L10n.tr("settings.saveMode")
         case .layout: L10n.tr("settings.layout")
         case .mirror: L10n.tr("settings.mirror")
@@ -200,6 +202,7 @@ final class SettingsViewController: UITableViewController {
         case .resolution: "settings.resolution"
         case .frameRate: "settings.frameRate"
         case .dynamicRange: "settings.dynamicRange"
+        case .lowPower: "settings.lowPower"
         case .saveMode: "settings.saveMode"
         case .layout: "settings.layout"
         case .mirror: "settings.mirror"
@@ -223,7 +226,7 @@ final class SettingsViewController: UITableViewController {
             return label(saveMode)
         case .layout: return label(current.defaultLayout)
         case .version: return versionText
-        case .mirror, .diagnostics: return nil
+        case .mirror, .lowPower, .diagnostics: return nil
         }
     }
 
@@ -393,7 +396,7 @@ final class SettingsViewController: UITableViewController {
                     change: { $0.defaultLayout = value }
                 ))
             }
-        case .mirror, .diagnostics, .version:
+        case .mirror, .lowPower, .diagnostics, .version:
             break
         }
         return result
@@ -482,6 +485,20 @@ final class SettingsViewController: UITableViewController {
         SettingsStore.shared.update { $0.mirrorFront = value }
     }
 
+    @objc private func lowPowerChanged(_ sender: UISwitch) {
+        let value = sender.isOn
+        SettingsStore.shared.update { $0.lowPowerPreview = value }
+    }
+
+    private func makeLowPowerSwitch() -> UISwitch {
+        let toggle = UISwitch()
+        toggle.isOn = settings.lowPowerPreview
+        toggle.accessibilityIdentifier = identifier(.lowPower)
+        toggle.accessibilityLabel = rowTitle(.lowPower)
+        toggle.addTarget(self, action: #selector(lowPowerChanged(_:)), for: .valueChanged)
+        return toggle
+    }
+
     private func makeMirrorSwitch() -> UISwitch {
         let toggle = UISwitch()
         toggle.isOn = settings.mirrorFront
@@ -535,6 +552,10 @@ final class SettingsViewController: UITableViewController {
             let toggle = makeMirrorSwitch()
             toggle.isEnabled = !locked
             cell.accessoryView = toggle
+        case .lowPower:
+            let toggle = makeLowPowerSwitch()
+            toggle.isEnabled = !locked
+            cell.accessoryView = toggle
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version:
             break
         }
@@ -553,7 +574,7 @@ final class SettingsViewController: UITableViewController {
             navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout:
             presentChoices(for: row, at: indexPath)
-        case .mirror, .version:
+        case .mirror, .lowPower, .version:
             break
         }
     }

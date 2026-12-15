@@ -459,9 +459,37 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void) {
+    /// The first candidate whose pair the session accepts within the hardware and pressure budget.
+    private func firstUsable(
+        _ candidates: [Candidate],
+        on session: AVCaptureSession,
+        request: SourceRequest
+    ) -> CapabilityEntry? {
+        for candidate in candidates {
+            guard set(candidate.pair, on: session) else { continue }
+            let cost = cost(of: session)
+            let pressure = pressureCost(of: session)
+            let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
+            let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
+            logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
+            if let cost, cost > 1 { continue }
+            if let pressure, pressure > 1 { continue }
+            return CapabilityEntry(
+                mode: request.mode,
+                range: candidate.pair.range,
+                rung: candidate.rung,
+                supported: true,
+                pair: candidate.pair,
+                hardwareCost: cost,
+                second: request.second
+            )
+        }
+        return nil
+    }
+
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         sessionQueue.async {
-            var result: CapabilityEntry?
+            var result: AppliedFormat?
             defer {
                 let result = result
                 self.outputQueue.async { completion(result) }
@@ -475,33 +503,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             if session.isRunning {
                 session.stopRunning()
             }
-            for candidate in request.plan {
-                guard self.set(candidate.pair, on: session) else { continue }
-                let cost = self.cost(of: session)
-                let pressure = self.pressureCost(of: session)
-                let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
-                let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
-                self.logCost(
-                    "\(label) \(request.second.rawValue) \(front)",
-                    hardware: cost,
-                    pressure: pressure
-                )
-                if let cost, cost > 1 { continue }
-                if let pressure, pressure > 1 { continue }
-                result = CapabilityEntry(
-                    mode: request.mode,
-                    range: candidate.pair.range,
-                    rung: candidate.rung,
-                    supported: true,
-                    pair: candidate.pair,
-                    hardwareCost: cost,
-                    second: request.second
-                )
-                break
+            guard let target = self.firstUsable(request.plan, on: session, request: request) else { return }
+            var running = target
+            if let previewPlan = request.previewPlan, let pair = target.pair {
+                let candidates = previewPlan(Candidate(rung: target.rung, pair: pair))
+                if let lighter = self.firstUsable(candidates, on: session, request: request) {
+                    running = lighter
+                } else if !candidates.isEmpty {
+                    // A refused lighter format leaves the session on it: back to the one a recording uses.
+                    _ = self.set(pair, on: session)
+                }
             }
-            if result != nil {
-                session.startRunning()
-            }
+            result = AppliedFormat(target: target, running: running)
+            session.startRunning()
         }
     }
 

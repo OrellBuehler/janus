@@ -175,31 +175,40 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         rung.resolution == .hd1080 && rung.frameRate == 60 ? 1.2 : 0.8
     }
 
-    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void) {
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
-            let candidate = request.plan.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
-            guard let candidate else {
+            func usable(_ candidates: [Candidate]) -> Candidate? {
+                candidates.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
+            }
+            func entry(_ candidate: Candidate) -> CapabilityEntry {
+                CapabilityEntry(
+                    mode: request.mode,
+                    range: candidate.pair.range,
+                    rung: candidate.rung,
+                    supported: true,
+                    pair: candidate.pair,
+                    hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil,
+                    second: request.second
+                )
+            }
+            guard let target = usable(request.plan) else {
                 completion(nil)
                 return
             }
+            var running = target
+            if let previewPlan = request.previewPlan, let lighter = usable(previewPlan(target)) {
+                running = lighter
+            }
             self.request = request
-            self.active = candidate
+            self.active = running
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(candidate.pair.frameRate))
+            timer.schedule(deadline: .now(), repeating: 1.0 / Double(running.pair.frameRate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
-            completion(CapabilityEntry(
-                mode: request.mode,
-                range: candidate.pair.range,
-                rung: candidate.rung,
-                supported: true,
-                pair: candidate.pair,
-                hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil,
-                second: request.second
-            ))
+            completion(AppliedFormat(target: entry(target), running: entry(running)))
         }
     }
 
