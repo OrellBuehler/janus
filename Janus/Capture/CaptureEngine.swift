@@ -328,7 +328,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         latest = [:]
         source.apply(request) { applied in
             let entry: CapabilityEntry? = applied.map { value in
-                var copy = value
+                var copy = value.target
                 copy.mode = mode
                 copy.second = second
                 return copy
