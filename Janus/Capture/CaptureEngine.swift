@@ -28,13 +28,18 @@ enum EngineNotice: Equatable {
 struct EngineSnapshot {
     var isReady = false
     var mode = CaptureMode.dual
+    var second = SecondSource.front
     var multiCamSupported = true
     var active: CapabilityEntry?
+    /// The lighter rung the camera runs while nothing records; nil when it runs the format in `active`.
+    var previewRung: Rung?
     var fellBack = false
     var table = CapabilityTable()
     var canvas = Canvas(width: 1080, height: 1920)
     var orientation = SourceOrientation()
     var isRecording = false
+    /// A recording was asked for and the camera is switching to its format first.
+    var isStarting = false
     var recordingStart: Date?
     var thermal = ThermalLevel.nominal
     var droppedFrames = 0
@@ -62,6 +67,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var table = CapabilityTable()
     private var active: CapabilityEntry?
     private var mode = CaptureMode.dual
+    private var second = SecondSource.front
     private var canvas = Canvas(width: 1080, height: 1920)
     private var orientation = SourceOrientation()
     private var latest: [CameraPosition: CameraFrame] = [:]
@@ -71,6 +77,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var appliedCeiling = ThermalCeiling.none
     private var isConfiguring = false
     private var needsConfigure = false
+    /// The session runs the lighter preview format, not the one in `active`.
+    private var runningPreview = false
+    private var startPending = false
+    private var deferredStart = false
+    private var photoPending = false
+    private var photoTicket = 0
     private var isSuspended = false
     private var stoppedForHeat = false
     private var restarts = 0
@@ -90,7 +102,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         self.library = library
         self.store = store
         settings = store.settings
-        sharedLayout = .preset(store.settings.defaultLayout)
+        sharedLayout = .preset(store.settings.defaultLayout, frontZoom: store.settings.secondSource.cropZoom)
         source.sink = self
         settingsObserver = NotificationCenter.default.addObserver(
             forName: SettingsStore.didChange,
@@ -154,27 +166,39 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.publish { $0.multiCamSupported = multiCam }
             if let cached = CapabilityCache.load() {
                 self.table = cached
-                self.table.replaceSingle(self.source.singleTable(camera: self.settings.singleCamera))
-                self.tableReady()
-                self.configure()
             } else {
-                guard self.recorder == nil, !self.isConfiguring else { return }
-                // The probe changes formats on the session: no frames and no recording until it is done.
-                self.isConfiguring = true
-                self.publish { $0.isReady = false }
-                let started = Date()
-                self.source.probe(singleCamera: self.settings.singleCamera) { table in
-                    self.isConfiguring = false
-                    Diagnostics.shared.log(
-                        "probe",
-                        String(format: "capability probe took %.2f s", Date().timeIntervalSince(started))
-                    )
-                    self.table = table
-                    CapabilityCache.save(table)
-                    self.tableReady()
-                    self.configure()
-                }
+                guard self.recorder == nil else { return }
+                self.table = CapabilityTable()
             }
+            self.refreshLocalRows()
+            self.tableReady()
+            self.configure()
+        }
+    }
+
+    /// The single-camera rows describe one camera and the rows of one camera shown twice need no probe: both
+    /// come from the formats alone.
+    private func refreshLocalRows() {
+        table.replaceSingle(source.singleTable(camera: settings.singleCamera))
+        table.replaceDual(source.sameTable(), second: .same)
+    }
+
+    /// The probe changes formats on the session: no frames and no recording until it is done. Every pair of
+    /// cameras is measured the first time it is wanted.
+    private func probe(_ second: SecondSource, then next: @escaping @Sendable () -> Void) {
+        isConfiguring = true
+        publish { $0.isReady = false }
+        let started = Date()
+        source.probe(second: second) { rows in
+            self.isConfiguring = false
+            Diagnostics.shared.log(
+                "probe",
+                String(format: "capability probe (%@) took %.2f s", second.rawValue, Date().timeIntervalSince(started))
+            )
+            self.table.replaceDual(rows, second: second)
+            CapabilityCache.save(self.table)
+            self.tableReady()
+            next()
         }
     }
 
@@ -193,6 +217,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     func suspend(completion: (@Sendable () -> Void)? = nil) {
         queue.async {
             self.isSuspended = true
+            self.startPending = false
+            self.deferredStart = false
+            self.photoPending = false
+            self.publish { $0.isStarting = false }
             self.finishRecording(reason: .interrupted, then: completion)
             self.source.stop(completion: nil)
         }
@@ -212,15 +240,21 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let old = self.settings
             self.settings = self.store.settings
             let new = self.settings
-            if new.defaultLayout != old.defaultLayout, self.mode == .dual {
-                self.layout = .preset(new.defaultLayout, primary: self.layout.primary, canvasAspect: self.canvas.aspect)
+            let layoutChanged = new.defaultLayout != old.defaultLayout || new.secondSource != old.secondSource
+            if layoutChanged, self.mode == .dual {
+                self.layout = .preset(
+                    new.defaultLayout,
+                    primary: self.layout.primary,
+                    canvasAspect: self.canvas.aspect,
+                    frontZoom: new.secondSource.cropZoom
+                )
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
-                || new.singleCamera != old.singleCamera
-                || (self.mode == .dual && (new.saveMode != old.saveMode || new.defaultLayout != old.defaultLayout))
+                || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
+                || (self.mode == .dual && (new.saveMode != old.saveMode || layoutChanged))
             if new.singleCamera != old.singleCamera {
                 // The single-camera rows of the table belong to one camera.
-                self.table.replaceSingle(self.source.singleTable(camera: new.singleCamera))
+                self.refreshLocalRows()
                 CapabilityCache.save(self.table)
                 self.tableReady()
             }
@@ -241,19 +275,28 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             needsConfigure = true
             return
         }
+        let mode: CaptureMode = source.isMultiCamSupported ? settings.mode : .single
+        let second: SecondSource = mode == .dual ? settings.secondSource : .front
+        if mode == .dual, second.usesSecondCamera, !table.hasEntries(mode: .dual, second: second) {
+            needsConfigure = false
+            probe(second) { self.configure(then: completion) }
+            return
+        }
         isConfiguring = true
         needsConfigure = false
-        let mode: CaptureMode = source.isMultiCamSupported ? settings.mode : .single
         let wanted = settings.capture(for: mode)
+        // One camera shown twice is captured like single mode: the back camera alone.
+        let captureMode: CaptureMode = second == .same ? .single : mode
+        let camera: CameraPosition = second == .same ? .back : settings.singleCamera
         let back = source.formats(for: .back)
-        let front = source.formats(for: .front)
+        let front = source.secondFormats(second)
         let ceiling = ceiling
-        let frontLayout: LayoutPreset? = settings.saveMode == .composited ? settings.defaultLayout : nil
+        let frontLayout: LayoutPreset? = settings.effectiveSaveMode == .composited ? settings.defaultLayout : nil
         func plan(_ settings: CaptureSettings, _ ceiling: ThermalCeiling) -> [Candidate] {
             FormatSelector.plan(
                 settings: settings,
-                mode: mode,
-                singleCamera: self.settings.singleCamera,
+                mode: captureMode,
+                singleCamera: camera,
                 back: back,
                 front: front,
                 ceiling: ceiling,
@@ -262,20 +305,49 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         let fallback = CaptureSettings(dynamicRange: wanted.dynamicRange)
         let candidates = plan(wanted, ceiling) + plan(fallback, ceiling) + plan(fallback, .none)
-        let request = SourceRequest(mode: mode, singleCamera: settings.singleCamera, plan: candidates)
+        let previewPlan: (@Sendable (Candidate) -> [Candidate])? = if settings.lowPowerPreview, recorder == nil,
+                                                                      !holdsFullFormat
+        {
+            CaptureEngine.lighterPlan(
+                mode: captureMode,
+                camera: camera,
+                back: back,
+                front: front,
+                frontLayout: frontLayout
+            )
+        } else {
+            nil
+        }
+        let request = SourceRequest(
+            mode: captureMode,
+            singleCamera: camera,
+            second: second,
+            plan: candidates,
+            previewPlan: previewPlan
+        )
         latest = [:]
-        source.apply(request) { entry in
+        source.apply(request) { applied in
+            let entry: CapabilityEntry? = applied.map { value in
+                var copy = value
+                copy.mode = mode
+                copy.second = second
+                return copy
+            }
+            let running = applied?.running
             self.isConfiguring = false
             self.mode = mode
+            self.second = second
             self.active = entry
+            self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
             self.appliedCeiling = ceiling
-            self.orientation = self.source.orientation
+            self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)
             if let entry {
                 let cost = entry.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
+                let preview = self.runningPreview ? " preview \(running?.rung.label ?? "-")" : ""
                 Diagnostics.shared.log(
                     "format",
-                    "\(mode.rawValue) \(entry.rung.label) \(entry.range.rawValue) cost \(cost)"
+                    "\(mode.rawValue) \(entry.rung.label) \(entry.range.rawValue) cost \(cost)\(preview)"
                 )
             } else {
                 Diagnostics.shared.log("format", "no usable format for \(mode.rawValue)")
@@ -284,7 +356,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if mode == .single {
                 self.layout = .single(self.settings.singleCamera)
             } else if self.layout.isSingle {
-                self.layout = .preset(self.settings.defaultLayout, canvasAspect: self.canvas.aspect)
+                self.layout = .preset(
+                    self.settings.defaultLayout,
+                    canvasAspect: self.canvas.aspect,
+                    frontZoom: second.cropZoom
+                )
             }
             let offLadder = entry.map { !wanted.rungs().contains($0.rung) } ?? false
             let fellBack = offLadder || entry.map { $0.range != wanted.dynamicRange } ?? false
@@ -299,19 +375,77 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let snapshotCanvas = self.canvas
             let orientation = self.orientation
+            let previewRung = self.runningPreview ? running?.rung : nil
             self.publish(notice: entry == nil ? .noFormat : nil) {
                 $0.isReady = entry != nil
                 $0.mode = mode
+                $0.second = second
                 $0.active = entry
+                $0.previewRung = previewRung
                 $0.fellBack = fellBack
                 $0.canvas = snapshotCanvas
                 $0.orientation = orientation
             }
             completion?()
-            if self.needsConfigure, self.recorder == nil, !self.isSuspended {
+            if self.deferredStart {
+                self.deferredStart = false
+                self.startNow()
+            }
+            let wantsFull = self.holdsFullFormat && self.runningPreview && !self.isConfiguring
+            if self.needsConfigure || wantsFull, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
         }
+    }
+
+    /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
+    private var holdsFullFormat: Bool {
+        startPending || photoPending
+    }
+
+    private static func lighterPlan(
+        mode: CaptureMode,
+        camera: CameraPosition,
+        back: [FormatDescriptor],
+        front: [FormatDescriptor],
+        frontLayout: LayoutPreset?
+    ) -> @Sendable (Candidate) -> [Candidate] {
+        { target in
+            guard PreviewPolicy.needsSwitch(for: target.rung) else { return [] }
+            let rung = PreviewPolicy.rung(for: target.rung)
+            let settings = CaptureSettings(rung: rung, dynamicRange: target.pair.range)
+            let candidates = FormatSelector.plan(
+                settings: settings,
+                mode: mode,
+                singleCamera: camera,
+                back: back,
+                front: front,
+                frontLayout: frontLayout
+            )
+            return candidates.filter { $0.rung == rung && $0.pair.range == target.pair.range }
+        }
+    }
+
+    private var wantsPreviewRestored: Bool {
+        guard settings.lowPowerPreview, !runningPreview, recorder == nil, !holdsFullFormat, !isSuspended,
+              let rung = active?.rung
+        else { return false }
+        return PreviewPolicy.needsSwitch(for: rung)
+    }
+
+    private func restorePreview() {
+        if wantsPreviewRestored {
+            configure()
+        }
+    }
+
+    /// Every second picture except the front camera comes from a back-facing sensor: it turns like the back camera.
+    private func normalized(_ orientation: SourceOrientation) -> SourceOrientation {
+        var orientation = orientation
+        if second != .front {
+            orientation.frontTurns = orientation.backTurns
+        }
+        return orientation
     }
 
     private func applyCanvas() {
@@ -325,6 +459,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     func receive(_ frame: CameraFrame) {
         guard !isConfiguring, active != nil else { return }
         latest[frame.camera] = frame
+        if second == .same, frame.camera == .back {
+            latest[.front] = CameraFrame(camera: .front, buffer: frame.buffer, time: frame.time)
+        }
+        if photoPending {
+            takePhotoWhenReady()
+            guard !isConfiguring else { return }
+        }
         if let recorder, !(recorder is CompositedRecorder) {
             recorder.append(frame)
         }
@@ -344,7 +485,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     func receive(_ event: SourceEvent) {
         switch event {
-        case let .orientation(orientation):
+        case let .orientation(reported):
+            let orientation = normalized(reported)
             guard recorder == nil, orientation != self.orientation else { return }
             self.orientation = orientation
             applyCanvas()
@@ -422,7 +564,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         guard let compositor else { return }
         let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
         var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
-        request.mirrorFront = settings.mirrorFront
+        request.mirrorFront = settings.mirrorFront && second.isMirrored
         request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
         if let layer {
             request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
@@ -444,13 +586,42 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     func startRecording() {
         queue.async {
-            guard self.recorder == nil, !self.isConfiguring, !self.isSuspended, self.active != nil else { return }
-            if self.ceiling != self.appliedCeiling {
-                self.configure { self.beginRecording() }
+            guard self.recorder == nil, !self.startPending else { return }
+            self.startPending = true
+            if self.isConfiguring {
+                // The camera is being set up (back to the preview format, say): start once that is done.
+                self.deferredStart = true
+                self.publish { $0.isStarting = true }
             } else {
-                self.beginRecording()
+                self.startNow()
             }
         }
+    }
+
+    private func startNow() {
+        guard recorder == nil, !isSuspended, active != nil, !isConfiguring else {
+            finishStart()
+            return
+        }
+        if ceiling != appliedCeiling || runningPreview {
+            publish { $0.isStarting = true }
+            configure {
+                if !self.isSuspended {
+                    self.beginRecording()
+                }
+                self.finishStart()
+            }
+        } else {
+            beginRecording()
+            finishStart()
+        }
+    }
+
+    private func finishStart() {
+        startPending = false
+        deferredStart = false
+        publish { $0.isStarting = false }
+        restorePreview()
     }
 
     func stopRecording() {
@@ -471,7 +642,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func beginRecording() {
         guard recorder == nil, let active, let pair = active.pair else { return }
-        let composited = mode == .dual && settings.saveMode == .composited
+        let composited = mode == .dual && settings.effectiveSaveMode == .composited
         var formats: [CameraPosition: VideoFormat] = [:]
         if !composited {
             let cameras: [CameraPosition] = mode == .dual ? [.back, .front] : [settings.singleCamera]
@@ -496,7 +667,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 range: pair.range,
                 frameRate: pair.frameRate,
                 audio: source.hasAudio,
-                mirrorFront: settings.mirrorFront,
+                mirrorFront: settings.mirrorFront && second.isMirrored,
                 driver: driver
             )
             if setup.audio {
@@ -538,7 +709,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 "finished \(result.name): \(result.videos.count) file(s), frames \(result.frameCounts), "
                     + "dropped \(result.droppedFrames), errors \(result.errors)"
             )
-            self.orientation = self.source.orientation
+            self.orientation = self.normalized(self.source.orientation)
             self.applyCanvas()
             let canvas = self.canvas
             let orientation = self.orientation
@@ -558,6 +729,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if nothing {
                 library.removeIfEmpty(result.directory)
                 completion?()
+                self.afterRecording()
                 return
             }
             library.notify()
@@ -567,9 +739,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 }
                 completion?()
             }
-            if self.ceiling != self.appliedCeiling, !self.isSuspended {
-                self.configure()
-            }
+            self.afterRecording()
+        }
+    }
+
+    /// Back to the preview format, or to a new format if the heat asked for one.
+    private func afterRecording() {
+        guard !isSuspended else { return }
+        if ceiling != appliedCeiling {
+            configure()
+        } else {
+            restorePreview()
         }
     }
 
@@ -591,7 +771,35 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     // MARK: Photos
 
     func capturePhoto() {
-        queue.async { self.takePhoto() }
+        queue.async {
+            guard !self.photoPending else { return }
+            self.photoPending = true
+            self.photoTicket += 1
+            let ticket = self.photoTicket
+            if self.recorder == nil, !self.isConfiguring, self.runningPreview {
+                self.configure()
+            }
+            self.queue.asyncAfter(deadline: .now() + 6) { self.photoTimedOut(ticket) }
+            self.takePhotoWhenReady()
+        }
+    }
+
+    /// The photo is taken from the first frame at the full format; the lighter preview format comes back after.
+    private func takePhotoWhenReady() {
+        guard photoPending, !isConfiguring, active != nil else { return }
+        if recorder == nil, runningPreview { return }
+        let ready = mode == .dual ? latest[.back] != nil && latest[.front] != nil : latest[driver] != nil
+        guard ready else { return }
+        photoPending = false
+        takePhoto()
+        restorePreview()
+    }
+
+    private func photoTimedOut(_ ticket: Int) {
+        guard photoPending, ticket == photoTicket else { return }
+        photoPending = false
+        publish(notice: .photoFailed)
+        restorePreview()
     }
 
     private func imageOrientation(for camera: CameraPosition) -> CGImagePropertyOrientation {
@@ -648,7 +856,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         let layout = layout
-        if mode == .dual, settings.saveMode == .twoFiles {
+        if mode == .dual, settings.effectiveSaveMode == .twoFiles {
             guard let back = latest[.back], let front = latest[.front] else {
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
@@ -658,7 +866,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 canvas: canvas,
                 dynamicRange: .sdr,
                 frameRate: nil,
-                mirrorFront: settings.mirrorFront,
+                mirrorFront: settings.mirrorFront && second.isMirrored,
+                secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)]
             )
@@ -673,7 +882,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             range: active.range
         ) {
             var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
-            request.mirrorFront = settings.mirrorFront
+            request.mirrorFront = settings.mirrorFront && second.isMirrored
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
             let image = PhotoImage(buffer: output, orientation: .up, suffix: "")

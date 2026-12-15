@@ -9,8 +9,10 @@ Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 2
 ## What it does
 
 - Dual capture with `AVCaptureMultiCamSession`. The app asks the device which formats it can run on both cameras at once (resolution, frame rate, SDR or 10-bit HLG) and never assumes a table.
-- Three layouts, each movable and resizable, also while recording.
+- Three layouts, each movable and resizable, also while recording. The small picture can be tall, square or wide.
+- The second picture comes from the front camera, an ultra-wide or telephoto back lens (when the phone can run it together with the main camera), or a zoomed crop of the same camera.
 - Two save modes: one composited HEVC file, or one file per camera plus a JSON sidecar with every layout change. A two-file recording can be exported later with the recorded layout or a new one.
+- A lighter preview format while nothing records keeps the phone cooler; a recording switches to the selected format first.
 - Single-camera mode for formats that dual capture cannot reach.
 - Dual photos from the same pipeline.
 

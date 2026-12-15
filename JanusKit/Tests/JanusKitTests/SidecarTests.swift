@@ -434,3 +434,38 @@ struct LayoutEventLogTests {
         #expect(decoded.layout(at: 2.5) == topBottom)
     }
 }
+
+struct SidecarSecondSourceTests {
+    @Test func absentSecondSourceIsOmittedAndDecodesAsNil() throws {
+        let sidecar = makeSidecar()
+        #expect(sidecar.secondSource == nil)
+        let root = try jsonObject(sidecar.encoded())
+        #expect(root["secondSource"] == nil)
+        #expect(try decodeSidecar(sidecarJSON()).secondSource == nil)
+    }
+
+    @Test func secondSourceRoundTrips() throws {
+        let base = makeSidecar()
+        let sidecar = Sidecar(
+            canvas: base.canvas,
+            dynamicRange: base.dynamicRange,
+            frameRate: base.frameRate,
+            mirrorFront: false,
+            secondSource: .ultraWide,
+            files: base.files,
+            layoutEvents: base.layoutEvents
+        )
+        let root = try jsonObject(sidecar.encoded())
+        #expect(root["secondSource"] as? String == "ultraWide")
+        #expect(try Sidecar.decode(sidecar.encoded()) == sidecar)
+        #expect(Sidecar.currentVersion == 1)
+    }
+
+    @Test func anUnknownSecondSourceIsIgnored() throws {
+        let json = sidecarJSON().replacingOccurrences(
+            of: "\"files\"",
+            with: "\"secondSource\": \"periscope\", \"files\""
+        )
+        #expect(try decodeSidecar(json).secondSource == nil)
+    }
+}

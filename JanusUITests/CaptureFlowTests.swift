@@ -94,6 +94,34 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(preview) { $0.contains("front:0.040,") })
     }
 
+    /// The second pane of the preview value: width, height and crop zoom.
+    private func secondPane(_ value: String) -> (width: Double, height: Double, zoom: Double)? {
+        guard let part = value.split(separator: "|").first(where: { $0.hasPrefix("front:") }) else { return nil }
+        let numbers = part.dropFirst("front:".count).split(separator: ",").compactMap { Double($0) }
+        guard numbers.count == 5 else { return nil }
+        return (numbers[2], numbers[3], numbers[4])
+    }
+
+    func testTheSameCameraShownTwiceCanHaveAHorizontalPiP() {
+        let app = launch(["-second", "same"])
+        let preview = app.otherElements["capture.preview"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") && $0.split(separator: "|").count == 4 })
+        let before = secondPane(preview.value as? String ?? "")
+        XCTAssertEqual(before?.zoom, 2)
+        XCTAssertEqual(before?.width ?? 0, before?.height ?? 1, accuracy: 0.001)
+
+        let layoutButton = app.buttons["capture.layoutButton"]
+        XCTAssertTrue(layoutButton.waitForExistence(timeout: 20))
+        layoutButton.tap()
+        let horizontal = app.buttons["Picture in picture, horizontal"].firstMatch
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 10))
+        horizontal.tap()
+        XCTAssertTrue(waitForValue(preview) { value in
+            guard let pane = self.secondPane(value) else { return false }
+            return pane.width > pane.height * 2 && pane.zoom == 2
+        })
+    }
+
     func testSettingsAndLibraryOpen() {
         let app = launch()
         XCTAssertTrue(app.buttons["capture.settings"].waitForExistence(timeout: 20))

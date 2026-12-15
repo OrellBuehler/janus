@@ -64,10 +64,11 @@ final class ExportViewController: UIViewController {
         layoutControl.addTarget(self, action: #selector(layoutChanged), for: .valueChanged)
 
         configureCaption(primaryCaption, key: "export.primary.title")
-        let primaryTitles: [String] = [
-            L10n.tr("export.primary.back"),
-            L10n.tr("export.primary.front"),
-        ]
+        let primaryTitles: [String] = switch recordedSecondSource() {
+        case .ultraWide: [L10n.tr("export.primary.wide"), L10n.tr("export.primary.ultraWide")]
+        case .telephoto: [L10n.tr("export.primary.wide"), L10n.tr("export.primary.telephoto")]
+        case .front, .same: [L10n.tr("export.primary.back"), L10n.tr("export.primary.front")]
+        }
         configureSegments(primaryControl, titles: primaryTitles, identifier: "export.primary")
 
         exportButton.configuration?.title = L10n.tr("export.start")
@@ -89,6 +90,11 @@ final class ExportViewController: UIViewController {
         playButton.accessibilityIdentifier = "export.play"
         playButton.addTarget(self, action: #selector(playExport), for: .touchUpInside)
         playButton.isHidden = true
+    }
+
+    private func recordedSecondSource() -> SecondSource {
+        guard let url = item.sidecar, let data = try? Data(contentsOf: url) else { return .front }
+        return (try? Sidecar.decode(data))?.secondSource ?? .front
     }
 
     private func configureCaption(_ label: UILabel, key: String) {

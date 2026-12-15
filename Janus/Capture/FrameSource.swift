@@ -38,10 +38,25 @@ protocol FrameSink: AnyObject, Sendable {
     func receive(_ event: SourceEvent)
 }
 
+enum SecondAvailability: Equatable {
+    case available
+    case noDevice
+    case notTogether
+}
+
+/// What the session runs while nothing records is the lighter `running` entry; `target` is what a recording uses.
+struct AppliedFormat {
+    var target: CapabilityEntry
+    var running: CapabilityEntry
+}
+
 struct SourceRequest {
     var mode: CaptureMode
     var singleCamera: CameraPosition
+    var second: SecondSource = .front
     var plan: [Candidate]
+    /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
+    var previewPlan: (@Sendable (Candidate) -> [Candidate])?
 }
 
 protocol FrameSource: AnyObject, Sendable {
@@ -49,8 +64,12 @@ protocol FrameSource: AnyObject, Sendable {
     var isMultiCamSupported: Bool { get }
     var hasAudio: Bool { get }
     func formats(for camera: CameraPosition) -> [FormatDescriptor]
-    func probe(singleCamera: CameraPosition, completion: @escaping @Sendable (CapabilityTable) -> Void)
-    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void)
+    /// The formats of the device behind the second picture: the front camera, a back lens, or the back camera again.
+    func secondFormats(_ second: SecondSource) -> [FormatDescriptor]
+    func availability(of second: SecondSource) -> SecondAvailability
+    /// The dual rows of the back camera paired with `second`.
+    func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void)
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void)
     var orientation: SourceOrientation { get }
     func stop(completion: (@Sendable () -> Void)?)
     /// Audio is only delivered while enabled: the engine switches it on for a recording.
@@ -59,6 +78,16 @@ protocol FrameSource: AnyObject, Sendable {
 
 extension FrameSource {
     func setAudioEnabled(_: Bool) {}
+
+    /// One camera shown twice has no pair to measure: its rows are the back camera's single rows.
+    func sameTable() -> [CapabilityEntry] {
+        singleTable(camera: .back).map { entry in
+            var copy = entry
+            copy.mode = .dual
+            copy.second = .same
+            return copy
+        }
+    }
 
     func singleTable(camera: CameraPosition) -> [CapabilityEntry] {
         let formats = formats(for: camera)

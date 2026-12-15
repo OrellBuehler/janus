@@ -35,6 +35,29 @@ public enum SaveMode: String, Codable, CaseIterable, Sendable {
     case twoFiles
 }
 
+public enum SecondSource: String, Codable, CaseIterable, Sendable {
+    case front
+    case ultraWide
+    case telephoto
+    case same
+
+    public var usesSecondCamera: Bool {
+        self != .same
+    }
+
+    public var isMirrored: Bool {
+        self == .front
+    }
+
+    public var forcesComposited: Bool {
+        self == .same
+    }
+
+    public var cropZoom: Double {
+        self == .same ? 2 : 1
+    }
+}
+
 public struct CaptureSettings: Codable, Hashable, Sendable {
     public var resolution: ResolutionSetting
     public var frameRate: FrameRateSetting
@@ -47,6 +70,13 @@ public struct CaptureSettings: Codable, Hashable, Sendable {
     ) {
         self.resolution = resolution
         self.frameRate = frameRate
+        self.dynamicRange = dynamicRange
+    }
+
+    /// Exactly one rung: how a lighter format is asked for through the same candidate planning.
+    public init(rung: Rung, dynamicRange: DynamicRange) {
+        resolution = ResolutionSetting.allCases.first { $0.resolution == rung.resolution } ?? .auto
+        frameRate = FrameRateSetting.allCases.first { $0.frameRate == rung.frameRate } ?? .auto
         self.dynamicRange = dynamicRange
     }
 
@@ -75,6 +105,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var saveMode: SaveMode
     public var defaultLayout: LayoutPreset
     public var mirrorFront: Bool
+    public var secondSource: SecondSource
+    public var lowPowerPreview: Bool
 
     public init(
         dual: CaptureSettings = .auto,
@@ -83,7 +115,9 @@ public struct AppSettings: Codable, Hashable, Sendable {
         singleCamera: CameraPosition = .back,
         saveMode: SaveMode = .composited,
         defaultLayout: LayoutPreset = .pip,
-        mirrorFront: Bool = true
+        mirrorFront: Bool = true,
+        secondSource: SecondSource = .front,
+        lowPowerPreview: Bool = true
     ) {
         self.dual = dual
         self.single = single
@@ -92,6 +126,30 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.saveMode = saveMode
         self.defaultLayout = defaultLayout
         self.mirrorFront = mirrorFront
+        self.secondSource = secondSource
+        self.lowPowerPreview = lowPowerPreview
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        dual = try container.decode(CaptureSettings.self, forKey: .dual)
+        single = try container.decode(CaptureSettings.self, forKey: .single)
+        mode = try container.decode(CaptureMode.self, forKey: .mode)
+        singleCamera = try container.decode(CameraPosition.self, forKey: .singleCamera)
+        saveMode = try container.decode(SaveMode.self, forKey: .saveMode)
+        defaultLayout = try container.decode(LayoutPreset.self, forKey: .defaultLayout)
+        mirrorFront = try container.decode(Bool.self, forKey: .mirrorFront)
+        secondSource = (try? container.decodeIfPresent(SecondSource.self, forKey: .secondSource)) ?? .front
+        lowPowerPreview = try container.decodeIfPresent(Bool.self, forKey: .lowPowerPreview) ?? true
+    }
+
+    /// The second picture of one camera is a crop of the first: two identical raw files would be pointless.
+    public var effectiveSaveMode: SaveMode {
+        mode == .dual && secondSource.forcesComposited ? .composited : saveMode
     }
 
     public func capture(for mode: CaptureMode) -> CaptureSettings {

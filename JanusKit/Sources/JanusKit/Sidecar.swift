@@ -28,6 +28,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var dynamicRange: DynamicRange
     public var frameRate: Int?
     public var mirrorFront: Bool
+    public var secondSource: SecondSource?
     public var files: SidecarFiles
     public var layoutEvents: [LayoutEvent]
 
@@ -36,6 +37,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         dynamicRange: DynamicRange,
         frameRate: Int?,
         mirrorFront: Bool = true,
+        secondSource: SecondSource? = nil,
         files: SidecarFiles,
         layoutEvents: [LayoutEvent]
     ) {
@@ -44,12 +46,13 @@ public struct Sidecar: Codable, Hashable, Sendable {
         self.dynamicRange = dynamicRange
         self.frameRate = frameRate
         self.mirrorFront = mirrorFront
+        self.secondSource = secondSource
         self.files = files
         self.layoutEvents = layoutEvents
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, canvas, dynamicRange, frameRate, mirrorFront, files, layoutEvents
+        case version, canvas, dynamicRange, frameRate, mirrorFront, secondSource, files, layoutEvents
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +69,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         dynamicRange = try container.decode(DynamicRange.self, forKey: .dynamicRange)
         frameRate = try container.decodeIfPresent(Int.self, forKey: .frameRate)
         mirrorFront = try container.decodeIfPresent(Bool.self, forKey: .mirrorFront) ?? true
+        secondSource = try? container.decodeIfPresent(SecondSource.self, forKey: .secondSource)
         files = try container.decode(SidecarFiles.self, forKey: .files)
         layoutEvents = try container.decode([LayoutEvent].self, forKey: .layoutEvents)
     }

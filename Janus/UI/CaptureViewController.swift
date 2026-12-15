@@ -9,6 +9,12 @@ final class CaptureViewController: UIViewController {
         case crop(Int)
     }
 
+    private enum PinchAxis {
+        case horizontal
+        case vertical
+        case uniform
+    }
+
     private let engine: CaptureEngine
     private let previewView = PreviewView()
     private let badge = UILabel()
@@ -29,11 +35,14 @@ final class CaptureViewController: UIViewController {
 
     private var snapshot = EngineSnapshot()
     private var drag: Drag?
+    private var pinchAxis = PinchAxis.uniform
+    private var pinchedPiP = false
     private var lastNoticeID = 0
     private var timer: Timer?
     private var noticeTask: Task<Void, Never>?
 
     private static let hintShownKey = "hint.gestures.shown"
+    private static let pinchAxisRatio = 1.5
 
     init(engine: CaptureEngine) {
         self.engine = engine
@@ -337,9 +346,9 @@ final class CaptureViewController: UIViewController {
                 }
             }
         }
-        shutter.isEnabled = snapshot.isReady
-        shutter.alpha = snapshot.isReady ? 1 : 0.4
-        photoButton.isEnabled = snapshot.isReady
+        shutter.isEnabled = snapshot.isReady && !snapshot.isStarting
+        shutter.alpha = shutter.isEnabled ? 1 : 0.4
+        photoButton.isEnabled = snapshot.isReady && !snapshot.isStarting
         layoutButton.isHidden = snapshot.mode != .dual
         swapButton.isEnabled = snapshot.mode == .dual || !snapshot.isRecording
         if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {
@@ -611,7 +620,11 @@ final class CaptureViewController: UIViewController {
     /// Source aspect of a camera as the compositor sees it: the buffer aspect after the quarter turns.
     private func sourceAspect(for camera: CameraPosition) -> Double? {
         guard let pair = snapshot.active?.pair else { return nil }
-        guard let format = camera == .back ? pair.back : pair.front, format.width > 0, format.height > 0 else {
+        // One camera shown twice has only the back camera's format.
+        let sameCamera = snapshot.second == .same
+        guard let format = camera == .back || sameCamera ? pair.back : pair.front,
+              format.width > 0, format.height > 0
+        else {
             return nil
         }
         let aspect = Double(format.width) / Double(format.height)
@@ -652,7 +665,7 @@ final class CaptureViewController: UIViewController {
             ))
             let point = canvasPoint(recognizer)
             let canvasAspect = snapshot.canvas.aspect
-            let mirrorFront = SettingsStore.shared.settings.mirrorFront
+            let mirrorFront = SettingsStore.shared.settings.mirrorFront && snapshot.second.isMirrored
             update { layout in
                 switch drag {
                 case .pip:
@@ -688,17 +701,71 @@ final class CaptureViewController: UIViewController {
         }
     }
 
+    /// Two touches that are clearly side by side change the width, clearly above each other the height.
+    private func axis(of recognizer: UIPinchGestureRecognizer) -> PinchAxis {
+        guard recognizer.numberOfTouches >= 2 else { return .uniform }
+        let first = recognizer.location(ofTouch: 0, in: previewView)
+        let second = recognizer.location(ofTouch: 1, in: previewView)
+        let dx = abs(first.x - second.x)
+        let dy = abs(first.y - second.y)
+        if dx > dy * Self.pinchAxisRatio { return .horizontal }
+        if dy > dx * Self.pinchAxisRatio { return .vertical }
+        return .uniform
+    }
+
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        guard snapshot.mode == .dual, recognizer.state == .changed else { return }
-        let scale = Double(recognizer.scale)
-        recognizer.scale = 1
-        let point = canvasPoint(recognizer)
-        update { layout in
-            if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
-                layout.resizePiP(scale: scale)
-            } else if let index = layout.paneIndex(at: point) {
-                layout.zoomCrop(paneAt: index, scale: scale)
+        guard snapshot.mode == .dual else { return }
+        switch recognizer.state {
+        case .began:
+            pinchAxis = axis(of: recognizer)
+            pinchedPiP = false
+        case .changed:
+            let scale = Double(recognizer.scale)
+            recognizer.scale = 1
+            let point = canvasPoint(recognizer)
+            let aspect = snapshot.canvas.aspect
+            // The canvas is turned against the view by an odd number of quarter turns: its axes swap.
+            let turned = mapping.quarterTurns % 2 == 1
+            let viewAxis = pinchAxis
+            var resizedPiP = false
+            update { layout in
+                if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
+                    resizedPiP = true
+                    switch viewAxis {
+                    case .uniform:
+                        layout.resizePiP(scale: scale)
+                    case .horizontal:
+                        layout.reshapePiP(
+                            scaleX: turned ? 1 : scale,
+                            scaleY: turned ? scale : 1,
+                            canvasAspect: aspect
+                        )
+                    case .vertical:
+                        layout.reshapePiP(
+                            scaleX: turned ? scale : 1,
+                            scaleY: turned ? 1 : scale,
+                            canvasAspect: aspect
+                        )
+                    }
+                } else if let index = layout.paneIndex(at: point) {
+                    layout.zoomCrop(paneAt: index, scale: scale)
+                }
             }
+            if resizedPiP {
+                pinchedPiP = true
+            }
+        case .ended, .cancelled, .failed:
+            if pinchedPiP {
+                let insets = snapInsets
+                let aspect = snapshot.canvas.aspect
+                update {
+                    $0.snapPiPAspect(canvasAspect: aspect)
+                    $0.snapPiP(canvasAspect: aspect, insets: insets)
+                }
+            }
+            pinchedPiP = false
+        default:
+            break
         }
     }
 
@@ -728,11 +795,28 @@ final class CaptureViewController: UIViewController {
             (.topBottom, "capture.layout.topBottom"),
         ]
         let aspect = snapshot.canvas.aspect
+        let zoom = snapshot.second.cropZoom
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
-                self?.update { $0.apply(preset, canvasAspect: aspect) }
+                self?.update { $0.apply(preset, canvasAspect: aspect, frontZoom: zoom) }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
+            sheet.addAction(action)
+        }
+        let insets = snapInsets
+        let shapes: [(String, String, Double)] = [
+            ("capture.layout.pipVertical", "layout.pipVertical", LayoutLimits.pipVerticalAspect),
+            ("capture.layout.pipHorizontal", "layout.pipHorizontal", LayoutLimits.pipHorizontalAspect),
+        ]
+        for (key, identifier, shape) in shapes {
+            let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
+                self?.update { layout in
+                    layout.apply(.pip, canvasAspect: aspect, frontZoom: zoom)
+                    layout.setPiPAspect(shape, canvasAspect: aspect)
+                    layout.snapPiP(canvasAspect: aspect, insets: insets)
+                }
+            }
+            action.accessibilityIdentifier = identifier
             sheet.addAction(action)
         }
         sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))

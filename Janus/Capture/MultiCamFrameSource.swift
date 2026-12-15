@@ -54,11 +54,17 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private let sessionQueue = DispatchQueue(label: "ch.orellbuehler.janus.session")
     private let devices: [CameraPosition: AVCaptureDevice]
     private let descriptors: [CameraPosition: [FormatDescriptor]]
+    private let lenses: [SecondSource: AVCaptureDevice]
+    private let lensDescriptors: [SecondSource: [FormatDescriptor]]
+    /// The device sets the system allows in one multi-cam session, as unique IDs.
+    private let multiCamSets: [Set<String>]
     private let microphone = AVCaptureDevice.default(for: .audio)
 
     private var session: AVCaptureSession?
     private var sessionMode: CaptureMode?
     private var sessionCamera: CameraPosition?
+    private var sessionSecond = SecondSource.front
+    private var sessionDevices: [AVCaptureDevice] = []
     private var outputs: [CameraPosition: AVCaptureVideoDataOutput] = [:]
     /// Read by the sample delegate on the output queue while the session queue rebuilds: behind `stateLock`.
     private var outputCameras: [ObjectIdentifier: CameraPosition] = [:]
@@ -86,8 +92,28 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             devices[camera] = device
             descriptors[camera] = device.formats.enumerated().compactMap { FormatDescriptor($1, index: $0) }
         }
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
+            mediaType: .video,
+            position: .unspecified
+        )
+        let lensTypes: [(SecondSource, AVCaptureDevice.DeviceType)] = [
+            (.ultraWide, .builtInUltraWideCamera),
+            (.telephoto, .builtInTelephotoCamera),
+        ]
+        var lenses: [SecondSource: AVCaptureDevice] = [:]
+        var lensDescriptors: [SecondSource: [FormatDescriptor]] = [:]
+        for (second, type) in lensTypes {
+            guard let device = discovery.devices.first(where: { $0.deviceType == type && $0.position == .back })
+            else { continue }
+            lenses[second] = device
+            lensDescriptors[second] = device.formats.enumerated().compactMap { FormatDescriptor($1, index: $0) }
+        }
         self.devices = devices
         self.descriptors = descriptors
+        self.lenses = lenses
+        self.lensDescriptors = lensDescriptors
+        multiCamSets = discovery.supportedMultiCamDeviceSets.map { Set($0.map(\.uniqueID)) }
         super.init()
         DispatchQueue.main.async { self.observeRotation() }
     }
@@ -102,6 +128,33 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     func formats(for camera: CameraPosition) -> [FormatDescriptor] {
         descriptors[camera] ?? []
+    }
+
+    func secondFormats(_ second: SecondSource) -> [FormatDescriptor] {
+        switch second {
+        case .front: descriptors[.front] ?? []
+        case .same: descriptors[.back] ?? []
+        case .ultraWide, .telephoto: lensDescriptors[second] ?? []
+        }
+    }
+
+    func availability(of second: SecondSource) -> SecondAvailability {
+        switch second {
+        case .same:
+            return devices[.back] == nil ? .noDevice : .available
+        case .front:
+            return devices[.front] == nil ? .noDevice : .available
+        case .ultraWide, .telephoto:
+            guard let lens = lenses[second], let back = devices[.back] else { return .noDevice }
+            let ids: Set<String> = [back.uniqueID, lens.uniqueID]
+            return multiCamSets.contains { ids.isSubset(of: $0) } ? .available : .notTogether
+        }
+    }
+
+    /// The device behind a slot: the second slot is the front camera or one of the back lenses.
+    private func captureDevice(_ camera: CameraPosition, second: SecondSource) -> AVCaptureDevice? {
+        guard camera == .front else { return devices[.back] }
+        return second == .front ? devices[.front] : lenses[second]
     }
 
     // MARK: Rotation
@@ -142,8 +195,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     // MARK: Session
 
-    private func buildSession(mode: CaptureMode, camera: CameraPosition) -> AVCaptureSession? {
-        if let session, sessionMode == mode, mode == .dual || sessionCamera == camera {
+    private func buildSession(mode: CaptureMode, camera: CameraPosition, second: SecondSource) -> AVCaptureSession? {
+        let second = mode == .dual ? second : .front
+        if let session, sessionMode == mode, mode == .dual ? sessionSecond == second : sessionCamera == camera {
             return session
         }
         teardown()
@@ -156,18 +210,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
 
         let cameras: [CameraPosition] = mode == .dual ? [.back, .front] : [camera]
+        var used: [AVCaptureDevice] = []
         for camera in cameras {
             guard
-                let device = devices[camera],
+                let device = captureDevice(camera, second: second),
                 let input = try? AVCaptureDeviceInput(device: device),
                 session.canAddInput(input)
             else { return nil }
             session.addInputWithNoConnections(input)
-            let position: AVCaptureDevice.Position = camera == .back ? .back : .front
+            used.append(device)
             guard let port = input.ports(
                 for: .video,
                 sourceDeviceType: device.deviceType,
-                sourceDevicePosition: position
+                sourceDevicePosition: device.position
             ).first
             else { return nil }
             let output = AVCaptureVideoDataOutput()
@@ -214,6 +269,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         self.session = session
         sessionMode = mode
         sessionCamera = mode == .single ? camera : nil
+        sessionSecond = second
+        sessionDevices = used
         observe(session)
         return session
     }
@@ -235,6 +292,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         session = nil
         sessionMode = nil
         sessionCamera = nil
+        sessionDevices = []
     }
 
     private func observe(_ session: AVCaptureSession) {
@@ -273,7 +331,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             let text = error?.localizedDescription ?? "runtime error"
             queue.async { self?.sink?.receive(.failed(text)) }
         })
-        for device in devices.values {
+        for device in sessionDevices {
             let options: NSKeyValueObservingOptions = [.initial, .new]
             pressureObservers.append(device.observe(\.systemPressureState, options: options) { [weak self] device, _ in
                 guard let self else { return }
@@ -292,7 +350,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         defer { session.commitConfiguration() }
         for camera in CameraPosition.allCases {
             guard let descriptor = pair.format(for: camera) else { continue }
-            guard let device = devices[camera], device.formats.indices.contains(descriptor.index) else { return false }
+            guard let device = captureDevice(camera, second: sessionSecond),
+                  device.formats.indices.contains(descriptor.index)
+            else { return false }
             do {
                 try device.lockForConfiguration()
             } catch {
@@ -338,17 +398,30 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    func probe(singleCamera: CameraPosition, completion: @escaping @Sendable (CapabilityTable) -> Void) {
+    func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
         sessionQueue.async {
-            var entries = self.singleTable(camera: singleCamera)
             let back = self.formats(for: .back)
-            let front = self.formats(for: .front)
-            let session = self.isMultiCamSupported ? self.buildSession(mode: .dual, camera: .back) : nil
+            let other = self.secondFormats(second)
+            let availability = self.availability(of: second)
+            var reason = "no format"
+            if !self.isMultiCamSupported {
+                reason = "no multi-cam"
+            } else if availability == .noDevice {
+                reason = "no device"
+            } else if availability == .notTogether {
+                reason = "not together"
+            }
+            let usable = self.isMultiCamSupported && availability == .available
+            let session = usable ? self.buildSession(mode: .dual, camera: .back, second: second) : nil
+            if let session, session.isRunning {
+                session.stopRunning()
+            }
+            var entries: [CapabilityEntry] = []
             for range in DynamicRange.allCases {
                 for rung in Rung.ladder {
-                    let candidates = FormatSelector.dualCandidates(rung: rung, range: range, back: back, front: front)
-                    var entry = CapabilityEntry(mode: .dual, range: range, rung: rung, supported: false)
-                    entry.reason = self.isMultiCamSupported ? "no format" : "no multi-cam"
+                    let candidates = FormatSelector.dualCandidates(rung: rung, range: range, back: back, front: other)
+                    var entry = CapabilityEntry(mode: .dual, range: range, rung: rung, supported: false, second: second)
+                    entry.reason = reason
                     if let session {
                         for candidate in candidates {
                             guard self.set(candidate.pair, on: session) else {
@@ -359,7 +432,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                             let pressure = self.pressureCost(of: session) ?? 0
                             let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
                             self.logCost(
-                                "probe \(range.rawValue) \(rung.label) front \(front)",
+                                "probe \(range.rawValue) \(rung.label) \(second.rawValue) \(front)",
                                 hardware: cost,
                                 pressure: pressure
                             )
@@ -381,47 +454,68 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     entries.append(entry)
                 }
             }
-            let table = CapabilityTable(entries: entries)
-            self.outputQueue.async { completion(table) }
+            let rows = entries
+            self.outputQueue.async { completion(rows) }
         }
     }
 
-    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void) {
+    /// The first candidate whose pair the session accepts within the hardware and pressure budget.
+    private func firstUsable(
+        _ candidates: [Candidate],
+        on session: AVCaptureSession,
+        request: SourceRequest
+    ) -> CapabilityEntry? {
+        for candidate in candidates {
+            guard set(candidate.pair, on: session) else { continue }
+            let cost = cost(of: session)
+            let pressure = pressureCost(of: session)
+            let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
+            let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
+            logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
+            if let cost, cost > 1 { continue }
+            if let pressure, pressure > 1 { continue }
+            return CapabilityEntry(
+                mode: request.mode,
+                range: candidate.pair.range,
+                rung: candidate.rung,
+                supported: true,
+                pair: candidate.pair,
+                hardwareCost: cost,
+                second: request.second
+            )
+        }
+        return nil
+    }
+
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         sessionQueue.async {
-            var result: CapabilityEntry?
+            var result: AppliedFormat?
             defer {
                 let result = result
                 self.outputQueue.async { completion(result) }
             }
-            guard let session = self.buildSession(mode: request.mode, camera: request.singleCamera) else { return }
+            guard let session = self.buildSession(
+                mode: request.mode,
+                camera: request.singleCamera,
+                second: request.second
+            )
+            else { return }
             if session.isRunning {
                 session.stopRunning()
             }
-            for candidate in request.plan {
-                guard self.set(candidate.pair, on: session) else { continue }
-                let cost = self.cost(of: session)
-                let pressure = self.pressureCost(of: session)
-                let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
-                self.logCost(
-                    "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) front \(front)",
-                    hardware: cost,
-                    pressure: pressure
-                )
-                if let cost, cost > 1 { continue }
-                if let pressure, pressure > 1 { continue }
-                result = CapabilityEntry(
-                    mode: request.mode,
-                    range: candidate.pair.range,
-                    rung: candidate.rung,
-                    supported: true,
-                    pair: candidate.pair,
-                    hardwareCost: cost
-                )
-                break
+            guard let target = self.firstUsable(request.plan, on: session, request: request) else { return }
+            var running = target
+            if let previewPlan = request.previewPlan, let pair = target.pair {
+                let candidates = previewPlan(Candidate(rung: target.rung, pair: pair))
+                if let lighter = self.firstUsable(candidates, on: session, request: request) {
+                    running = lighter
+                } else if !candidates.isEmpty {
+                    // A refused lighter format leaves the session on it: back to the one a recording uses.
+                    _ = self.set(pair, on: session)
+                }
             }
-            if result != nil {
-                session.startRunning()
-            }
+            result = AppliedFormat(target: target, running: running)
+            session.startRunning()
         }
     }
 

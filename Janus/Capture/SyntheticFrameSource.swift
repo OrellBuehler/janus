@@ -4,7 +4,7 @@ import Foundation
 import JanusKit
 
 enum SyntheticPattern {
-    static func fill(_ buffer: CVPixelBuffer, camera: CameraPosition, frame: Int) {
+    static func fill(_ buffer: CVPixelBuffer, camera: CameraPosition, frame: Int, second: SecondSource = .front) {
         guard let range = PixelBuffers.range(of: buffer) else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
@@ -12,7 +12,11 @@ enum SyntheticPattern {
         let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
         let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
         let bar = (frame * 4) % max(width, 1)
-        let tint: (red: Double, green: Double, blue: Double) = camera == .back ? (0.25, 0.45, 0.85) : (0.95, 0.5, 0.25)
+        let tint: (red: Double, green: Double, blue: Double) = switch (camera, second) {
+        case (.back, _): (0.25, 0.45, 0.85)
+        case (.front, .front): (0.95, 0.5, 0.25)
+        case (.front, _): (0.3, 0.8, 0.4)
+        }
 
         func write(plane: Int, row: Int, values: [UInt16]) {
             guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) else { return }
@@ -134,10 +138,18 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         return formats
     }
 
-    func probe(singleCamera: CameraPosition, completion: @escaping @Sendable (CapabilityTable) -> Void) {
+    func secondFormats(_ second: SecondSource) -> [FormatDescriptor] {
+        formats(for: second == .same ? .back : .front)
+    }
+
+    func availability(of _: SecondSource) -> SecondAvailability {
+        .available
+    }
+
+    func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
         let back = formats(for: .back)
-        let front = formats(for: .front)
-        var entries = singleTable(camera: singleCamera)
+        let front = secondFormats(second)
+        var entries: [CapabilityEntry] = []
         for range in DynamicRange.allCases {
             for rung in Rung.ladder {
                 let candidate = FormatSelector.dualCandidates(rung: rung, range: range, back: back, front: front).first
@@ -150,42 +162,53 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                     supported: supported,
                     pair: supported ? candidate?.pair : nil,
                     hardwareCost: cost,
-                    reason: candidate == nil ? "no format" : (supported ? nil : "hardware cost")
+                    reason: candidate == nil ? "no format" : (supported ? nil : "hardware cost"),
+                    second: second
                 ))
             }
         }
-        let table = CapabilityTable(entries: entries)
-        queue.async { completion(table) }
+        let rows = entries
+        queue.async { completion(rows) }
     }
 
     private func cost(of rung: Rung) -> Double {
         rung.resolution == .hd1080 && rung.frameRate == 60 ? 1.2 : 0.8
     }
 
-    func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void) {
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
-            let candidate = request.plan.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
-            guard let candidate else {
+            func usable(_ candidates: [Candidate]) -> Candidate? {
+                candidates.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
+            }
+            func entry(_ candidate: Candidate) -> CapabilityEntry {
+                CapabilityEntry(
+                    mode: request.mode,
+                    range: candidate.pair.range,
+                    rung: candidate.rung,
+                    supported: true,
+                    pair: candidate.pair,
+                    hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil,
+                    second: request.second
+                )
+            }
+            guard let target = usable(request.plan) else {
                 completion(nil)
                 return
             }
+            var running = target
+            if let previewPlan = request.previewPlan, let lighter = usable(previewPlan(target)) {
+                running = lighter
+            }
             self.request = request
-            self.active = candidate
+            self.active = running
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(candidate.pair.frameRate))
+            timer.schedule(deadline: .now(), repeating: 1.0 / Double(running.pair.frameRate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
-            completion(CapabilityEntry(
-                mode: request.mode,
-                range: candidate.pair.range,
-                rung: candidate.rung,
-                supported: true,
-                pair: candidate.pair,
-                hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil
-            ))
+            completion(AppliedFormat(target: entry(target), running: entry(running)))
         }
     }
 
@@ -214,7 +237,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             let height = portrait ? longSide : shortSide
             guard let buffer = PixelBuffers.make(width: width, height: height, range: active.pair.range)
             else { continue }
-            SyntheticPattern.fill(buffer, camera: camera, frame: frame)
+            SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second)
             sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
         }
     }

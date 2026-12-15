@@ -245,3 +245,91 @@ struct ResolveTests {
         #expect(table.resolve(CaptureSettings(dynamicRange: .sdr), mode: .dual)?.entry.pair == pair)
     }
 }
+
+struct SecondSourceTableTests {
+    private func rows(_ second: SecondSource, sdr: [Rung]) -> [CapabilityEntry] {
+        makeTable(.dual, sdr: sdr).entries.map { entry in
+            var copy = entry
+            copy.second = second
+            return copy
+        }
+    }
+
+    private func table() -> CapabilityTable {
+        var table = makeTable(.dual, sdr: [Rung(.hd1080, 30)])
+        table.replaceDual(rows(.ultraWide, sdr: [Rung(.hd720, 30)]), second: .ultraWide)
+        return table
+    }
+
+    @Test func rowsOfDifferentSecondSourcesAreSeparate() {
+        let table = table()
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd1080, 30)))
+        #expect(!table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd720, 30)))
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd720, 30), second: .ultraWide))
+        #expect(!table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd1080, 30), second: .ultraWide))
+        #expect(table.entry(mode: .dual, range: .sdr, rung: Rung(.hd720, 30), second: .telephoto) == nil)
+    }
+
+    @Test func selectabilityAndResolveFollowTheSecondSource() {
+        let table = table()
+        let sdr = CaptureSettings(dynamicRange: .sdr)
+        #expect(table.isSelectable(sdr, mode: .dual))
+        #expect(table.isSelectable(sdr, mode: .dual, second: .ultraWide))
+        #expect(!table.isSelectable(sdr, mode: .dual, second: .telephoto))
+        #expect(table.resolve(sdr, mode: .dual)?.entry.rung == Rung(.hd1080, 30))
+        #expect(table.resolve(sdr, mode: .dual, second: .ultraWide)?.entry.rung == Rung(.hd720, 30))
+        #expect(table.resolve(sdr, mode: .dual, second: .telephoto) == nil)
+        #expect(table.supportsAny(mode: .dual, range: .sdr, second: .ultraWide))
+        #expect(!table.supportsAny(mode: .dual, range: .sdr, second: .same))
+    }
+
+    @Test func replaceDualOnlyReplacesThatSecondSource() {
+        var table = table()
+        let count = table.entries.count
+        table.replaceDual(rows(.ultraWide, sdr: [Rung(.uhd4k, 30)]), second: .ultraWide)
+        #expect(table.entries.count == count)
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.uhd4k, 30), second: .ultraWide))
+        #expect(!table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd720, 30), second: .ultraWide))
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd1080, 30)))
+    }
+
+    @Test func replaceDualKeepsSingleRows() {
+        var table = makeTable(.single, sdr: [Rung(.uhd4k, 60)])
+        table.replaceDual(rows(.same, sdr: [Rung(.uhd4k, 60)]), second: .same)
+        #expect(table.isSupported(mode: .single, range: .sdr, rung: Rung(.uhd4k, 60)))
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.uhd4k, 60), second: .same))
+        table.replaceSingle([])
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.uhd4k, 60), second: .same))
+    }
+
+    @Test func singleRowsIgnoreTheSecondSource() {
+        let table = makeTable(.single, sdr: [Rung(.hd1080, 30)])
+        #expect(table.isSupported(mode: .single, range: .sdr, rung: Rung(.hd1080, 30), second: .telephoto))
+        #expect(table.hasEntries(mode: .single, second: .same))
+    }
+
+    @Test func hasEntriesTellsWhetherAPairWasMeasured() {
+        let table = table()
+        #expect(table.hasEntries(mode: .dual))
+        #expect(table.hasEntries(mode: .dual, second: .ultraWide))
+        #expect(!table.hasEntries(mode: .dual, second: .telephoto))
+        #expect(!table.hasEntries(mode: .single))
+        #expect(!CapabilityTable().hasEntries(mode: .dual))
+    }
+
+    @Test func tablesRoundTripWithTheirSecondSource() throws {
+        let table = table()
+        let decoded = try JSONDecoder().decode(CapabilityTable.self, from: JSONEncoder().encode(table))
+        #expect(decoded == table)
+    }
+
+    @Test func storedEntriesWithoutASecondSourceAreFrontRows() throws {
+        let json = """
+        {"entries":[{"mode":"dual","range":"sdr","rung":{"resolution":1080,"frameRate":30},"supported":true}]}
+        """
+        let table = try JSONDecoder().decode(CapabilityTable.self, from: Data(json.utf8))
+        #expect(table.entries.first?.second == .front)
+        #expect(table.isSupported(mode: .dual, range: .sdr, rung: Rung(.hd1080, 30)))
+        #expect(!table.hasEntries(mode: .dual, second: .ultraWide))
+    }
+}
