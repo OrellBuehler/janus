@@ -51,7 +51,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private let library: Library
     private let store: SettingsStore
     private let lock = NSLock()
-    private let imageContext = CIContext()
+    private static let imageContext = CIContext()
 
     private var sharedLayout: LayoutState
     private var previewLayer: CAMetalLayer?
@@ -217,6 +217,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera
+                || (self.mode == .dual && (new.saveMode != old.saveMode || new.defaultLayout != old.defaultLayout))
             if new.singleCamera != old.singleCamera {
                 // The single-camera rows of the table belong to one camera.
                 self.table.replaceSingle(self.source.singleTable(camera: new.singleCamera))
@@ -247,6 +248,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let back = source.formats(for: .back)
         let front = source.formats(for: .front)
         let ceiling = ceiling
+        let frontLayout: LayoutPreset? = settings.saveMode == .composited ? settings.defaultLayout : nil
         func plan(_ settings: CaptureSettings, _ ceiling: ThermalCeiling) -> [Candidate] {
             FormatSelector.plan(
                 settings: settings,
@@ -254,7 +256,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 singleCamera: self.settings.singleCamera,
                 back: back,
                 front: front,
-                ceiling: ceiling
+                ceiling: ceiling,
+                frontLayout: frontLayout
             )
         }
         let fallback = CaptureSettings(dynamicRange: wanted.dynamicRange)
@@ -496,6 +499,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorFront: settings.mirrorFront,
                 driver: driver
             )
+            if setup.audio {
+                source.setAudioEnabled(true)
+            }
             if composited {
                 recorder = try CompositedRecorder(setup: setup)
             } else {
@@ -511,6 +517,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.droppedFrames = 0
             }
         } catch {
+            source.setAudioEnabled(false)
             Diagnostics.shared.log("record", "cannot start: \(error)")
             publish(notice: .failed(String(describing: error)))
         }
@@ -522,6 +529,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         self.recorder = nil
+        source.setAudioEnabled(false)
         let library = library
         recorder.finish(queue: queue) { result in
             Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)
@@ -586,32 +594,58 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         queue.async { self.takePhoto() }
     }
 
-    private func orientedImage(_ frame: CameraFrame) -> CIImage {
-        let orientation: CGImagePropertyOrientation = switch self.orientation.turns(for: frame.camera) {
+    private func imageOrientation(for camera: CameraPosition) -> CGImagePropertyOrientation {
+        switch orientation.turns(for: camera) {
         case 1: .right
         case 2: .down
         case 3: .left
         default: .up
         }
-        return CIImage(cvPixelBuffer: frame.buffer).oriented(orientation)
     }
 
     private func heic(_ image: CIImage) -> Data? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return imageContext.heifRepresentation(of: image, format: .RGBA8, colorSpace: colorSpace, options: [:])
+        return CaptureEngine.imageContext.heifRepresentation(
+            of: image,
+            format: .RGBA8,
+            colorSpace: colorSpace,
+            options: [:]
+        )
+    }
+
+    /// The queue only picks what to save; encoding and writing happen on a background queue, and the notice comes
+    /// once the files exist. Callable from any queue.
+    private func savePhoto(_ images: [PhotoImage], folder: (name: String, url: URL), sidecar: Data?) {
+        let library = library
+        DispatchQueue.global(qos: .userInitiated).async {
+            var written: [URL] = []
+            for image in images {
+                let url = folder.url.appendingPathComponent("\(folder.name)\(image.suffix).heic")
+                let ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+                if let data = self.heic(ciImage), (try? data.write(to: url, options: .atomic)) != nil {
+                    written.append(url)
+                }
+            }
+            if let sidecar {
+                try? sidecar.write(to: folder.url.appendingPathComponent("\(folder.name).json"), options: .atomic)
+            }
+            guard !written.isEmpty else {
+                library.removeIfEmpty(folder.url)
+                self.publish(notice: .photoFailed)
+                return
+            }
+            Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
+            library.notify()
+            Library.saveToPhotos(written, kind: .photo) { saved in
+                self.publish(notice: .photoSaved(inPhotos: saved))
+            }
+        }
     }
 
     private func takePhoto() {
         guard let active, latest[driver] != nil, let folder = try? library.newDirectory(kind: .photo) else {
             publish(notice: .photoFailed)
             return
-        }
-        var written: [URL] = []
-        func write(_ image: CIImage, suffix: String) {
-            let url = folder.url.appendingPathComponent("\(folder.name)\(suffix).heic")
-            if let data = heic(image), (try? data.write(to: url, options: .atomic)) != nil {
-                written.append(url)
-            }
         }
         let layout = layout
         if mode == .dual, settings.saveMode == .twoFiles {
@@ -620,8 +654,6 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 publish(notice: .photoFailed)
                 return
             }
-            write(orientedImage(back), suffix: "_back")
-            write(orientedImage(front), suffix: "_front")
             let sidecar = Sidecar(
                 canvas: canvas,
                 dynamicRange: .sdr,
@@ -630,7 +662,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)]
             )
-            try? sidecar.encoded().write(to: folder.url.appendingPathComponent("\(folder.name).json"), options: .atomic)
+            let images = [
+                PhotoImage(buffer: back.buffer, orientation: imageOrientation(for: .back), suffix: "_back"),
+                PhotoImage(buffer: front.buffer, orientation: imageOrientation(for: .front), suffix: "_front"),
+            ]
+            savePhoto(images, folder: folder, sidecar: try? sidecar.encoded())
         } else if mode == .dual, let compositor, let output = PixelBuffers.make(
             width: canvas.width,
             height: canvas.height,
@@ -640,22 +676,28 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             request.mirrorFront = settings.mirrorFront
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
-            compositor.render(request, wait: true)
-            write(CIImage(cvPixelBuffer: output), suffix: "")
+            let image = PhotoImage(buffer: output, orientation: .up, suffix: "")
+            let rendered = compositor.render(request) {
+                self.savePhoto([image], folder: folder, sidecar: nil)
+            }
+            if !rendered {
+                library.removeIfEmpty(folder.url)
+                publish(notice: .photoFailed)
+            }
         } else if let frame = latest[driver] {
-            write(orientedImage(frame), suffix: "")
-        }
-        guard !written.isEmpty else {
+            let image = PhotoImage(buffer: frame.buffer, orientation: imageOrientation(for: frame.camera), suffix: "")
+            savePhoto([image], folder: folder, sidecar: nil)
+        } else {
             library.removeIfEmpty(folder.url)
             publish(notice: .photoFailed)
-            return
-        }
-        Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
-        library.notify()
-        Library.saveToPhotos(written, kind: .photo) { saved in
-            self.publish(notice: .photoSaved(inPhotos: saved))
         }
     }
+}
+
+private struct PhotoImage: @unchecked Sendable {
+    let buffer: CVPixelBuffer
+    let orientation: CGImagePropertyOrientation
+    let suffix: String
 }
 
 enum CapabilityCache {

@@ -27,7 +27,7 @@
 "notice.photo.photos" = "Photo saved to Photos.";
 "notice.photo.app" = "Photo saved in the app's library.";
 "notice.noFormat" = "No camera format is available for these settings.";
-"permission.camera.denied" = "Janus needs the camera. Allow access in Settings.";
+"permission.camera.denied" = "Camera access is off. Allow it for Janus in Settings to record.";
 "permission.openSettings" = "Open Settings";
 "library.title" = "Library";
 "library.done" = "Done";
@@ -64,7 +64,6 @@
 "settings.section.video" = "Video";
 "settings.section.saving" = "Saving";
 "settings.section.about" = "About";
-"settings.video.footer" = "Video settings are locked while recording.";
 "settings.mode" = "Mode";
 "settings.camera" = "Camera";
 "settings.camera.back" = "Back";
@@ -115,3 +114,8 @@
 "library.play.back" = "Play (back camera only)";
 "library.delete.title" = "Delete recording?";
 "library.delete.message" = "This only removes it from Janus. A copy in Photos is not deleted.";
+"capture.hint" = "Drag the small picture. Double-tap to swap cameras. Touch and hold for layouts.";
+"settings.mode.dual" = "Both cameras";
+"settings.mode.single" = "One camera";
+"settings.mode.footer" = "One camera allows higher resolutions and frame rates.";
+"settings.saving.footer" = "Two files keep each camera separate. You can combine them later in the Library, with a different layout if you like.";

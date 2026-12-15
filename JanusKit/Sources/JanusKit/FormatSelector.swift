@@ -24,7 +24,8 @@ public enum FormatSelector {
         rung: Rung,
         range: DynamicRange,
         back: [FormatDescriptor],
-        front: [FormatDescriptor]
+        front: [FormatDescriptor],
+        frontLayout: LayoutPreset? = nil
     ) -> [Candidate] {
         guard let backFormat = best(
             in: back,
@@ -36,8 +37,15 @@ public enum FormatSelector {
         else {
             return []
         }
-        return VideoResolution.allCases.reversed()
-            .filter { $0 <= rung.resolution }
+        let allowed = VideoResolution.allCases.filter { $0 <= rung.resolution }
+        var order = Array(allowed.reversed())
+        if let frontLayout {
+            let canvas = rung.resolution.canvas(portrait: true)
+            let layout = LayoutState.preset(frontLayout, primary: .back, canvasAspect: canvas.aspect)
+            let needed = frontResolutionNeeded(layout: layout, camera: .front, canvas: canvas)
+            order = allowed.filter { $0 >= needed }.sorted() + allowed.filter { $0 < needed }.sorted(by: >)
+        }
+        return order
             .compactMap { resolution in
                 best(in: front, resolution: resolution, frameRate: rung.frameRate, range: range, mode: .dual)
             }
@@ -82,14 +90,15 @@ public enum FormatSelector {
         singleCamera: CameraPosition = .back,
         back: [FormatDescriptor],
         front: [FormatDescriptor],
-        ceiling: ThermalCeiling = .none
+        ceiling: ThermalCeiling = .none,
+        frontLayout: LayoutPreset? = nil
     ) -> [Candidate] {
         let rungs = settings.rungs(ceiling: ceiling)
         return ranges(for: settings.dynamicRange).flatMap { range in
             rungs.flatMap { rung -> [Candidate] in
                 switch mode {
                 case .dual:
-                    dualCandidates(rung: rung, range: range, back: back, front: front)
+                    dualCandidates(rung: rung, range: range, back: back, front: front, frontLayout: frontLayout)
                 case .single:
                     singleCandidates(
                         rung: rung,

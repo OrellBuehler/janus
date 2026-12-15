@@ -111,16 +111,17 @@ final class SettingsViewController: UITableViewController {
         var result: [Group] = []
         if !captureRows.isEmpty {
             let headerKey = multiCam ? "settings.section.mode" : "settings.section.camera"
-            result.append(Group(header: L10n.tr(headerKey), footer: nil, rows: captureRows))
+            let footer: String? = multiCam ? L10n.tr("settings.mode.footer") : nil
+            result.append(Group(header: L10n.tr(headerKey), footer: footer, rows: captureRows))
         }
         result.append(Group(
             header: L10n.tr("settings.section.video"),
-            footer: L10n.tr("settings.video.footer"),
+            footer: nil,
             rows: [.resolution, .frameRate, .dynamicRange]
         ))
         result.append(Group(
             header: L10n.tr("settings.section.saving"),
-            footer: nil,
+            footer: L10n.tr("settings.saving.footer"),
             rows: [.saveMode, .layout, .mirror]
         ))
         result.append(Group(
@@ -208,8 +209,8 @@ final class SettingsViewController: UITableViewController {
 
     private func label(_ value: CaptureMode) -> String {
         switch value {
-        case .dual: L10n.tr("capture.mode.dual")
-        case .single: L10n.tr("capture.mode.single")
+        case .dual: L10n.tr("settings.mode.dual")
+        case .single: L10n.tr("settings.mode.single")
         }
     }
 

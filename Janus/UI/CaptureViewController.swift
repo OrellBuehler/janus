@@ -20,6 +20,9 @@ final class CaptureViewController: UIViewController {
     private let libraryButton = UIButton(type: .system)
     private let settingsButton = UIButton(type: .system)
     private let controls = UIStackView()
+    private let layoutButton = UIButton(type: .system)
+    private let swapButton = UIButton(type: .system)
+    private let sideControls = UIStackView()
     private var deniedView: UIView?
 
     private var snapshot = EngineSnapshot()
@@ -27,6 +30,8 @@ final class CaptureViewController: UIViewController {
     private var lastNoticeID = 0
     private var timer: Timer?
     private var noticeTask: Task<Void, Never>?
+
+    private static let hintShownKey = "hint.gestures.shown"
 
     init(engine: CaptureEngine) {
         self.engine = engine
@@ -48,6 +53,7 @@ final class CaptureViewController: UIViewController {
         buildPreview()
         buildBadge()
         buildControls()
+        buildSideControls()
         buildGestures()
         engine.setPreview(previewView.metalLayer)
         engine.observe { [weak self] snapshot in
@@ -96,14 +102,22 @@ final class CaptureViewController: UIViewController {
         badgeContainer.layer.cornerRadius = 12
         badgeContainer.layer.cornerCurve = .continuous
         badgeContainer.translatesAutoresizingMaskIntoConstraints = false
-        badge.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        badge.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
+            maximumPointSize: 22
+        )
+        badge.adjustsFontForContentSizeCategory = true
         badge.textColor = .white
         badge.accessibilityIdentifier = "capture.badge"
         badge.translatesAutoresizingMaskIntoConstraints = false
         badgeContainer.addSubview(badge)
         view.addSubview(badgeContainer)
 
-        timerLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        timerLabel.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 15, weight: .semibold),
+            maximumPointSize: 22
+        )
+        timerLabel.adjustsFontForContentSizeCategory = true
         timerLabel.textColor = .white
         timerLabel.backgroundColor = UIColor.systemRed.withAlphaComponent(0.85)
         timerLabel.textAlignment = .center
@@ -125,6 +139,8 @@ final class CaptureViewController: UIViewController {
         noticeLabel.layer.cornerRadius = 10
         noticeLabel.layer.masksToBounds = true
         noticeLabel.alpha = 0
+        noticeLabel.isUserInteractionEnabled = true
+        noticeLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissNotice)))
         noticeLabel.accessibilityIdentifier = "capture.notice"
         noticeLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(noticeLabel)
@@ -140,7 +156,7 @@ final class CaptureViewController: UIViewController {
             timerLabel.topAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: 8),
             timerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             timerLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
-            timerLabel.heightAnchor.constraint(equalToConstant: 26),
+            timerLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
             noticeLabel.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 8),
             noticeLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             noticeLabel.widthAnchor.constraint(lessThanOrEqualTo: guide.widthAnchor, constant: -40),
@@ -212,6 +228,44 @@ final class CaptureViewController: UIViewController {
         ])
     }
 
+    private func buildSideControls() {
+        configure(
+            layoutButton,
+            symbol: "rectangle.on.rectangle",
+            size: 20,
+            identifier: "capture.layoutButton",
+            label: L10n.tr("capture.layout.title")
+        )
+        configure(
+            swapButton,
+            symbol: "arrow.triangle.2.circlepath.camera",
+            size: 20,
+            identifier: "capture.swap",
+            label: L10n.tr("capture.swap")
+        )
+        layoutButton.addTarget(self, action: #selector(layoutButtonTapped), for: .touchUpInside)
+        swapButton.addTarget(self, action: #selector(swapButtonTapped), for: .touchUpInside)
+        for button in [layoutButton, swapButton] {
+            button.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+            button.layer.cornerRadius = 22
+            button.layer.cornerCurve = .continuous
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        sideControls.axis = .vertical
+        sideControls.spacing = 12
+        sideControls.alignment = .center
+        sideControls.translatesAutoresizingMaskIntoConstraints = false
+        sideControls.addArrangedSubview(layoutButton)
+        sideControls.addArrangedSubview(swapButton)
+        view.addSubview(sideControls)
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            sideControls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
+            sideControls.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+    }
+
     private func buildGestures() {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
         pan.maximumNumberOfTouches = 1
@@ -263,11 +317,14 @@ final class CaptureViewController: UIViewController {
         }
         shutter.isEnabled = snapshot.isReady
         photoButton.isEnabled = snapshot.isReady
+        layoutButton.isHidden = snapshot.mode != .dual
+        swapButton.isHidden = snapshot.mode != .dual && snapshot.isRecording
         if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {
             lastNoticeID = snapshot.noticeID
             show(notice)
         }
         updatePreviewValue()
+        showHintIfNeeded()
     }
 
     private func updateTimer() {
@@ -318,10 +375,6 @@ final class CaptureViewController: UIViewController {
         case .photoFailed: L10n.tr("notice.photo.failed")
         case .noFormat: L10n.tr("notice.noFormat")
         }
-        noticeLabel.text = "  \(text)  "
-        noticeTask?.cancel()
-        UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 1 }
-        UIAccessibility.post(notification: .announcement, argument: text)
         // What ended a recording or failed must not be missed: it stays longer and is felt.
         let isProblem = switch notice {
         case .stopped, .failed, .photoFailed, .thermalShutdown, .noFormat: true
@@ -330,12 +383,32 @@ final class CaptureViewController: UIViewController {
         if isProblem {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
-        let seconds = isProblem ? 10 : 4
+        display(text, seconds: isProblem ? 10 : 4)
+    }
+
+    private func display(_ text: String, seconds: Int) {
+        noticeLabel.text = "  \(text)  "
+        noticeTask?.cancel()
+        UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 1 }
+        UIAccessibility.post(notification: .announcement, argument: text)
         noticeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }
             UIView.animate(withDuration: 0.4) { self.noticeLabel.alpha = 0 }
         }
+    }
+
+    private func showHintIfNeeded() {
+        guard !AppEnvironment.isUITest, snapshot.isReady, snapshot.mode == .dual, deniedView == nil,
+              noticeLabel.alpha == 0, !UserDefaults.standard.bool(forKey: Self.hintShownKey)
+        else { return }
+        UserDefaults.standard.set(true, forKey: Self.hintShownKey)
+        display(L10n.tr("capture.hint"), seconds: 8)
+    }
+
+    @objc private func dismissNotice() {
+        noticeTask?.cancel()
+        UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 0 }
     }
 
     // MARK: Permissions
@@ -389,7 +462,12 @@ final class CaptureViewController: UIViewController {
         let button = UIButton(configuration: configuration)
         button.accessibilityIdentifier = "permission.openSettings"
         button.addTarget(self, action: #selector(openSystemSettings), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [label, button])
+        var libraryConfiguration = UIButton.Configuration.tinted()
+        libraryConfiguration.title = L10n.tr("capture.library")
+        let library = UIButton(configuration: libraryConfiguration)
+        library.accessibilityIdentifier = "permission.library"
+        library.addTarget(self, action: #selector(openLibrary), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [label, button, library])
         stack.axis = .vertical
         stack.spacing = 20
         stack.alignment = .center
@@ -454,6 +532,14 @@ final class CaptureViewController: UIViewController {
         present(navigation, animated: true)
     }
 
+    @objc private func layoutButtonTapped() {
+        presentLayouts()
+    }
+
+    @objc private func swapButtonTapped() {
+        handleDoubleTap()
+    }
+
     @objc private func openLibrary() {
         let navigation = UINavigationController(rootViewController: LibraryViewController())
         present(navigation, animated: true)
@@ -480,16 +566,34 @@ final class CaptureViewController: UIViewController {
         ))
     }
 
+    /// The badge and the controls are fixed to the portrait view; the canvas is turned by `quarterTurns`
+    /// (`ViewMapping.canvasPoint(display:)`), so each view edge lands on a different canvas edge.
     private var snapInsets: LayoutInsets {
-        guard snapshot.orientation.displayTurns == 0, previewView.bounds.height > 0 else { return .zero }
+        let mapping = mapping
         let rect = mapping.displayRect
         let height = Double(previewView.bounds.height)
+        guard height > 0, rect.height > 0 else { return .zero }
         let top = Double(badgeContainer.frame.maxY) / height
         let bottom = Double(previewView.bounds.height - controls.frame.minY) / height
-        return LayoutInsets(
-            top: max(0, (top - rect.y) / rect.height),
-            bottom: max(0, (bottom - rect.y) / rect.height)
-        )
+        let viewTop = max(0, (top - rect.y) / rect.height)
+        let viewBottom = max(0, (bottom - rect.y) / rect.height)
+        switch mapping.quarterTurns {
+        case 1: return LayoutInsets(left: viewTop, right: viewBottom)
+        case 2: return LayoutInsets(top: viewBottom, bottom: viewTop)
+        case 3: return LayoutInsets(left: viewBottom, right: viewTop)
+        default: return LayoutInsets(top: viewTop, bottom: viewBottom)
+        }
+    }
+
+    /// Source aspect of a camera as the compositor sees it: the buffer aspect after the quarter turns.
+    private func sourceAspect(for camera: CameraPosition) -> Double? {
+        guard let pair = snapshot.active?.pair else { return nil }
+        guard let format = camera == .back ? pair.back : pair.front, format.width > 0, format.height > 0 else {
+            return nil
+        }
+        let aspect = Double(format.width) / Double(format.height)
+        let turns = ((snapshot.orientation.turns(for: camera) % 4) + 4) % 4
+        return turns % 2 == 0 ? aspect : 1 / aspect
     }
 
     private func update(_ change: (inout LayoutState) -> Void) {
@@ -524,6 +628,8 @@ final class CaptureViewController: UIViewController {
                 y: Double(translation.y / size.height)
             ))
             let point = canvasPoint(recognizer)
+            let canvasAspect = snapshot.canvas.aspect
+            let mirrorFront = SettingsStore.shared.settings.mirrorFront
             update { layout in
                 switch drag {
                 case .pip:
@@ -532,11 +638,18 @@ final class CaptureViewController: UIViewController {
                     layout.setDivider(layout.preset == .sideBySide ? point.x : point.y)
                 case let .crop(index):
                     guard layout.panes.indices.contains(index) else { return }
-                    let zoom = layout.panes[index].cropZoom
-                    let frame = layout.panes[index].frame
+                    let pane = layout.panes[index]
+                    var visibleWidth = 1 / pane.cropZoom
+                    var visibleHeight = 1 / pane.cropZoom
+                    if let aspect = sourceAspect(for: pane.camera) {
+                        let visible = pane.sourceRect(canvasAspect: canvasAspect, sourceAspect: aspect)
+                        visibleWidth = visible.width
+                        visibleHeight = visible.height
+                    }
+                    let direction = pane.camera == .front && mirrorFront ? -1.0 : 1.0
                     layout.panCrop(paneAt: index, by: LayoutPoint(
-                        x: -delta.x / max(frame.width, 0.01) / zoom,
-                        y: -delta.y / max(frame.height, 0.01) / zoom
+                        x: -direction * delta.x / max(pane.frame.width, 0.01) * visibleWidth,
+                        y: -delta.y / max(pane.frame.height, 0.01) * visibleHeight
                     ))
                 }
             }

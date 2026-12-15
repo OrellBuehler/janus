@@ -229,6 +229,55 @@ struct DualCandidatesTests {
     }
 }
 
+struct FrontPreferenceTests {
+    private let all: [VideoResolution] = [.uhd4k, .hd1080, .hd720]
+
+    private func fronts(_ rung: Rung, _ layout: LayoutPreset?, front: [VideoResolution]? = nil) -> [VideoResolution?] {
+        FormatSelector.dualCandidates(
+            rung: rung,
+            range: .sdr,
+            back: makeFormats(all),
+            front: makeFormats(front ?? all, startIndex: 10),
+            frontLayout: layout
+        ).map { $0.pair.front?.resolution }
+    }
+
+    @Test func pipPrefersTheSmallestCoveringFrontThenLargerOnes() {
+        #expect(fronts(Rung(.uhd4k, 30), .pip) == [.hd720, .hd1080, .uhd4k])
+        #expect(fronts(Rung(.hd1080, 30), .pip) == [.hd720, .hd1080])
+        #expect(fronts(Rung(.hd720, 30), .pip) == [.hd720])
+    }
+
+    @Test func withoutALayoutTheLargestFrontComesFirst() {
+        #expect(fronts(Rung(.uhd4k, 30), nil) == [.uhd4k, .hd1080, .hd720])
+    }
+
+    @Test func splitLayoutsKeepAnAdequateFront() {
+        #expect(fronts(Rung(.uhd4k, 30), .sideBySide) == [.uhd4k, .hd1080, .hd720])
+        #expect(fronts(Rung(.uhd4k, 30), .topBottom) == [.uhd4k, .hd1080, .hd720])
+        #expect(fronts(Rung(.hd1080, 30), .sideBySide) == [.hd1080, .hd720])
+    }
+
+    @Test func missingSmallFrontFormatFallsToTheNextLarger() {
+        #expect(fronts(Rung(.uhd4k, 30), .pip, front: [.uhd4k, .hd1080]) == [.hd1080, .uhd4k])
+    }
+
+    @Test func tooSmallFrontsComeLast() {
+        #expect(fronts(Rung(.uhd4k, 30), .sideBySide, front: [.hd720, .hd1080]) == [.hd1080, .hd720])
+    }
+
+    @Test func planPassesTheLayoutThrough() {
+        let plan = FormatSelector.plan(
+            settings: CaptureSettings(resolution: .hd1080, frameRate: .fps30, dynamicRange: .sdr),
+            mode: .dual,
+            back: makeFormats(all),
+            front: makeFormats(all, startIndex: 10),
+            frontLayout: .pip
+        )
+        #expect(plan.map { $0.pair.front?.resolution } == [.hd720, .hd1080])
+    }
+}
+
 struct SingleCandidatesTests {
     @Test func backFillsOnlyTheBackFormat() {
         let candidates = FormatSelector.singleCandidates(

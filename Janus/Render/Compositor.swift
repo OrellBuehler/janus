@@ -100,6 +100,8 @@ final class Compositor: @unchecked Sendable {
     private let previewLock = NSLock()
     private static let maxPreviewInFlight = 3
     private var canvasTexture: MTLTexture?
+    /// Smaller stand-in for the canvas while nothing records it; sized to what the preview shows.
+    private var previewTexture: MTLTexture?
     private(set) var canvas = Canvas(width: 0, height: 0)
     private(set) var range = DynamicRange.sdr
 
@@ -169,13 +171,21 @@ final class Compositor: @unchecked Sendable {
         guard let canvasTexture, let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
         var retained: [CVMetalTexture] = []
 
+        // Only a composited recording reads the full canvas; a preview-only frame is rendered at preview size.
+        var rendered = canvasTexture
+        if request.output == nil, !wait, let preview = request.preview,
+           let smaller = previewCanvasTexture(for: preview, canvasTexture: canvasTexture)
+        {
+            rendered = smaller
+        }
+
         let compose = MTLRenderPassDescriptor()
-        compose.colorAttachments[0].texture = canvasTexture
+        compose.colorAttachments[0].texture = rendered
         compose.colorAttachments[0].loadAction = .clear
         compose.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         compose.colorAttachments[0].storeAction = .store
         guard
-            let panePipeline = pipeline(.pane, format: canvasTexture.pixelFormat),
+            let panePipeline = pipeline(.pane, format: rendered.pixelFormat),
             let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: compose)
         else { return false }
         encoder.setRenderPipelineState(panePipeline)
@@ -190,8 +200,8 @@ final class Compositor: @unchecked Sendable {
             let bufferAspect = Double(CVPixelBufferGetWidth(buffer)) / Double(max(CVPixelBufferGetHeight(buffer), 1))
             let sourceAspect = turns % 2 == 0 ? bufferAspect : 1 / bufferAspect
             let source = pane.sourceRect(canvasAspect: canvas.aspect, sourceAspect: sourceAspect)
-            let paneWidth = pane.frame.width * Double(canvas.width)
-            let paneHeight = pane.frame.height * Double(canvas.height)
+            let paneWidth = pane.frame.width * Double(rendered.width)
+            let paneHeight = pane.frame.height * Double(rendered.height)
             var uniforms = PaneUniforms(
                 frame: SIMD4(
                     Float(pane.frame.x),
@@ -244,7 +254,7 @@ final class Compositor: @unchecked Sendable {
                 var color = ColorUniforms(ColorCoding(range: range))
                 let uniforms = BlitUniforms(rect: mapping.displayRect, corners: mapping.canvasCorners)
                 draw(
-                    canvasTexture,
+                    rendered,
                     into: drawable.texture,
                     state: state,
                     uniforms: uniforms,
@@ -259,7 +269,10 @@ final class Compositor: @unchecked Sendable {
             textures: retained,
             buffers: Array(request.buffers.values) + [request.output].compactMap(\.self)
         )
-        commandBuffer.addCompletedHandler { [weak self] _ in
+        commandBuffer.addCompletedHandler { [weak self] finished in
+            if finished.status != .completed {
+                Diagnostics.shared.count("gpu.failed")
+            }
             keep.release()
             if previewOnly, let self {
                 previewLock.withLock { self.previewInFlight -= 1 }
@@ -272,6 +285,42 @@ final class Compositor: @unchecked Sendable {
             commandBuffer.waitUntilCompleted()
         }
         return true
+    }
+
+    private func previewCanvasTexture(for preview: PreviewTarget, canvasTexture: MTLTexture) -> MTLTexture? {
+        let size = preview.layer.drawableSize
+        guard canvas.width > 0, canvas.height > 0, size.width >= 1, size.height >= 1 else { return nil }
+        let mapping = ViewMapping(
+            viewWidth: Double(size.width),
+            viewHeight: Double(size.height),
+            canvas: canvas,
+            quarterTurns: preview.quarterTurns,
+            fill: preview.fill
+        )
+        // Pixels the canvas covers on the drawable per canvas pixel; never magnify past the real canvas.
+        let shownWidth = Double(mapping.quarterTurns % 2 == 0 ? canvas.width : canvas.height)
+        let scale = min(1, mapping.displayRect.width * Double(size.width) / shownWidth)
+        let width = max(Int((Double(canvas.width) * scale).rounded()), 1)
+        let height = max(Int((Double(canvas.height) * scale).rounded()), 1)
+        if width >= canvasTexture.width, height >= canvasTexture.height {
+            return nil
+        }
+        let format = Compositor.canvasFormat(for: range)
+        if let previewTexture, previewTexture.width == width, previewTexture.height == height,
+           previewTexture.pixelFormat == format
+        {
+            return previewTexture
+        }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: format,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .private
+        previewTexture = device.makeTexture(descriptor: descriptor)
+        return previewTexture
     }
 
     private func draw(

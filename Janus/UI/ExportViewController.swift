@@ -140,7 +140,10 @@ final class ExportViewController: UIViewController {
     }
 
     private func updatePrimaryEnabled() {
-        primaryControl.isEnabled = layoutControl.selectedSegmentIndex != 0
+        let recorded = layoutControl.selectedSegmentIndex == 0
+        primaryControl.isEnabled = !recorded
+        primaryCaption.isHidden = recorded
+        primaryControl.isHidden = recorded
     }
 
     private func currentChoice() -> LayoutChoice {
@@ -211,6 +214,7 @@ final class ExportViewController: UIViewController {
         progressView.progress = 1
         statusLabel.text = L10n.tr("export.done")
         statusLabel.isHidden = false
+        UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
         Library.saveToPhotos([url], kind: .video) { _ in }
         Library.shared.notify()
         setControlsEnabled(true)

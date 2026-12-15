@@ -65,6 +65,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var pressure: [String: ThermalLevel] = [:]
     private let stateLock = NSLock()
     private var audioOutput: AVCaptureAudioDataOutput?
+    private var audioConnection: AVCaptureConnection?
+    /// Session queue only.
+    private var audioWanted = false
     private var observers: [NSObjectProtocol] = []
     private var pressureObservers: [NSKeyValueObservation] = []
     private var rotationObservers: [NSKeyValueObservation] = []
@@ -201,6 +204,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 let connection = AVCaptureConnection(inputPorts: [port], output: output)
                 if session.canAddConnection(connection) {
                     session.addConnection(connection)
+                    connection.isEnabled = audioWanted
+                    audioConnection = connection
                     audioOutput = output
                 }
             }
@@ -226,6 +231,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             pressure = [:]
         }
         audioOutput = nil
+        audioConnection = nil
         session = nil
         sessionMode = nil
         sessionCamera = nil
@@ -315,6 +321,23 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         (session as? AVCaptureMultiCamSession).map { Double($0.hardwareCost) }
     }
 
+    private func pressureCost(of session: AVCaptureSession) -> Double? {
+        (session as? AVCaptureMultiCamSession).map { Double($0.systemPressureCost) }
+    }
+
+    private func logCost(_ label: String, hardware: Double?, pressure: Double?) {
+        let hardwareText = hardware.map { String(format: "%.2f", $0) } ?? "-"
+        let pressureText = pressure.map { String(format: "%.2f", $0) } ?? "-"
+        Diagnostics.shared.log("cost", "\(label) hardware \(hardwareText) pressure \(pressureText)")
+    }
+
+    func setAudioEnabled(_ enabled: Bool) {
+        sessionQueue.async {
+            self.audioWanted = enabled
+            self.audioConnection?.isEnabled = enabled
+        }
+    }
+
     func probe(singleCamera: CameraPosition, completion: @escaping @Sendable (CapabilityTable) -> Void) {
         sessionQueue.async {
             var entries = self.singleTable(camera: singleCamera)
@@ -333,14 +356,26 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                                 continue
                             }
                             let cost = self.cost(of: session) ?? 0
+                            let pressure = self.pressureCost(of: session) ?? 0
+                            let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
+                            self.logCost(
+                                "probe \(range.rawValue) \(rung.label) front \(front)",
+                                hardware: cost,
+                                pressure: pressure
+                            )
                             entry.hardwareCost = cost
                             entry.pair = candidate.pair
-                            if cost <= 1 {
-                                entry.supported = true
-                                entry.reason = nil
-                                break
+                            if cost > 1 {
+                                entry.reason = "hardware cost"
+                                continue
                             }
-                            entry.reason = "hardware cost"
+                            if pressure > 1 {
+                                entry.reason = "system pressure"
+                                continue
+                            }
+                            entry.supported = true
+                            entry.reason = nil
+                            break
                         }
                     }
                     entries.append(entry)
@@ -365,7 +400,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             for candidate in request.plan {
                 guard self.set(candidate.pair, on: session) else { continue }
                 let cost = self.cost(of: session)
+                let pressure = self.pressureCost(of: session)
+                let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
+                self.logCost(
+                    "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) front \(front)",
+                    hardware: cost,
+                    pressure: pressure
+                )
                 if let cost, cost > 1 { continue }
+                if let pressure, pressure > 1 { continue }
                 result = CapabilityEntry(
                     mode: request.mode,
                     range: candidate.pair.range,

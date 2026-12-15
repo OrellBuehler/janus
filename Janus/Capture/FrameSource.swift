@@ -53,9 +53,13 @@ protocol FrameSource: AnyObject, Sendable {
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (CapabilityEntry?) -> Void)
     var orientation: SourceOrientation { get }
     func stop(completion: (@Sendable () -> Void)?)
+    /// Audio is only delivered while enabled: the engine switches it on for a recording.
+    func setAudioEnabled(_ enabled: Bool)
 }
 
 extension FrameSource {
+    func setAudioEnabled(_: Bool) {}
+
     func singleTable(camera: CameraPosition) -> [CapabilityEntry] {
         let formats = formats(for: camera)
         return DynamicRange.allCases.flatMap { range in

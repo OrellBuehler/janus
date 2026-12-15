@@ -175,7 +175,9 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     private var inFlight = 0
     private let maxInFlight = 3
     private var startFailure: String?
+    private var isFinishing = false
     private var isFinished = false
+    private var pendingFinish: (() -> Void)?
 
     var failure: String? {
         startFailure ?? writer.error
@@ -229,13 +231,33 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     func commit(_ buffer: CVPixelBuffer, at time: CMTime) {
         inFlight -= 1
-        guard !isFinished else { return }
-        if !writer.append(buffer, at: time) {
+        if !isFinished, !writer.append(buffer, at: time) {
             droppedFrames += 1
+        }
+        if inFlight <= 0 {
+            runPendingFinish()
         }
     }
 
+    /// Waits for the frames still on the GPU, then finishes the file; a frame that never comes back cannot hang it.
     func finish(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
+        guard !isFinishing else { return }
+        isFinishing = true
+        pendingFinish = { self.complete(queue: queue, completion: completion) }
+        if inFlight <= 0 {
+            runPendingFinish()
+        } else {
+            queue.asyncAfter(deadline: .now() + 0.5) { self.runPendingFinish() }
+        }
+    }
+
+    private func runPendingFinish() {
+        guard let run = pendingFinish else { return }
+        pendingFinish = nil
+        run()
+    }
+
+    private func complete(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
         isFinished = true
         let setup = setup
         let dropped = droppedFrames

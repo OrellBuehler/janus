@@ -27,7 +27,7 @@
 "notice.photo.photos" = "Foto in Fotos gespeichert.";
 "notice.photo.app" = "Foto in der App-Bibliothek gespeichert.";
 "notice.noFormat" = "Für diese Einstellungen gibt es kein Kameraformat.";
-"permission.camera.denied" = "Janus braucht die Kamera. Erlaube den Zugriff in den Einstellungen.";
+"permission.camera.denied" = "Der Kamerazugriff ist ausgeschaltet. Erlaube ihn für Janus in den Einstellungen, um aufzunehmen.";
 "permission.openSettings" = "Einstellungen öffnen";
 "library.title" = "Bibliothek";
 "library.done" = "Fertig";
@@ -64,7 +64,6 @@
 "settings.section.video" = "Video";
 "settings.section.saving" = "Speichern";
 "settings.section.about" = "Info";
-"settings.video.footer" = "Die Videoeinstellungen sind während der Aufnahme gesperrt.";
 "settings.mode" = "Modus";
 "settings.camera" = "Kamera";
 "settings.camera.back" = "Rückkamera";
@@ -115,3 +114,8 @@
 "library.play.back" = "Abspielen (nur Rückkamera)";
 "library.delete.title" = "Aufnahme löschen?";
 "library.delete.message" = "Das entfernt sie nur aus Janus. Eine Kopie in Fotos bleibt erhalten.";
+"capture.hint" = "Ziehe das kleine Bild. Doppeltippe, um die Kameras zu tauschen. Halte gedrückt für Layouts.";
+"settings.mode.dual" = "Beide Kameras";
+"settings.mode.single" = "Eine Kamera";
+"settings.mode.footer" = "Mit einer Kamera sind höhere Auflösungen und Bildraten möglich.";
+"settings.saving.footer" = "Bei zwei Dateien bleibt jede Kamera getrennt. In der Bibliothek kannst du sie später kombinieren, auch mit einem anderen Layout.";
