@@ -81,7 +81,8 @@ final class CaptureFlowTests: XCTestCase {
 
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
-        let notice = app.staticTexts["capture.notice"]
+        // A label that takes taps is not reported as static text.
+        let notice = app.descendants(matching: .any)["capture.notice"].firstMatch
         var seen: [String] = []
         let saved = waitForLabel(notice) { label in
             if seen.last != label {
