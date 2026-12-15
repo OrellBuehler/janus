@@ -15,7 +15,9 @@ final class CaptureViewController: UIViewController {
     private let badgeContainer = UIView()
     private let timerLabel = UILabel()
     private let noticeLabel = UILabel()
-    private let shutter = UIButton(type: .system)
+    private let shutter = UIButton(type: .custom)
+    private let shutterCore = UIView()
+    private var shutterCoreSize: NSLayoutConstraint?
     private let photoButton = UIButton(type: .system)
     private let libraryButton = UIButton(type: .system)
     private let settingsButton = UIButton(type: .system)
@@ -164,105 +166,127 @@ final class CaptureViewController: UIViewController {
     }
 
     private func configure(_ button: UIButton, symbol: String, size: CGFloat, identifier: String, label: String) {
-        let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .regular)
-        button.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
-        button.tintColor = .white
+        var configuration = UIButton.Configuration.glass()
+        configuration.image = UIImage(
+            systemName: symbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.4, weight: .medium)
+        )
+        configuration.baseForegroundColor = .white
+        configuration.cornerStyle = .capsule
+        button.configuration = configuration
         button.accessibilityIdentifier = identifier
         button.accessibilityLabel = label
+        button.widthAnchor.constraint(equalToConstant: size).isActive = true
+        button.heightAnchor.constraint(equalToConstant: size).isActive = true
     }
 
     private func buildControls() {
         configure(
             libraryButton,
             symbol: "photo.on.rectangle",
-            size: 24,
+            size: 52,
             identifier: "capture.library",
             label: L10n.tr("capture.library")
         )
         configure(
             photoButton,
-            symbol: "camera.circle",
-            size: 40,
+            symbol: "camera.fill",
+            size: 52,
             identifier: "capture.photo",
             label: L10n.tr("capture.photo")
         )
         configure(
-            shutter,
-            symbol: "record.circle",
-            size: 68,
-            identifier: "capture.shutter",
-            label: L10n.tr("capture.record")
+            swapButton,
+            symbol: "arrow.triangle.2.circlepath",
+            size: 52,
+            identifier: "capture.swap",
+            label: L10n.tr("capture.swap")
         )
         configure(
             settingsButton,
-            symbol: "gearshape",
-            size: 24,
+            symbol: "gearshape.fill",
+            size: 52,
             identifier: "capture.settings",
             label: L10n.tr("capture.settings")
         )
-        for button in [libraryButton, photoButton, settingsButton] {
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        }
-        shutter.tintColor = .systemRed
-        shutter.accessibilityValue = "idle"
+        buildShutter()
         libraryButton.addTarget(self, action: #selector(openLibrary), for: .touchUpInside)
         photoButton.addTarget(self, action: #selector(takePhoto), for: .touchUpInside)
         shutter.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
+        swapButton.addTarget(self, action: #selector(swapButtonTapped), for: .touchUpInside)
         settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
 
+        // The record button sits in the middle of the screen, two glass buttons on each side of it.
         controls.axis = .horizontal
         controls.alignment = .center
-        controls.distribution = .equalSpacing
+        controls.distribution = .equalCentering
         controls.translatesAutoresizingMaskIntoConstraints = false
-        for button in [libraryButton, photoButton, shutter, settingsButton] {
+        for button in [libraryButton, photoButton, shutter, swapButton, settingsButton] {
             controls.addArrangedSubview(button)
         }
         view.addSubview(controls)
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            controls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 28),
-            controls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -28),
-            controls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -12),
-            controls.heightAnchor.constraint(equalToConstant: 84),
+            controls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
+            controls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
+            controls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
+            controls.heightAnchor.constraint(equalToConstant: 88),
         ])
+    }
+
+    private func buildShutter() {
+        shutter.accessibilityIdentifier = "capture.shutter"
+        shutter.accessibilityLabel = L10n.tr("capture.record")
+        shutter.accessibilityValue = "idle"
+        shutter.layer.cornerRadius = 39
+        shutter.layer.borderWidth = 4
+        shutter.layer.borderColor = UIColor.white.cgColor
+        shutterCore.backgroundColor = .systemRed
+        shutterCore.isUserInteractionEnabled = false
+        shutterCore.layer.cornerCurve = .continuous
+        shutterCore.layer.cornerRadius = 31
+        shutterCore.translatesAutoresizingMaskIntoConstraints = false
+        shutter.addSubview(shutterCore)
+        let width = shutterCore.widthAnchor.constraint(equalToConstant: 62)
+        shutterCoreSize = width
+        NSLayoutConstraint.activate([
+            shutter.widthAnchor.constraint(equalToConstant: 78),
+            shutter.heightAnchor.constraint(equalToConstant: 78),
+            shutterCore.centerXAnchor.constraint(equalTo: shutter.centerXAnchor),
+            shutterCore.centerYAnchor.constraint(equalTo: shutter.centerYAnchor),
+            width,
+            shutterCore.heightAnchor.constraint(equalTo: shutterCore.widthAnchor),
+        ])
+    }
+
+    /// A red disc while idle, a rounded square while recording, like the system camera.
+    private func updateShutter(recording: Bool) {
+        shutterCoreSize?.constant = recording ? 30 : 62
+        UIView.animate(withDuration: 0.2) {
+            self.shutterCore.layer.cornerRadius = recording ? 8 : 31
+            self.shutter.layoutIfNeeded()
+        }
     }
 
     private func buildSideControls() {
         configure(
             layoutButton,
             symbol: "rectangle.on.rectangle",
-            size: 20,
+            size: 48,
             identifier: "capture.layoutButton",
             label: L10n.tr("capture.layout.title")
         )
-        configure(
-            swapButton,
-            symbol: "arrow.triangle.2.circlepath.camera",
-            size: 20,
-            identifier: "capture.swap",
-            label: L10n.tr("capture.swap")
-        )
         layoutButton.addTarget(self, action: #selector(layoutButtonTapped), for: .touchUpInside)
-        swapButton.addTarget(self, action: #selector(swapButtonTapped), for: .touchUpInside)
-        for button in [layoutButton, swapButton] {
-            button.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-            button.layer.cornerRadius = 22
-            button.layer.cornerCurve = .continuous
-            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        }
         sideControls.axis = .vertical
         sideControls.spacing = 12
         sideControls.alignment = .center
         sideControls.translatesAutoresizingMaskIntoConstraints = false
         sideControls.addArrangedSubview(layoutButton)
-        sideControls.addArrangedSubview(swapButton)
         view.addSubview(sideControls)
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            sideControls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
-            sideControls.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            sideControls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
+            sideControls.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -16),
         ])
     }
 
@@ -298,9 +322,7 @@ final class CaptureViewController: UIViewController {
         badge.textColor = snapshot.thermal >= .serious || snapshot.fellBack ? .systemYellow : .white
 
         if snapshot.isRecording != wasRecording {
-            let symbol = snapshot.isRecording ? "stop.circle" : "record.circle"
-            let configuration = UIImage.SymbolConfiguration(pointSize: 68, weight: .regular)
-            shutter.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
+            updateShutter(recording: snapshot.isRecording)
             shutter.accessibilityValue = snapshot.isRecording ? "recording" : "idle"
             shutter.accessibilityLabel = L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
             settingsButton.isEnabled = !snapshot.isRecording
@@ -316,9 +338,10 @@ final class CaptureViewController: UIViewController {
             }
         }
         shutter.isEnabled = snapshot.isReady
+        shutter.alpha = snapshot.isReady ? 1 : 0.4
         photoButton.isEnabled = snapshot.isReady
         layoutButton.isHidden = snapshot.mode != .dual
-        swapButton.isHidden = snapshot.mode != .dual && snapshot.isRecording
+        swapButton.isEnabled = snapshot.mode == .dual || !snapshot.isRecording
         if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {
             lastNoticeID = snapshot.noticeID
             show(notice)
