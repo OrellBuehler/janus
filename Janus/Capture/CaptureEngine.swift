@@ -568,9 +568,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func checkStorage() {
         guard recorder != nil, Date().timeIntervalSince(storageCheck) > 2 else { return }
         storageCheck = Date()
-        if StoragePolicy.mustStop(freeBytes: Library.freeBytes) {
-            Diagnostics.shared.log("storage", "low storage, stopping")
-            finishRecording(reason: .lowStorage)
+        // Asking for free space can take long enough to cost a frame: not on the capture queue.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let free = Library.freeBytes
+            guard let self else { return }
+            queue.async {
+                guard self.recorder != nil, StoragePolicy.mustStop(freeBytes: free) else { return }
+                Diagnostics.shared.log("storage", "low storage, stopping")
+                self.finishRecording(reason: .lowStorage)
+            }
         }
     }
 

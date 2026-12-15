@@ -77,10 +77,13 @@ fragment float4 paneFragment(PaneVertex in [[stage_in]],
     float b = y + 2.0 * (1.0 - color.kb) * c.x;
     float g = (y - color.kr * r - color.kb * b) / kg;
 
-    float2 p = (in.local - 0.5) * uniforms.paneSize;
-    float2 q = abs(p) - uniforms.paneSize * 0.5 + uniforms.cornerRadius;
-    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uniforms.cornerRadius;
-    float alpha = uniforms.cornerRadius > 0.0 ? saturate(0.5 - distance) : 1.0;
+    float alpha = 1.0;
+    if (uniforms.cornerRadius > 0.0) {
+        float2 p = (in.local - 0.5) * uniforms.paneSize;
+        float2 q = abs(p) - uniforms.paneSize * 0.5 + uniforms.cornerRadius;
+        float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uniforms.cornerRadius;
+        alpha = saturate(0.5 - distance);
+    }
     return float4(saturate(float3(r, g, b)), alpha);
 }
 

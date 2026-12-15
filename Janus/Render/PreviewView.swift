@@ -48,6 +48,9 @@ final class PreviewView: UIView {
         super.layoutSubviews()
         let scale = window?.screen.nativeScale ?? traitCollection.displayScale
         metalLayer.contentsScale = scale
-        metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        if metalLayer.drawableSize != size {
+            metalLayer.drawableSize = size
+        }
     }
 }

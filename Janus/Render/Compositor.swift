@@ -95,6 +95,10 @@ final class Compositor: @unchecked Sendable {
     private let library: MTLLibrary
     private let textureCache: CVMetalTextureCache
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
+    /// Frames that only feed the preview and are still on the GPU; counted from the completion handler too.
+    private var previewInFlight = 0
+    private let previewLock = NSLock()
+    private static let maxPreviewInFlight = 3
     private var canvasTexture: MTLTexture?
     private(set) var canvas = Canvas(width: 0, height: 0)
     private(set) var range = DynamicRange.sdr
@@ -134,10 +138,34 @@ final class Compositor: @unchecked Sendable {
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .private
         canvasTexture = device.makeTexture(descriptor: descriptor)
+        CVMetalTextureCacheFlush(textureCache, 0)
+        // Compile now, not inside the first frame and the first recorded frame.
+        let isHLG = range == .hlg
+        _ = pipeline(.pane, format: Compositor.canvasFormat(for: range))
+        _ = pipeline(.blit, format: Compositor.drawableFormat(for: range))
+        _ = pipeline(.luma, format: isHLG ? .r16Unorm : .r8Unorm)
+        _ = pipeline(.chroma, format: isHLG ? .rg16Unorm : .rg8Unorm)
     }
 
     @discardableResult
     func render(_ request: RenderRequest, wait: Bool = false, completion: (@Sendable () -> Void)? = nil) -> Bool {
+        // A recorded frame is bounded by its recorder; a preview-only frame is dropped when the GPU is behind,
+        // so the capture queue never piles up work or waits for a drawable.
+        let previewOnly = request.output == nil && !wait
+        if previewOnly {
+            let admitted = previewLock.withLock { () -> Bool in
+                guard previewInFlight < Compositor.maxPreviewInFlight else { return false }
+                previewInFlight += 1
+                return true
+            }
+            guard admitted else { return false }
+        }
+        var committed = false
+        defer {
+            if previewOnly, !committed {
+                previewLock.withLock { previewInFlight -= 1 }
+            }
+        }
         guard let canvasTexture, let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
         var retained: [CVMetalTexture] = []
 
@@ -231,10 +259,14 @@ final class Compositor: @unchecked Sendable {
             textures: retained,
             buffers: Array(request.buffers.values) + [request.output].compactMap(\.self)
         )
-        commandBuffer.addCompletedHandler { _ in
+        commandBuffer.addCompletedHandler { [weak self] _ in
             keep.release()
+            if previewOnly, let self {
+                previewLock.withLock { self.previewInFlight -= 1 }
+            }
             completion?()
         }
+        committed = true
         commandBuffer.commit()
         if wait {
             commandBuffer.waitUntilCompleted()

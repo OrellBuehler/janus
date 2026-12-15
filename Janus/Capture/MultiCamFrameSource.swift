@@ -410,4 +410,11 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
             time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         ))
     }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from _: AVCaptureConnection) {
+        guard output is AVCaptureVideoDataOutput else { return }
+        let key = kCMSampleBufferAttachmentKey_DroppedFrameReason
+        let reason = CMGetAttachment(sampleBuffer, key: key, attachmentModeOut: nil) as? String
+        Diagnostics.shared.count("captureDrop.\(reason ?? "unknown")")
+    }
 }
