@@ -35,6 +35,7 @@ final class CaptureViewController: UIViewController {
     private var deniedView: UIView?
     private var sleepView: UIView?
     private var sleepTask: Task<Void, Never>?
+    private var powerTask: Task<Void, Never>?
     private static let sleepDelay = 120
 
     private var snapshot = EngineSnapshot()
@@ -86,6 +87,29 @@ final class CaptureViewController: UIViewController {
         touches.delaysTouchesEnded = false
         view.addGestureRecognizer(touches)
         restartSleepTimer()
+        logPower()
+    }
+
+    /// Once a minute while the cameras run: heat, battery and screen, to see in the export what a session costs.
+    private func logPower() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        powerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if sleepView == nil, UIApplication.shared.applicationState == .active {
+                    let battery = Int((UIDevice.current.batteryLevel * 100).rounded())
+                    let brightness = Int((view.window?.screen.brightness ?? 0) * 100)
+                    let heat = ProcessInfo.processInfo.thermalState.rawValue
+                    let saver = ProcessInfo.processInfo.isLowPowerModeEnabled
+                    let state = snapshot.isRecording ? "recording" : "idle"
+                    Diagnostics.shared.log(
+                        "power",
+                        "\(state) battery \(battery)% thermal \(heat) brightness \(brightness)% lowPowerMode \(saver)"
+                    )
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
     }
 
     // MARK: Sleep

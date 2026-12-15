@@ -19,7 +19,8 @@ struct VideoFormat {
         StoragePolicy.bitrate(canvas: Canvas(width: width, height: height), frameRate: frameRate, range: range)
     }
 
-    var settings: [String: Any] {
+    /// Frame reordering costs the encoder more work, which a live recording cannot spare; an export keeps it.
+    func settings(realTime: Bool) -> [String: Any] {
         let color: [String: Any] = switch range {
         case .sdr:
             [
@@ -35,16 +36,20 @@ struct VideoFormat {
             ]
         }
         let profile = range == .hlg ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: bitrate,
+            AVVideoExpectedSourceFrameRateKey: frameRate,
+            AVVideoProfileLevelKey: profile as String,
+        ]
+        if realTime {
+            compression[AVVideoAllowFrameReorderingKey] = false
+        }
         return [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoColorPropertiesKey: color,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: bitrate,
-                AVVideoExpectedSourceFrameRateKey: frameRate,
-                AVVideoProfileLevelKey: profile as String,
-            ] as [String: Any],
+            AVVideoCompressionPropertiesKey: compression,
         ]
     }
 }
@@ -72,10 +77,11 @@ final class VideoWriter: @unchecked Sendable {
             writer.movieFragmentInterval = CMTime(seconds: 4, preferredTimescale: 600)
         }
         // Creating an input with settings the writer cannot apply raises an exception instead of an error.
-        guard writer.canApply(outputSettings: format.settings, forMediaType: .video) else {
+        let settings = format.settings(realTime: realTime)
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw VideoWriterError.cannotAddInput
         }
-        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: format.settings)
+        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoInput.expectsMediaDataInRealTime = realTime
         videoInput.transform = format.transform
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoInput, sourcePixelBufferAttributes: nil)

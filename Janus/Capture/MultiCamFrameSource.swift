@@ -66,6 +66,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var sessionSecond = SecondSource.front
     private var sessionDevices: [AVCaptureDevice] = []
     private var outputs: [CameraPosition: AVCaptureVideoDataOutput] = [:]
+    private var inputs: [CameraPosition: AVCaptureDeviceInput] = [:]
+    private var videoConnections: [CameraPosition: AVCaptureConnection] = [:]
     /// Read by the sample delegate on the output queue while the session queue rebuilds: behind `stateLock`.
     private var outputCameras: [ObjectIdentifier: CameraPosition] = [:]
     private var pressure: [String: ThermalLevel] = [:]
@@ -224,6 +226,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 session.canAddInput(input)
             else { return nil }
             session.addInputWithNoConnections(input)
+            inputs[camera] = input
             used.append(device)
             guard let port = input.ports(
                 for: .video,
@@ -245,6 +248,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = false
+            if connection.isVideoStabilizationSupported {
+                connection.preferredVideoStabilizationMode = .off
+            }
+            videoConnections[camera] = connection
             outputs[camera] = output
             stateLock.withLock { outputCameras[ObjectIdentifier(output)] = camera }
         }
@@ -290,6 +297,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         observers = []
         pressureObservers = []
         outputs = [:]
+        inputs = [:]
+        videoConnections = [:]
         stateLock.withLock {
             outputCameras = [:]
             pressure = [:]
@@ -348,8 +357,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             pressureObservers.append(device.observe(\.systemPressureState, options: options) { [weak self] device, _ in
                 guard let self else { return }
                 // The hotter camera decides: one event stream for both.
+                let state = device.systemPressureState
+                Diagnostics.shared.log(
+                    "thermal",
+                    "\(device.localizedName) \(state.level.rawValue) factors \(state.factors.rawValue)"
+                )
                 let level = stateLock.withLock {
-                    self.pressure[device.uniqueID] = ThermalLevel(device.systemPressureState.level)
+                    self.pressure[device.uniqueID] = ThermalLevel(state.level)
                     return self.pressure.values.max() ?? .nominal
                 }
                 queue.async { self.sink?.receive(.thermal(level)) }
@@ -372,6 +386,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             let duration = CMTime(value: 1, timescale: CMTimeScale(pair.frameRate))
             device.activeFormat = device.formats[descriptor.index]
+            // Without the override the session reserves resources for the highest rate of the format.
+            inputs[camera]?.videoMinFrameDurationOverride = duration
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
             let colorSpace: AVCaptureColorSpace = pair.range == .hlg ? .HLG_BT2020 : .sRGB
@@ -417,7 +433,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
             }
-            output.maxPhotoQualityPrioritization = .quality
+            // Quality prioritisation and zero shutter lag keep a heavier pipeline alive the whole time.
+            output.maxPhotoQualityPrioritization = .balanced
             added[camera] = PhotoPath(output: output, connection: connection)
         }
         if !complete {
@@ -453,13 +470,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         stateLock.withLock { photoReady = ready }
     }
 
-    /// The largest photo the active format of each device allows; a format change makes the old value invalid.
+    /// The largest photo up to 12 megapixels the active format of each device allows (more needs resources the
+    /// two cameras cannot spare); a format change makes the old value invalid.
     private func configurePhotoDimensions() {
         for (camera, path) in photoOutputs {
-            guard let device = captureDevice(camera, second: sessionSecond),
-                  let best = device.activeFormat.supportedMaxPhotoDimensions.max(by: {
-                      Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
-                  })
+            if path.output.isZeroShutterLagSupported {
+                path.output.isZeroShutterLagEnabled = false
+            }
+            guard let device = captureDevice(camera, second: sessionSecond) else { continue }
+            let sizes = device.activeFormat.supportedMaxPhotoDimensions.sorted {
+                Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+            }
+            let limit = 13_000_000
+            guard let best = sizes.last(where: { Int($0.width) * Int($0.height) <= limit }) ?? sizes.first
             else { continue }
             let current = path.output.maxPhotoDimensions
             if current.width != best.width || current.height != best.height {
@@ -552,6 +575,42 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 device.unlockForConfiguration()
             }
             Diagnostics.shared.log("thermal", "frame rate \(target) fps")
+        }
+    }
+
+    /// What each camera really runs, for the diagnostics export: the only way to see it without a debugger.
+    private func logState() {
+        for camera in CameraPosition.allCases {
+            guard let input = inputs[camera] else { continue }
+            let device = input.device
+            let format = device.activeFormat
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let rate = device.activeVideoMinFrameDuration
+            let fps = rate.value > 0 ? Int(Int64(rate.timescale) / rate.value) : 0
+            let photos = format.supportedMaxPhotoDimensions.map { "\($0.width)x\($0.height)" }.joined(separator: " ")
+            let stabilization = videoConnections[camera]?.activeVideoStabilizationMode.rawValue ?? -1
+            var text = "\(camera.rawValue) \(device.localizedName) \(size.width)x\(size.height) \(fps) fps"
+            text += " binned \(format.isVideoBinned) fov \(Int(format.videoFieldOfView))"
+            text += " maxRate \(Int(format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0))"
+            text += " hdr \(device.isVideoHDREnabled) color \(device.activeColorSpace.rawValue)"
+            text += " stabilization \(stabilization) bestPhoto \(format.isHighestPhotoQualitySupported)"
+            text += " photoSizes \(photos)"
+            Diagnostics.shared.log("state", text)
+            let binned = device.formats.filter { $0.isVideoBinned && $0.isMultiCamSupported }.map { format in
+                let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let top = Int(format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0)
+                return "\(size.width)x\(size.height)@\(top)"
+            }
+            Diagnostics.shared.log("state", "\(camera.rawValue) binned multicam formats \(Set(binned).sorted())")
+            if let path = photoOutputs[camera] {
+                let output = path.output
+                let size = output.maxPhotoDimensions
+                var photo = "\(camera.rawValue) photo output \(size.width)x\(size.height)"
+                photo += " prioritization \(output.maxPhotoQualityPrioritization.rawValue)"
+                photo += " zsl \(output.isZeroShutterLagSupported)/\(output.isZeroShutterLagEnabled)"
+                photo += " responsive \(output.isResponsiveCaptureEnabled)"
+                Diagnostics.shared.log("state", photo)
+            }
         }
     }
 
@@ -651,6 +710,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
             detachPhotoOutputs(from: session, reason: nil)
             guard set(candidate.pair, on: session) else { continue }
+            let bare = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) without photo outputs"
+            logCost(bare, hardware: self.cost(of: session), pressure: pressureCost(of: session))
             attachPhotoOutputs(to: session)
             configurePhotoDimensions()
             var cost = cost(of: session)
@@ -711,6 +772,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             result = AppliedFormat(target: target, running: running)
             Diagnostics.shared.log("photo", self.photoOutputs.isEmpty ? "no photo outputs" : "photo outputs on")
+            self.logState()
             session.startRunning()
         }
     }
