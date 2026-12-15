@@ -15,6 +15,15 @@ enum AppEnvironment {
         !isUITest && NSClassFromString("XCTestCase") == nil
     }
 
+    /// Seconds without a touch before the idle cameras pause. Tests only get it when they ask for it: the app
+    /// that hosts the unit tests must not pause under them.
+    static var sleepDelay: Int? {
+        if let raw = value(after: "-sleepDelay"), let seconds = Int(raw) {
+            return seconds
+        }
+        return isUITest || NSClassFromString("XCTestCase") != nil ? nil : 120
+    }
+
     static var usesSyntheticCamera: Bool {
         #if targetEnvironment(simulator)
         return true

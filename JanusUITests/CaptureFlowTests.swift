@@ -131,6 +131,17 @@ final class CaptureFlowTests: XCTestCase {
         })
     }
 
+    func testIdleCamerasPauseAndATapWakesThem() {
+        let app = launch(["-sleepDelay", "6"])
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let cover = app.descendants(matching: .any)["capture.sleep"].firstMatch
+        XCTAssertTrue(cover.waitForExistence(timeout: 20))
+        cover.tap()
+        XCTAssertTrue(waitForValue(shutter) { _ in !cover.exists })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+    }
+
     func testSettingsAndLibraryOpen() {
         let app = launch()
         XCTAssertTrue(app.buttons["capture.settings"].waitForExistence(timeout: 20))

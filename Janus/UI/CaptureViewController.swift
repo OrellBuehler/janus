@@ -36,7 +36,6 @@ final class CaptureViewController: UIViewController {
     private var sleepView: UIView?
     private var sleepTask: Task<Void, Never>?
     private var powerTask: Task<Void, Never>?
-    private static let sleepDelay = 120
 
     private var snapshot = EngineSnapshot()
     private var drag: Drag?
@@ -117,20 +116,19 @@ final class CaptureViewController: UIViewController {
     /// Two running cameras heat the phone and drain the battery: left alone, they stop until the next touch.
     private func restartSleepTimer() {
         sleepTask?.cancel()
-        guard !AppEnvironment.isUITest, sleepView == nil else { return }
+        guard let delay = AppEnvironment.sleepDelay, sleepView == nil else { return }
         sleepTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(Self.sleepDelay))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
             pauseCameras()
         }
     }
 
     private func pauseCameras() {
-        guard !snapshot.isRecording, !snapshot.isStarting, snapshot.isReady, deniedView == nil, sleepView == nil,
-              SettingsStore.shared.settings.lowPowerPreview
-        else { return }
-        // Settings, the library and an export keep the cameras: a settings change restarts them anyway.
-        guard presentedViewController == nil else {
+        guard sleepView == nil, deniedView == nil, SettingsStore.shared.settings.lowPowerPreview else { return }
+        // Not now, later: a recording runs, the cameras are still starting, or another screen is open (settings,
+        // the library and an export keep the cameras, since a settings change restarts them anyway).
+        guard !snapshot.isRecording, !snapshot.isStarting, snapshot.isReady, presentedViewController == nil else {
             restartSleepTimer()
             return
         }
