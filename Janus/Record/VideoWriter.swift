@@ -144,7 +144,7 @@ final class VideoWriter: @unchecked Sendable {
     /// For offline writing: waits for the inputs instead of dropping.
     func appendBlocking(_ buffer: CVPixelBuffer, at time: CMTime) -> Bool {
         var waited = 0
-        while !videoInput.isReadyForMoreMediaData, writer.status == .writing, waited < 5000 {
+        while !videoInput.isReadyForMoreMediaData, writer.status == .writing, waited < 30000 {
             usleep(2000)
             waited += 2
         }
@@ -154,7 +154,7 @@ final class VideoWriter: @unchecked Sendable {
     func appendBlocking(audio sample: CMSampleBuffer) {
         guard let audioInput else { return }
         var waited = 0
-        while !audioInput.isReadyForMoreMediaData, writer.status == .writing, waited < 5000 {
+        while !audioInput.isReadyForMoreMediaData, writer.status == .writing, waited < 30000 {
             usleep(2000)
             waited += 2
         }

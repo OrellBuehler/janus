@@ -97,7 +97,14 @@ enum Recompositor {
             range: sidecar.dynamicRange,
             frameRate: frameRate
         )
-        let writer = try VideoWriter(url: output, format: format, audio: audioOutput != nil, realTime: false)
+        // The simulator's software encoder needs seconds per frame in its offline mode.
+        #if targetEnvironment(simulator)
+        let realTime = true
+        #else
+        let realTime = false
+        #endif
+        let writer = try VideoWriter(url: output, format: format, audio: audioOutput != nil, realTime: realTime)
+        let began = Date()
 
         let fixedLayout: LayoutState? = switch choice {
         case .recorded: nil
@@ -139,7 +146,8 @@ enum Recompositor {
                 request.output = target
                 compositor.render(request, wait: true)
                 guard writer.appendBlocking(target, at: time) else {
-                    let state = "at \(time.seconds) s, frame \(frames), ready \(writer.isReady)"
+                    let elapsed = Int(Date().timeIntervalSince(began))
+                    let state = "at \(time.seconds) s, frame \(frames), ready \(writer.isReady), after \(elapsed) s"
                     throw RecompositorError.writer(writer.error ?? "append failed \(state)")
                 }
                 frames += 1
