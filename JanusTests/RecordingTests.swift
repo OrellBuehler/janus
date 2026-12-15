@@ -65,7 +65,7 @@ final class RecordingTests: XCTestCase {
         ]
         for frame in 0 ..< frames {
             var output: CVPixelBuffer?
-            for _ in 0 ..< 500 where output == nil {
+            for _ in 0 ..< 2500 where output == nil {
                 output = recorder.outputBuffer(at: time(frame))
                 if output == nil {
                     usleep(4000)

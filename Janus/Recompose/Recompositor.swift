@@ -116,8 +116,17 @@ enum Recompositor {
         }
         var frames = 0
         do {
-            var front = frontOutput.copyNextSampleBuffer()
-            var nextFront = frontOutput.copyNextSampleBuffer()
+            /// A reader can hand out samples without a picture, for a gap at the start of a track: skip those.
+            func nextPicture(_ output: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
+                while let sample = output.copyNextSampleBuffer() {
+                    if CMSampleBufferGetImageBuffer(sample) != nil {
+                        return sample
+                    }
+                }
+                return nil
+            }
+            var front = nextPicture(frontOutput)
+            var nextFront = nextPicture(frontOutput)
             var pendingAudio = audioOutput?.copyNextSampleBuffer()
 
             while let back = backOutput.copyNextSampleBuffer() {
@@ -125,7 +134,7 @@ enum Recompositor {
                 let time = CMSampleBufferGetPresentationTimeStamp(back)
                 while let candidate = nextFront, CMSampleBufferGetPresentationTimeStamp(candidate) <= time {
                     front = candidate
-                    nextFront = frontOutput.copyNextSampleBuffer()
+                    nextFront = nextPicture(frontOutput)
                 }
                 if writer.lastTime.isValid, time <= writer.lastTime { continue }
                 guard let backBuffer = CMSampleBufferGetImageBuffer(back), let target = pool.next() else { continue }
