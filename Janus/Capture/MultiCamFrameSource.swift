@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import JanusKit
+import QuartzCore
 
 extension FormatDescriptor {
     init?(_ format: AVCaptureDevice.Format, index: Int) {
@@ -78,6 +79,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var photoDelegates: [UUID: [PhotoDelegate]] = [:]
     private var photoReady = false
     private var activeRate = 0
+    /// Session queue only: what earlier tries found out, and the format the session runs now.
+    private var known = CapabilityCache.loadFormats() ?? KnownFormats()
+    private var appliedKey: FormatKey?
+    /// Frames of the old format can still arrive right after a switch on the running session: behind `stateLock`.
+    private var settling: Settling?
     private var audioOutput: AVCaptureAudioDataOutput?
     private var audioConnection: AVCaptureConnection?
     /// Session queue only.
@@ -307,6 +313,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         photoDelegates = [:]
         videoPorts = [:]
         activeRate = 0
+        appliedKey = nil
         stateLock.withLock { photoReady = false }
         audioOutput = nil
         audioConnection = nil
@@ -350,6 +357,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         ) { [weak self] note in
             let error = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
             let text = error?.localizedDescription ?? "runtime error"
+            // The state of a failed session is not to be trusted: the restart goes through every step.
+            self?.sessionQueue.async { self?.appliedKey = nil }
             queue.async { self?.sink?.receive(.failed(text)) }
         })
         for device in sessionDevices {
@@ -552,6 +561,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     func capFrameRate(_ rate: Int?) {
         sessionQueue.async {
             guard self.activeRate > 0 else { return }
+            self.appliedKey = nil
             let target = rate.map { min($0, self.activeRate) } ?? self.activeRate
             for device in self.sessionDevices {
                 let supported = device.activeFormat.videoSupportedFrameRateRanges.contains {
@@ -648,6 +658,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             let usable = self.isMultiCamSupported && availability == .available
             let session = usable ? self.buildSession(mode: .dual, camera: .back, second: second) : nil
+            self.appliedKey = nil
             if let session {
                 // The table describes the cameras; the photo outputs are weighed when a format is applied.
                 self.detachPhotoOutputs(from: session, reason: "probe")
@@ -715,11 +726,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             var cost = cost(of: session)
             var pressure = pressureCost(of: session)
             let standard = PhotoResolution.mp12.pixelLimit
+            var limit = request.photoPixelLimit
             if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1,
                request.photoPixelLimit.map({ $0 > (standard ?? 0) }) ?? true
             {
                 // Larger photos than the cameras can spare: back to the standard size before giving them up.
                 logCost("apply with large photos", hardware: cost, pressure: pressure)
+                limit = standard
                 configurePhotoDimensions(limit: standard)
                 cost = self.cost(of: session)
                 pressure = pressureCost(of: session)
@@ -731,22 +744,123 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 cost = self.cost(of: session)
                 pressure = pressureCost(of: session)
             }
+            let key = key(candidate, request)
+            let accepted = (cost ?? 0) <= 1 && (pressure ?? 0) <= 1
+            known[key] = accepted ? FormatVerdict(
+                usable: true,
+                hardwareCost: cost,
+                photoOutputs: !photoOutputs.isEmpty,
+                photoPixelLimit: limit
+            ) : .rejected
             let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
             let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
             logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
-            if let cost, cost > 1 { continue }
-            if let pressure, pressure > 1 { continue }
-            return CapabilityEntry(
-                mode: request.mode,
-                range: candidate.pair.range,
-                rung: candidate.rung,
-                supported: true,
-                pair: candidate.pair,
-                hardwareCost: cost,
-                second: request.second
-            )
+            guard accepted else { continue }
+            appliedKey = key
+            return entry(candidate, cost: cost, request: request)
         }
         return nil
+    }
+
+    private func key(_ candidate: Candidate, _ request: SourceRequest) -> FormatKey {
+        FormatKey(
+            mode: request.mode,
+            singleCamera: request.singleCamera,
+            second: request.second,
+            photoPixelLimit: request.photoPixelLimit,
+            candidate: candidate
+        )
+    }
+
+    private func entry(_ candidate: Candidate, cost: Double?, request: SourceRequest) -> CapabilityEntry {
+        CapabilityEntry(
+            mode: request.mode,
+            range: candidate.pair.range,
+            rung: candidate.rung,
+            supported: true,
+            pair: candidate.pair,
+            hardwareCost: cost,
+            second: request.second
+        )
+    }
+
+    /// The same result as trying every candidate, looked up instead: nil when something in the plan is new.
+    private func applyKnown(_ request: SourceRequest, on session: AVCaptureSession) -> AppliedFormat? {
+        guard case let .known(target, targetVerdict) = known.pick(from: request.plan, key: { key($0, request) })
+        else { return nil }
+        var running = target
+        var verdict = targetVerdict
+        if let previewPlan = request.previewPlan {
+            switch known.pick(from: previewPlan(target), key: { key($0, request) }) {
+            case let .known(lighter, lighterVerdict):
+                running = lighter
+                verdict = lighterVerdict
+            case .none:
+                break
+            case .unknown:
+                return nil
+            }
+        }
+        guard switchSession(session, to: running, verdict: verdict, key: key(running, request)) else { return nil }
+        return AppliedFormat(
+            target: entry(target, cost: targetVerdict.hardwareCost, request: request),
+            running: entry(running, cost: verdict.hardwareCost, request: request),
+            wasKnown: true
+        )
+    }
+
+    /// One configuration block on the session as it is, running or not: stopping and starting the cameras is
+    /// what makes a switch slow. False when the session did not take it; the format is then measured again.
+    private func switchSession(
+        _ session: AVCaptureSession,
+        to candidate: Candidate,
+        verdict: FormatVerdict,
+        key: FormatKey
+    ) -> Bool {
+        if appliedKey == key, devicesRun(candidate.pair) {
+            return true
+        }
+        appliedKey = nil
+        session.beginConfiguration()
+        detachPhotoOutputs(from: session, reason: nil)
+        let formatSet = set(candidate.pair, on: session)
+        if formatSet, verdict.photoOutputs {
+            attachPhotoOutputs(to: session)
+            configurePhotoDimensions(limit: verdict.photoPixelLimit)
+        }
+        session.commitConfiguration()
+        let cost = cost(of: session) ?? 0
+        let pressure = pressureCost(of: session) ?? 0
+        guard formatSet, cost <= 1, pressure <= 1, photoOutputs.isEmpty != verdict.photoOutputs else {
+            known[key] = nil
+            Diagnostics.shared.log("format", "known \(candidate.rung.label) was refused, measuring again")
+            return false
+        }
+        appliedKey = key
+        let sizes = Dictionary(uniqueKeysWithValues: CameraPosition.allCases.compactMap { camera in
+            candidate.pair.format(for: camera).map { (camera, Canvas(width: $0.width, height: $0.height)) }
+        })
+        let settling = Settling(
+            until: CACurrentMediaTime() + 0.5,
+            sizes: sizes,
+            pixelFormat: PixelBuffers.pixelFormat(for: candidate.pair.range)
+        )
+        stateLock.withLock { self.settling = settling }
+        return true
+    }
+
+    /// Another app can have changed a camera while this one was in the background.
+    private func devicesRun(_ pair: FormatPair) -> Bool {
+        let duration = CMTime(value: 1, timescale: CMTimeScale(pair.frameRate))
+        return CameraPosition.allCases.allSatisfy { camera in
+            guard let descriptor = pair.format(for: camera) else { return true }
+            guard let device = captureDevice(camera, second: sessionSecond),
+                  device.formats.indices.contains(descriptor.index)
+            else { return false }
+            return device.activeFormat == device.formats[descriptor.index]
+                && device.activeVideoMinFrameDuration == duration
+                && device.activeVideoMaxFrameDuration == duration
+        }
     }
 
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
@@ -762,9 +876,18 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 second: request.second
             )
             else { return }
+            if let switched = self.applyKnown(request, on: session) {
+                result = switched
+                if !session.isRunning {
+                    session.startRunning()
+                }
+                return
+            }
             if session.isRunning {
                 session.stopRunning()
             }
+            self.appliedKey = nil
+            defer { CapabilityCache.save(self.known) }
             guard let target = self.firstUsable(request.plan, on: session, request: request) else { return }
             var running = target
             if let previewPlan = request.previewPlan, let pair = target.pair {
@@ -776,12 +899,20 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     // without photo outputs (their size belongs to the other format).
                     self.detachPhotoOutputs(from: session, reason: "format change")
                     _ = self.set(pair, on: session)
+                    self.appliedKey = nil
                 }
             }
             result = AppliedFormat(target: target, running: running)
             Diagnostics.shared.log("photo", self.photoOutputs.isEmpty ? "no photo outputs" : "photo outputs on")
             self.logState()
             session.startRunning()
+        }
+    }
+
+    func forgetFormats() {
+        sessionQueue.async {
+            self.known = KnownFormats()
+            self.appliedKey = nil
         }
     }
 
@@ -807,11 +938,26 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
             let camera = stateLock.withLock({ outputCameras[ObjectIdentifier(output)] }),
             let buffer = CMSampleBufferGetImageBuffer(sampleBuffer)
         else { return }
+        guard !isLeftover(buffer, camera: camera) else {
+            Diagnostics.shared.count("captureDrop.oldFormat")
+            return
+        }
         sink?.receive(CameraFrame(
             camera: camera,
             buffer: buffer,
             time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         ))
+    }
+
+    private func isLeftover(_ buffer: CVPixelBuffer, camera: CameraPosition) -> Bool {
+        guard let settling = stateLock.withLock({ self.settling }) else { return false }
+        guard CACurrentMediaTime() < settling.until else {
+            stateLock.withLock { self.settling = nil }
+            return false
+        }
+        guard let size = settling.sizes[camera] else { return false }
+        return CVPixelBufferGetWidth(buffer) != size.width || CVPixelBufferGetHeight(buffer) != size.height
+            || CVPixelBufferGetPixelFormatType(buffer) != settling.pixelFormat
     }
 
     func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from _: AVCaptureConnection) {
@@ -820,6 +966,12 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
         let reason = CMGetAttachment(sampleBuffer, key: key, attachmentModeOut: nil) as? String
         Diagnostics.shared.count("captureDrop.\(reason ?? "unknown")")
     }
+}
+
+private struct Settling {
+    let until: CFTimeInterval
+    let sizes: [CameraPosition: Canvas]
+    let pixelFormat: OSType
 }
 
 private struct PhotoPath {

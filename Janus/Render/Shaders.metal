@@ -19,6 +19,7 @@ struct PaneUniforms {
     ColorUniforms color;
     float turns;
     float feather;
+    ColorUniforms target;
 };
 
 struct BlitUniforms {
@@ -65,6 +66,21 @@ vertex PaneVertex paneVertex(uint vertexID [[vertex_id]], constant PaneUniforms 
     return out;
 }
 
+/// Coverage of the pane at this pixel: 1 inside, 0 outside the rounded shape, a ramp on a soft edge.
+static float paneAlpha(PaneVertex in, constant PaneUniforms &uniforms) {
+    if (uniforms.cornerRadius <= 0.0 && uniforms.feather <= 0.0) {
+        return 1.0;
+    }
+    float2 p = (in.local - 0.5) * uniforms.paneSize;
+    float2 q = abs(p) - uniforms.paneSize * 0.5 + uniforms.cornerRadius;
+    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uniforms.cornerRadius;
+    if (uniforms.feather > 0.0) {
+        float t = saturate(-distance / uniforms.feather);
+        return t * t * (3.0 - 2.0 * t);
+    }
+    return saturate(0.5 - distance);
+}
+
 fragment float4 paneFragment(PaneVertex in [[stage_in]],
                              constant PaneUniforms &uniforms [[buffer(0)]],
                              texture2d<float> luma [[texture(0)]],
@@ -78,18 +94,7 @@ fragment float4 paneFragment(PaneVertex in [[stage_in]],
     float b = y + 2.0 * (1.0 - color.kb) * c.x;
     float g = (y - color.kr * r - color.kb * b) / kg;
 
-    float alpha = 1.0;
-    if (uniforms.cornerRadius > 0.0 || uniforms.feather > 0.0) {
-        float2 p = (in.local - 0.5) * uniforms.paneSize;
-        float2 q = abs(p) - uniforms.paneSize * 0.5 + uniforms.cornerRadius;
-        float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uniforms.cornerRadius;
-        if (uniforms.feather > 0.0) {
-            float t = saturate(-distance / uniforms.feather);
-            alpha = t * t * (3.0 - 2.0 * t);
-        } else {
-            alpha = saturate(0.5 - distance);
-        }
-    }
+    float alpha = paneAlpha(in, uniforms);
     return float4(saturate(float3(r, g, b)), alpha);
 }
 
@@ -106,24 +111,21 @@ fragment float4 blitFragment(BlitVertex in [[stage_in]], texture2d<float> canvas
     return float4(canvas.sample(s, in.uv).rgb, 1.0);
 }
 
-fragment float4 lumaFragment(BlitVertex in [[stage_in]],
-                             constant ColorUniforms &color [[buffer(1)]],
-                             texture2d<float> canvas [[texture(0)]]) {
+// A recorded frame is composed straight into the planes of the output: blending is linear, so blending luma and
+// chroma is the same as blending the colours they stand for, and no full-size RGB canvas is needed.
+
+fragment float4 paneLumaFragment(PaneVertex in [[stage_in]],
+                                 constant PaneUniforms &uniforms [[buffer(0)]],
+                                 texture2d<float> luma [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float3 rgb = saturate(canvas.sample(s, in.uv).rgb);
-    float kg = 1.0 - color.kr - color.kb;
-    float y = color.kr * rgb.r + kg * rgb.g + color.kb * rgb.b;
-    return float4(color.lumaOffset + y * color.lumaScale, 0.0, 0.0, 1.0);
+    float y = (luma.sample(s, in.uv).r - uniforms.color.lumaOffset) / uniforms.color.lumaScale;
+    return float4(uniforms.target.lumaOffset + y * uniforms.target.lumaScale, 0.0, 0.0, paneAlpha(in, uniforms));
 }
 
-fragment float4 chromaFragment(BlitVertex in [[stage_in]],
-                               constant ColorUniforms &color [[buffer(1)]],
-                               texture2d<float> canvas [[texture(0)]]) {
+fragment float4 paneChromaFragment(PaneVertex in [[stage_in]],
+                                   constant PaneUniforms &uniforms [[buffer(0)]],
+                                   texture2d<float> chroma [[texture(1)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float3 rgb = saturate(canvas.sample(s, in.uv).rgb);
-    float kg = 1.0 - color.kr - color.kb;
-    float y = color.kr * rgb.r + kg * rgb.g + color.kb * rgb.b;
-    float cb = (rgb.b - y) / (2.0 * (1.0 - color.kb));
-    float cr = (rgb.r - y) / (2.0 * (1.0 - color.kr));
-    return float4(color.chromaOffset + cb * color.chromaScale, color.chromaOffset + cr * color.chromaScale, 0.0, 1.0);
+    float2 c = (chroma.sample(s, in.uv).rg - uniforms.color.chromaOffset) / uniforms.color.chromaScale;
+    return float4(uniforms.target.chromaOffset + c * uniforms.target.chromaScale, 0.0, paneAlpha(in, uniforms));
 }

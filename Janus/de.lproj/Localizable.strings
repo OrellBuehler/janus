@@ -139,7 +139,7 @@
 "diagnostics.second.telephoto" = "Tele";
 "diagnostics.second.same" = "gleiche";
 "settings.lowPower" = "Stromsparende Vorschau";
-"settings.lowPower.footer" = "Solange du nicht aufnimmst, läuft die Kamera mit höchstens 1080p und 30 fps, damit das Gerät kühler bleibt. Eine Aufnahme startet einen Moment später, weil die Kamera zuerst auf das gewählte Format umschaltet. Nach zwei Minuten ohne Berührung pausieren die Kameras, bis du tippst.";
+"settings.lowPower.footer" = "Solange du nicht aufnimmst, läuft die Kamera mit höchstens 1080p und 30 fps, damit das Gerät kühler bleibt. Eine Aufnahme startet einen Moment später, weil die Kamera zuerst auf das gewählte Format umschaltet. Nach zwei Minuten ohne Berührung pausieren die Kameras, bis du tippst; sie pausieren auch, solange die Bibliothek offen ist.";
 "capture.sleep" = "Kameras pausiert, um Akku zu sparen. Tippe, um weiterzumachen.";
 "export.preview.label" = "Vorschau des exportierten Videos";
 "export.preview.hint" = "Ziehe das kleine Bild, um es zu platzieren.";
@@ -154,3 +154,6 @@
 "settings.pip.footer" = "Die Rundung reicht vom Rechteck bis ganz rund; ein quadratisches kleines Bild wird zum Kreis. Der weiche Rand lässt das Bild zum Rand hin ausblenden. Beides gilt für Vorschau, Aufnahmen, Fotos und Exporte.";
 "capture.pipHandle" = "Kleines Bild skalieren";
 "capture.layout.pipSquare" = "Bild im Bild, quadratisch";
+"settings.videoQuality" = "Videoqualität";
+"settings.videoQuality.value" = "%1$ld Mbit/s\n%2$ld MB pro Min.";
+"settings.videoQuality.footer" = "Mehr Qualität erhält mehr Details und macht die Dateien grösser. Die Zahlen gelten für eine Datei im gewählten Format; bei zwei separaten Dateien kommt die zweite dazu.";

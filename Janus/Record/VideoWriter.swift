@@ -14,9 +14,15 @@ struct VideoFormat {
     var range: DynamicRange
     var frameRate: Int
     var transform: CGAffineTransform = .identity
+    var quality = VideoQuality.standard
 
     var bitrate: Int {
-        StoragePolicy.bitrate(canvas: Canvas(width: width, height: height), frameRate: frameRate, range: range)
+        StoragePolicy.bitrate(
+            canvas: Canvas(width: width, height: height),
+            frameRate: frameRate,
+            range: range,
+            quality: quality
+        )
     }
 
     /// Frame reordering costs the encoder more work, which a live recording cannot spare; an export keeps it.

@@ -171,6 +171,24 @@ final class CaptureFlowTests: XCTestCase {
         app.buttons["settings.done"].tap()
         app.buttons["capture.library"].tap()
         XCTAssertTrue(app.buttons["library.done"].waitForExistence(timeout: 10))
+        // The cameras pause behind the library and come back with the camera screen.
+        app.buttons["library.done"].tap()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isHittable && shutter.isEnabled })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+    }
+
+    func testTheQualitySliderMovesInSteps() {
+        let app = launch()
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        app.buttons["capture.settings"].tap()
+        let slider = app.sliders["settings.videoQuality"].firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '6 Mbit/s'")).firstMatch.exists)
+        slider.adjust(toNormalizedSliderPosition: 1)
+        let highest = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '12 Mbit/s'")).firstMatch
+        XCTAssertTrue(highest.waitForExistence(timeout: 10))
     }
 
     func testTwoFileRecordingExportsAsOneFile() {

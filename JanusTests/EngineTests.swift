@@ -292,6 +292,43 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.thermal, .critical)
     }
 
+    func testGoingHotAgainDoesNotLoseAnotherStep() throws {
+        let (engine, _) = try makeEngine {
+            $0.mode = .single
+            $0.single.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.queue.async { engine.receive(.thermal(.critical)) }
+        XCTAssertTrue(wait(engine) { $0.active?.rung == Rung(.uhd4k, 30) })
+        engine.queue.async { engine.receive(.thermal(.serious)) }
+        XCTAssertTrue(wait(engine) { $0.thermal == .serious })
+        engine.queue.async { engine.receive(.thermal(.critical)) }
+        XCTAssertTrue(wait(engine) { $0.thermal == .critical })
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(engine.snapshot.active?.rung, Rung(.uhd4k, 30))
+    }
+
+    func testHeldCamerasStayOffUntilReleased() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        func isRunning() -> Bool {
+            engine.queue.sync { source.isRunning }
+        }
+        XCTAssertTrue(isRunning())
+        engine.hold()
+        XCTAssertTrue(wait(engine) { _ in !isRunning() })
+        // The app goes to the background and comes back with the library still open.
+        engine.suspend()
+        engine.resume()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertFalse(isRunning())
+        engine.release()
+        XCTAssertTrue(wait(engine) { _ in isRunning() })
+    }
+
     private func photoSize(_ url: URL) throws -> CGSize {
         let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
         return image.extent.size

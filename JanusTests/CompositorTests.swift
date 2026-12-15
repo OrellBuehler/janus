@@ -58,6 +58,23 @@ final class CompositorTests: XCTestCase {
         try assertColor(TestBuffers.color(in: output, x: pip.center.x, y: pip.center.y), .frontColor)
     }
 
+    func testASoftEdgeBlendsBothPictures() throws {
+        for range in DynamicRange.allCases {
+            var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+            layout.setPiPStyle(PiPStyle(roundness: 0, feather: 1))
+            let output = try render(layout, range: range, buffers: solids(range))
+            let pip = layout.panes[1].frame
+            let width = layout.panes[1].featherWidth(
+                width: pip.width * Double(canvas.width),
+                height: pip.height * Double(canvas.height)
+            )
+            // Half way through the ramp both pictures count the same.
+            let x = pip.x + width / 2 / Double(canvas.width)
+            let middle = RGB(red: 0.55, green: 0.45, blue: 0.5)
+            try assertColor(TestBuffers.color(in: output, x: x, y: pip.center.y), middle, accuracy: 0.08)
+        }
+    }
+
     func testSplitLayoutsTileTheCanvas() throws {
         let side = try render(.preset(.sideBySide), range: .sdr, buffers: solids(.sdr))
         try assertColor(TestBuffers.color(in: side, x: 0.25, y: 0.5), .backColor)

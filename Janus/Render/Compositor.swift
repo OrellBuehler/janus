@@ -52,6 +52,7 @@ private struct PaneUniforms {
     var color: ColorUniforms
     var turns: Float
     var feather: Float
+    var target: ColorUniforms
 }
 
 private struct BlitUniforms {
@@ -68,20 +69,13 @@ private struct BlitUniforms {
         uv2 = SIMD2(Float(corners[2].x), Float(corners[2].y))
         uv3 = SIMD2(Float(corners[3].x), Float(corners[3].y))
     }
-
-    static let identity = BlitUniforms(corners: [
-        LayoutPoint(x: 0, y: 0),
-        LayoutPoint(x: 1, y: 0),
-        LayoutPoint(x: 0, y: 1),
-        LayoutPoint(x: 1, y: 1),
-    ])
 }
 
 private enum Stage: Hashable {
     case pane
     case blit
-    case luma
-    case chroma
+    case paneLuma
+    case paneChroma
 }
 
 private struct PipelineKey: Hashable {
@@ -96,12 +90,12 @@ final class Compositor: @unchecked Sendable {
     private let library: MTLLibrary
     private let textureCache: CVMetalTextureCache
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
-    /// Frames that only feed the preview and are still on the GPU; counted from the completion handler too.
+    /// Preview frames still on the GPU; counted from the completion handler too.
     private var previewInFlight = 0
     private let previewLock = NSLock()
-    private static let maxPreviewInFlight = 3
-    private var canvasTexture: MTLTexture?
-    /// Smaller stand-in for the canvas while nothing records it; sized to what the preview shows.
+    /// One less than the drawables of a layer: asking for a drawable must not block the capture queue.
+    private static let maxPreviewInFlight = 2
+    /// The canvas as the preview shows it, at the size it has on screen.
     private var previewTexture: MTLTexture?
     private(set) var canvas = Canvas(width: 0, height: 0)
     private(set) var range = DynamicRange.sdr
@@ -120,76 +114,175 @@ final class Compositor: @unchecked Sendable {
         textureCache = cache
     }
 
-    static func canvasFormat(for range: DynamicRange) -> MTLPixelFormat {
-        range == .hlg ? .rgba16Float : .bgra8Unorm
-    }
-
     static func drawableFormat(for range: DynamicRange) -> MTLPixelFormat {
         range == .hlg ? .bgr10a2Unorm : .bgra8Unorm
     }
 
     func configure(canvas: Canvas, range: DynamicRange) {
-        guard canvas != self.canvas || range != self.range || canvasTexture == nil else { return }
+        guard canvas != self.canvas || range != self.range else { return }
         self.canvas = canvas
         self.range = range
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: Compositor.canvasFormat(for: range),
-            width: max(canvas.width, 1),
-            height: max(canvas.height, 1),
-            mipmapped: false
-        )
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .private
-        canvasTexture = device.makeTexture(descriptor: descriptor)
         CVMetalTextureCacheFlush(textureCache, 0)
         // Compile now, not inside the first frame and the first recorded frame.
         let isHLG = range == .hlg
-        _ = pipeline(.pane, format: Compositor.canvasFormat(for: range))
+        _ = pipeline(.pane, format: Compositor.drawableFormat(for: range))
         _ = pipeline(.blit, format: Compositor.drawableFormat(for: range))
-        _ = pipeline(.luma, format: isHLG ? .r16Unorm : .r8Unorm)
-        _ = pipeline(.chroma, format: isHLG ? .rg16Unorm : .rg8Unorm)
+        _ = pipeline(.paneLuma, format: isHLG ? .r16Unorm : .r8Unorm)
+        _ = pipeline(.paneChroma, format: isHLG ? .rg16Unorm : .rg8Unorm)
     }
 
+    /// Renders the output and the preview of a request, each only when asked for. The result and `completion`
+    /// (true when the GPU finished the frame) speak for the output, or for the preview when there is no output.
+    /// `completion` only runs when the result is true.
     @discardableResult
-    func render(_ request: RenderRequest, wait: Bool = false, completion: (@Sendable () -> Void)? = nil) -> Bool {
-        // A recorded frame is bounded by its recorder; a preview-only frame is dropped when the GPU is behind,
-        // so the capture queue never piles up work or waits for a drawable.
-        let previewOnly = request.output == nil && !wait
-        if previewOnly {
-            let admitted = previewLock.withLock { () -> Bool in
-                guard previewInFlight < Compositor.maxPreviewInFlight else { return false }
-                previewInFlight += 1
-                return true
-            }
-            guard admitted else { return false }
+    func render(_ request: RenderRequest, wait: Bool = false, completion: (@Sendable (Bool) -> Void)? = nil) -> Bool {
+        guard canvas.width > 0, canvas.height > 0 else { return false }
+        guard let output = request.output else {
+            return request.preview.map { renderPreview(request, target: $0, completion: completion) } ?? false
         }
+        // The recorded frame goes first and on its own: the preview can neither delay nor fail it.
+        let rendered = renderOutput(request, into: output, wait: wait, completion: completion)
+        if let preview = request.preview {
+            renderPreview(request, target: preview, completion: nil)
+        }
+        return rendered
+    }
+
+    private func renderOutput(
+        _ request: RenderRequest,
+        into output: CVPixelBuffer,
+        wait: Bool,
+        completion: (@Sendable (Bool) -> Void)?
+    ) -> Bool {
+        guard let outputRange = PixelBuffers.range(of: output), let commandBuffer = commandQueue.makeCommandBuffer()
+        else { return false }
+        var retained: [CVMetalTexture] = []
+        let coding = ColorCoding(range: outputRange)
+        for (plane, stage) in [(0, Stage.paneLuma), (1, Stage.paneChroma)] {
+            let offset = plane == 0 ? coding.lumaOffset : coding.chromaOffset
+            guard
+                let target = texture(from: output, plane: plane, range: outputRange, retained: &retained),
+                compose(
+                    request,
+                    into: target,
+                    stage: stage,
+                    coding: coding,
+                    clear: MTLClearColor(red: offset, green: offset, blue: 0, alpha: 1),
+                    commandBuffer: commandBuffer,
+                    retained: &retained
+                )
+            else { return false }
+        }
+        let keep = Retained(
+            cache: textureCache,
+            textures: retained,
+            buffers: Array(request.buffers.values) + [output]
+        )
+        commandBuffer.addCompletedHandler { finished in
+            let succeeded = finished.status == .completed
+            if !succeeded {
+                Diagnostics.shared.count("gpu.failed")
+            }
+            keep.release()
+            completion?(succeeded)
+        }
+        commandBuffer.commit()
+        if wait {
+            commandBuffer.waitUntilCompleted()
+        }
+        return true
+    }
+
+    /// A preview frame is skipped when the GPU or the screen is behind, so the capture queue never piles up work.
+    @discardableResult
+    private func renderPreview(
+        _ request: RenderRequest,
+        target: PreviewTarget,
+        completion: (@Sendable (Bool) -> Void)?
+    ) -> Bool {
+        let admitted = previewLock.withLock { () -> Bool in
+            guard previewInFlight < Compositor.maxPreviewInFlight else { return false }
+            previewInFlight += 1
+            return true
+        }
+        guard admitted else { return false }
         var committed = false
         defer {
-            if previewOnly, !committed {
+            if !committed {
                 previewLock.withLock { previewInFlight -= 1 }
             }
         }
-        guard let canvasTexture, let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
+        guard let small = previewCanvasTexture(for: target), let commandBuffer = commandQueue.makeCommandBuffer()
+        else { return false }
         var retained: [CVMetalTexture] = []
+        let composed = compose(
+            request,
+            into: small,
+            stage: .pane,
+            coding: ColorCoding(range: range),
+            clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1),
+            commandBuffer: commandBuffer,
+            retained: &retained
+        )
+        guard composed else { return false }
 
-        // Only a composited recording reads the full canvas; a preview-only frame is rendered at preview size.
-        var rendered = canvasTexture
-        if request.output == nil, !wait, let preview = request.preview,
-           let smaller = previewCanvasTexture(for: preview, canvasTexture: canvasTexture)
-        {
-            rendered = smaller
+        let asked = CACurrentMediaTime()
+        let drawable = target.layer.nextDrawable()
+        if CACurrentMediaTime() - asked > 0.008 {
+            Diagnostics.shared.count("preview.slowDrawable")
+        }
+        if let drawable {
+            let mapping = ViewMapping(
+                viewWidth: Double(drawable.texture.width),
+                viewHeight: Double(drawable.texture.height),
+                canvas: canvas,
+                quarterTurns: target.quarterTurns,
+                fill: target.fill
+            )
+            if let state = pipeline(.blit, format: drawable.texture.pixelFormat) {
+                let uniforms = BlitUniforms(rect: mapping.displayRect, corners: mapping.canvasCorners)
+                draw(small, into: drawable.texture, state: state, uniforms: uniforms, commandBuffer: commandBuffer)
+            }
+            commandBuffer.present(drawable)
         }
 
-        let compose = MTLRenderPassDescriptor()
-        compose.colorAttachments[0].texture = rendered
-        compose.colorAttachments[0].loadAction = .clear
-        compose.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        compose.colorAttachments[0].storeAction = .store
+        let keep = Retained(cache: textureCache, textures: retained, buffers: Array(request.buffers.values))
+        commandBuffer.addCompletedHandler { [weak self] finished in
+            let succeeded = finished.status == .completed
+            if !succeeded {
+                Diagnostics.shared.count("gpu.failed")
+            }
+            keep.release()
+            if let self {
+                previewLock.withLock { self.previewInFlight -= 1 }
+            }
+            completion?(succeeded)
+        }
+        committed = true
+        commandBuffer.commit()
+        return true
+    }
+
+    /// Draws the panes into one target: the RGB preview canvas, or one plane of a biplanar output.
+    private func compose(
+        _ request: RenderRequest,
+        into target: MTLTexture,
+        stage: Stage,
+        coding: ColorCoding,
+        clear: MTLClearColor,
+        commandBuffer: MTLCommandBuffer,
+        retained: inout [CVMetalTexture]
+    ) -> Bool {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = clear
+        pass.colorAttachments[0].storeAction = .store
         guard
-            let panePipeline = pipeline(.pane, format: rendered.pixelFormat),
-            let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: compose)
+            let state = pipeline(stage, format: target.pixelFormat),
+            let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
         else { return false }
-        encoder.setRenderPipelineState(panePipeline)
+        encoder.setRenderPipelineState(state)
         for pane in request.layout.sortedPanes {
             guard
                 let buffer = request.buffers[pane.camera],
@@ -201,8 +294,8 @@ final class Compositor: @unchecked Sendable {
             let bufferAspect = Double(CVPixelBufferGetWidth(buffer)) / Double(max(CVPixelBufferGetHeight(buffer), 1))
             let sourceAspect = turns % 2 == 0 ? bufferAspect : 1 / bufferAspect
             let source = pane.sourceRect(canvasAspect: canvas.aspect, sourceAspect: sourceAspect)
-            let paneWidth = pane.frame.width * Double(rendered.width)
-            let paneHeight = pane.frame.height * Double(rendered.height)
+            let paneWidth = pane.frame.width * Double(target.width)
+            let paneHeight = pane.frame.height * Double(target.height)
             var uniforms = PaneUniforms(
                 frame: SIMD4(
                     Float(pane.frame.x),
@@ -216,7 +309,8 @@ final class Compositor: @unchecked Sendable {
                 mirror: pane.camera == .front && request.mirrorFront ? 1 : 0,
                 color: ColorUniforms(ColorCoding(range: bufferRange)),
                 turns: Float(turns),
-                feather: Float(pane.featherWidth(width: paneWidth, height: paneHeight))
+                feather: Float(pane.featherWidth(width: paneWidth, height: paneHeight)),
+                target: ColorUniforms(coding)
             )
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<PaneUniforms>.stride, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PaneUniforms>.stride, index: 0)
@@ -225,74 +319,12 @@ final class Compositor: @unchecked Sendable {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         encoder.endEncoding()
-
-        if let output = request.output, let outputRange = PixelBuffers.range(of: output) {
-            var color = ColorUniforms(ColorCoding(range: outputRange))
-            for (plane, stage) in [(0, Stage.luma), (1, Stage.chroma)] {
-                guard
-                    let target = texture(from: output, plane: plane, range: outputRange, retained: &retained),
-                    let state = pipeline(stage, format: target.pixelFormat)
-                else { continue }
-                draw(
-                    canvasTexture,
-                    into: target,
-                    state: state,
-                    uniforms: .identity,
-                    color: &color,
-                    commandBuffer: commandBuffer
-                )
-            }
-        }
-
-        if let preview = request.preview, let drawable = preview.layer.nextDrawable() {
-            let mapping = ViewMapping(
-                viewWidth: Double(drawable.texture.width),
-                viewHeight: Double(drawable.texture.height),
-                canvas: canvas,
-                quarterTurns: preview.quarterTurns,
-                fill: preview.fill
-            )
-            if let state = pipeline(.blit, format: drawable.texture.pixelFormat) {
-                var color = ColorUniforms(ColorCoding(range: range))
-                let uniforms = BlitUniforms(rect: mapping.displayRect, corners: mapping.canvasCorners)
-                draw(
-                    rendered,
-                    into: drawable.texture,
-                    state: state,
-                    uniforms: uniforms,
-                    color: &color,
-                    commandBuffer: commandBuffer
-                )
-            }
-            commandBuffer.present(drawable)
-        }
-
-        let keep = Retained(
-            cache: textureCache,
-            textures: retained,
-            buffers: Array(request.buffers.values) + [request.output].compactMap(\.self)
-        )
-        commandBuffer.addCompletedHandler { [weak self] finished in
-            if finished.status != .completed {
-                Diagnostics.shared.count("gpu.failed")
-            }
-            keep.release()
-            if previewOnly, let self {
-                previewLock.withLock { self.previewInFlight -= 1 }
-            }
-            completion?()
-        }
-        committed = true
-        commandBuffer.commit()
-        if wait {
-            commandBuffer.waitUntilCompleted()
-        }
         return true
     }
 
-    private func previewCanvasTexture(for preview: PreviewTarget, canvasTexture: MTLTexture) -> MTLTexture? {
+    private func previewCanvasTexture(for preview: PreviewTarget) -> MTLTexture? {
         let size = preview.layer.drawableSize
-        guard canvas.width > 0, canvas.height > 0, size.width >= 1, size.height >= 1 else { return nil }
+        guard size.width >= 1, size.height >= 1 else { return nil }
         let mapping = ViewMapping(
             viewWidth: Double(size.width),
             viewHeight: Double(size.height),
@@ -305,10 +337,7 @@ final class Compositor: @unchecked Sendable {
         let scale = min(1, mapping.displayRect.width * Double(size.width) / shownWidth)
         let width = max(Int((Double(canvas.width) * scale).rounded()), 1)
         let height = max(Int((Double(canvas.height) * scale).rounded()), 1)
-        if width >= canvasTexture.width, height >= canvasTexture.height {
-            return nil
-        }
-        let format = Compositor.canvasFormat(for: range)
+        let format = Compositor.drawableFormat(for: range)
         if let previewTexture, previewTexture.width == width, previewTexture.height == height,
            previewTexture.pixelFormat == format
         {
@@ -331,7 +360,6 @@ final class Compositor: @unchecked Sendable {
         into target: MTLTexture,
         state: MTLRenderPipelineState,
         uniforms: BlitUniforms,
-        color: inout ColorUniforms,
         commandBuffer: MTLCommandBuffer
     ) {
         let pass = MTLRenderPassDescriptor()
@@ -343,7 +371,6 @@ final class Compositor: @unchecked Sendable {
         var uniforms = uniforms
         encoder.setRenderPipelineState(state)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<BlitUniforms>.stride, index: 0)
-        encoder.setFragmentBytes(&color, length: MemoryLayout<ColorUniforms>.stride, index: 1)
         encoder.setFragmentTexture(source, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
@@ -391,16 +418,16 @@ final class Compositor: @unchecked Sendable {
         case .blit:
             descriptor.vertexFunction = library.makeFunction(name: "blitVertex")
             descriptor.fragmentFunction = library.makeFunction(name: "blitFragment")
-        case .luma:
-            descriptor.vertexFunction = library.makeFunction(name: "blitVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "lumaFragment")
-        case .chroma:
-            descriptor.vertexFunction = library.makeFunction(name: "blitVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "chromaFragment")
+        case .paneLuma:
+            descriptor.vertexFunction = library.makeFunction(name: "paneVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "paneLumaFragment")
+        case .paneChroma:
+            descriptor.vertexFunction = library.makeFunction(name: "paneVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "paneChromaFragment")
         }
         let attachment = descriptor.colorAttachments[0]
         attachment?.pixelFormat = format
-        if stage == .pane {
+        if stage != .blit {
             attachment?.isBlendingEnabled = true
             attachment?.sourceRGBBlendFactor = .sourceAlpha
             attachment?.destinationRGBBlendFactor = .oneMinusSourceAlpha
@@ -413,6 +440,7 @@ final class Compositor: @unchecked Sendable {
     }
 }
 
+/// Keeps what the GPU reads alive until it is done; the textures need their cache to outlive them.
 private final class Retained: @unchecked Sendable {
     private let cache: CVMetalTextureCache
     private var textures: [CVMetalTexture]

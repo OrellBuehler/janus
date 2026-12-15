@@ -294,6 +294,7 @@ final class ExportViewController: UIViewController {
         }
         let choice: LayoutChoice = currentChoice()
         let output: URL = item.exportURL
+        let quality = SettingsStore.shared.settings.videoQuality
         let report: @Sendable (Double) -> Void = { [weak self] value in
             Task { @MainActor [weak self] in
                 self?.exportProgressed(value)
@@ -312,6 +313,7 @@ final class ExportViewController: UIViewController {
                     sidecarURL: sidecar,
                     choice: choice,
                     output: output,
+                    quality: quality,
                     progress: report
                 )
                 await self?.exportFinished(url)

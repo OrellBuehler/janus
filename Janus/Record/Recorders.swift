@@ -21,6 +21,7 @@ struct RecordingSetup {
     var mirrorFront: Bool
     var driver: CameraPosition
     var second = SecondSource.front
+    var quality = VideoQuality.standard
 }
 
 /// Both recorders are driven from the pipeline queue only.
@@ -191,7 +192,8 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
             width: setup.canvas.width,
             height: setup.canvas.height,
             range: setup.range,
-            frameRate: setup.frameRate
+            frameRate: setup.frameRate,
+            quality: setup.quality
         )
         let url = setup.directory.appendingPathComponent("\(setup.name).mov")
         writer = try VideoWriter(url: url, format: format, audio: setup.audio)
@@ -236,6 +238,17 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         if !isFinished, !writer.append(buffer, at: time) {
             droppedFrames += 1
         }
+        finishIfDrained()
+    }
+
+    /// Gives back a buffer from `outputBuffer` whose frame could not be rendered.
+    func discard() {
+        inFlight -= 1
+        droppedFrames += 1
+        finishIfDrained()
+    }
+
+    private func finishIfDrained() {
         if inFlight <= 0 {
             runPendingFinish()
         }

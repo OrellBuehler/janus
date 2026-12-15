@@ -139,7 +139,7 @@
 "diagnostics.second.telephoto" = "telephoto";
 "diagnostics.second.same" = "same";
 "settings.lowPower" = "Low-power preview";
-"settings.lowPower.footer" = "While you are not recording, the camera runs at no more than 1080p and 30 fps to stay cooler. A recording starts a moment later, because the camera first switches to the selected format. After two minutes without a touch the cameras pause until you tap.";
+"settings.lowPower.footer" = "While you are not recording, the camera runs at no more than 1080p and 30 fps to stay cooler. A recording starts a moment later, because the camera first switches to the selected format. After two minutes without a touch the cameras pause until you tap; they also pause while the library is open.";
 "capture.sleep" = "Cameras paused to save battery. Tap to continue.";
 "export.preview.label" = "Preview of the exported video";
 "export.preview.hint" = "Drag the small picture to place it.";
@@ -154,3 +154,6 @@
 "settings.pip.footer" = "Rounding goes from a rectangle to fully round; a square small picture becomes a circle. The soft edge lets the picture fade out towards its border. Both show in the preview, recordings, photos and exports.";
 "capture.pipHandle" = "Resize small picture";
 "capture.layout.pipSquare" = "Picture in picture, square";
+"settings.videoQuality" = "Video quality";
+"settings.videoQuality.value" = "%1$ld Mbit/s\n%2$ld MB per min";
+"settings.videoQuality.footer" = "More quality keeps more detail and makes larger files. The numbers are for one file in the selected format; with two separate files the second one adds to it.";
