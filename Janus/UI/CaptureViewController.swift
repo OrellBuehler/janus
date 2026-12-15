@@ -68,6 +68,20 @@ final class CaptureViewController: UIViewController {
         previewView.translatesAutoresizingMaskIntoConstraints = false
         previewView.isAccessibilityElement = true
         previewView.accessibilityIdentifier = "capture.preview"
+        if !AppEnvironment.isUITest {
+            // VoiceOver cannot double-tap or long-press the preview: the same actions by name.
+            previewView.accessibilityLabel = L10n.tr("capture.preview")
+            previewView.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: L10n.tr("capture.swap")) { [weak self] _ in
+                    self?.handleDoubleTap()
+                    return true
+                },
+                UIAccessibilityCustomAction(name: L10n.tr("capture.layout.title")) { [weak self] _ in
+                    self?.presentLayouts()
+                    return true
+                },
+            ]
+        }
         view.addSubview(previewView)
         NSLayoutConstraint.activate([
             previewView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -97,10 +111,13 @@ final class CaptureViewController: UIViewController {
         timerLabel.layer.masksToBounds = true
         timerLabel.isHidden = true
         timerLabel.accessibilityIdentifier = "capture.timer"
+        timerLabel.accessibilityLabel = L10n.tr("capture.timer")
+        timerLabel.accessibilityTraits = [.staticText, .updatesFrequently]
         timerLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(timerLabel)
 
         noticeLabel.font = .preferredFont(forTextStyle: .footnote)
+        noticeLabel.adjustsFontForContentSizeCategory = true
         noticeLabel.textColor = .white
         noticeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
         noticeLabel.textAlignment = .center
@@ -167,6 +184,10 @@ final class CaptureViewController: UIViewController {
             identifier: "capture.settings",
             label: L10n.tr("capture.settings")
         )
+        for button in [libraryButton, photoButton, settingsButton] {
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
         shutter.tintColor = .systemRed
         shutter.accessibilityValue = "idle"
         libraryButton.addTarget(self, action: #selector(openLibrary), for: .touchUpInside)
@@ -227,6 +248,7 @@ final class CaptureViewController: UIViewController {
             let configuration = UIImage.SymbolConfiguration(pointSize: 68, weight: .regular)
             shutter.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
             shutter.accessibilityValue = snapshot.isRecording ? "recording" : "idle"
+            shutter.accessibilityLabel = L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
             settingsButton.isEnabled = !snapshot.isRecording
             libraryButton.isEnabled = !snapshot.isRecording
             timerLabel.isHidden = !snapshot.isRecording
@@ -255,6 +277,14 @@ final class CaptureViewController: UIViewController {
     }
 
     private func updatePreviewValue() {
+        guard AppEnvironment.isUITest else {
+            previewView.accessibilityValue = switch engine.layout.preset {
+            case .pip: L10n.tr("capture.layout.pip")
+            case .sideBySide: L10n.tr("capture.layout.sideBySide")
+            case .topBottom: L10n.tr("capture.layout.topBottom")
+            }
+            return
+        }
         let layout = engine.layout
         let frames = layout.panes.map { pane in
             String(
@@ -285,13 +315,24 @@ final class CaptureViewController: UIViewController {
         case let .failed(message): L10n.format("notice.failed", message)
         case let .saved(inPhotos): L10n.tr(inPhotos ? "notice.saved.photos" : "notice.saved.app")
         case let .photoSaved(inPhotos): L10n.tr(inPhotos ? "notice.photo.photos" : "notice.photo.app")
+        case .photoFailed: L10n.tr("notice.photo.failed")
         case .noFormat: L10n.tr("notice.noFormat")
         }
         noticeLabel.text = "  \(text)  "
         noticeTask?.cancel()
         UIView.animate(withDuration: 0.2) { self.noticeLabel.alpha = 1 }
+        UIAccessibility.post(notification: .announcement, argument: text)
+        // What ended a recording or failed must not be missed: it stays longer and is felt.
+        let isProblem = switch notice {
+        case .stopped, .failed, .photoFailed, .thermalShutdown, .noFormat: true
+        default: false
+        }
+        if isProblem {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
+        let seconds = isProblem ? 10 : 4
         noticeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }
             UIView.animate(withDuration: 0.4) { self.noticeLabel.alpha = 0 }
         }
@@ -382,6 +423,7 @@ final class CaptureViewController: UIViewController {
     // MARK: Actions
 
     @objc private func toggleRecording() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if snapshot.isRecording {
             engine.stopRecording()
         } else {
@@ -533,7 +575,12 @@ final class CaptureViewController: UIViewController {
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
-        guard recognizer.state == .began, snapshot.mode == .dual else { return }
+        guard recognizer.state == .began else { return }
+        presentLayouts()
+    }
+
+    private func presentLayouts() {
+        guard snapshot.mode == .dual else { return }
         let sheet = UIAlertController(
             title: L10n.tr("capture.layout.title"),
             message: nil,

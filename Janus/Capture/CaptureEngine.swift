@@ -21,6 +21,7 @@ enum EngineNotice: Equatable {
     case failed(String)
     case saved(inPhotos: Bool)
     case photoSaved(inPhotos: Bool)
+    case photoFailed
     case noFormat
 }
 
@@ -596,7 +597,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func takePhoto() {
         guard let active, latest[driver] != nil, let folder = try? library.newDirectory(kind: .photo) else {
-            publish(notice: .failed("photo"))
+            publish(notice: .photoFailed)
             return
         }
         var written: [URL] = []
@@ -610,7 +611,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         if mode == .dual, settings.saveMode == .twoFiles {
             guard let back = latest[.back], let front = latest[.front] else {
                 library.removeIfEmpty(folder.url)
-                publish(notice: .failed("photo"))
+                publish(notice: .photoFailed)
                 return
             }
             write(orientedImage(back), suffix: "_back")
@@ -640,7 +641,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         guard !written.isEmpty else {
             library.removeIfEmpty(folder.url)
-            publish(notice: .failed("photo"))
+            publish(notice: .photoFailed)
             return
         }
         Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")

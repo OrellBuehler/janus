@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Janus records photos and videos with the front and back cameras.";
+"NSMicrophoneUsageDescription" = "Janus records sound with your videos.";
+"NSPhotoLibraryAddUsageDescription" = "Janus saves your recordings to your photo library.";

@@ -230,7 +230,8 @@ final class ExportViewController: UIViewController {
         exportTask = nil
         UIApplication.shared.isIdleTimerDisabled = false
         progressView.isHidden = true
-        statusLabel.text = L10n.tr("export.failed") + "\n" + String(describing: error)
+        statusLabel.text = L10n.tr("export.failed")
+        UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
         statusLabel.isHidden = false
         playButton.isHidden = true
         setControlsEnabled(true)

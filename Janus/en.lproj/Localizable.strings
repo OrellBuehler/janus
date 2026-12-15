@@ -16,11 +16,11 @@
 "notice.thermal.stepDown" = "The phone is hot. The format was lowered.";
 "notice.thermal.shutdown" = "The phone is too hot. The camera was stopped.";
 "notice.interrupted" = "The camera was interrupted.";
-"notice.stopped.thermal" = "Recording stopped: the phone is too hot. It was saved.";
-"notice.stopped.interrupted" = "Recording stopped: the camera was interrupted. It was saved.";
-"notice.stopped.lowStorage" = "Recording stopped: storage is almost full. It was saved.";
+"notice.stopped.thermal" = "Recording stopped: the phone is too hot. The recording was saved.";
+"notice.stopped.interrupted" = "Recording stopped: the camera was interrupted. The recording was saved.";
+"notice.stopped.lowStorage" = "Recording stopped: storage is almost full. The recording was saved.";
 "notice.stopped.failed" = "Recording stopped after an error. What was recorded was saved. (%@)";
-"notice.lowStorage" = "Not enough free storage.";
+"notice.lowStorage" = "Not enough free storage to record. Free up space and try again.";
 "notice.failed" = "Something went wrong: %@";
 "notice.saved.photos" = "Saved to Photos.";
 "notice.saved.app" = "Saved in the app's library.";
@@ -31,7 +31,7 @@
 "permission.openSettings" = "Open Settings";
 "library.title" = "Library";
 "library.done" = "Done";
-"library.empty" = "No recordings yet";
+"library.empty" = "No recordings yet. Record something and it appears here.";
 "library.kind.photo" = "Photo";
 "library.kind.video" = "Video";
 "library.kind.video.two" = "Video, two files";
@@ -55,7 +55,7 @@
 "export.start" = "Export";
 "export.running" = "Exporting…";
 "export.done" = "Exported";
-"export.failed" = "Export failed";
+"export.failed" = "The export failed. Please try again.";
 "export.play" = "Play";
 "settings.title" = "Settings";
 "settings.done" = "Done";
@@ -107,3 +107,11 @@
 "diagnostics.events" = "Events (%ld, newest first)";
 "diagnostics.exportFailed" = "The diagnostics could not be exported.";
 "diagnostics.ok" = "OK";
+"capture.stop" = "Stop recording";
+"capture.swap" = "Swap cameras";
+"capture.preview" = "Camera preview";
+"capture.timer" = "Recording time";
+"notice.photo.failed" = "The photo could not be saved.";
+"library.play.back" = "Play (back camera only)";
+"library.delete.title" = "Delete recording?";
+"library.delete.message" = "This only removes it from Janus. A copy in Photos is not deleted.";

@@ -171,7 +171,10 @@ final class LibraryViewController: UITableViewController {
     private func presentActions(for item: LibraryItem, from anchor: UIView) {
         let sheet = UIAlertController(title: item.name, message: nil, preferredStyle: .actionSheet)
         sheet.view.accessibilityIdentifier = "library.actions"
-        sheet.addAction(UIAlertAction(title: L10n.tr("library.play"), style: .default) { [weak self] _ in
+        let backOnly = item.kind == .video && item.isTwoFile
+            && !FileManager.default.fileExists(atPath: item.exportURL.path)
+        let playTitle = L10n.tr(backOnly ? "library.play.back" : "library.play")
+        sheet.addAction(UIAlertAction(title: playTitle, style: .default) { [weak self] _ in
             self?.play(item)
         })
         sheet.addAction(UIAlertAction(title: L10n.tr("library.share"), style: .default) { [weak self] _ in
@@ -183,7 +186,7 @@ final class LibraryViewController: UITableViewController {
             })
         }
         sheet.addAction(UIAlertAction(title: L10n.tr("library.delete"), style: .destructive) { [weak self] _ in
-            self?.delete(item)
+            self?.confirmDelete(item)
         })
         sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
         sheet.popoverPresentationController?.sourceView = anchor
@@ -226,6 +229,19 @@ final class LibraryViewController: UITableViewController {
 
     private func openExport(_ item: LibraryItem) {
         navigationController?.pushViewController(ExportViewController(item: item), animated: true)
+    }
+
+    private func confirmDelete(_ item: LibraryItem) {
+        let alert = UIAlertController(
+            title: L10n.tr("library.delete.title"),
+            message: L10n.tr("library.delete.message"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.tr("library.delete"), style: .destructive) { [weak self] _ in
+            self?.delete(item)
+        })
+        alert.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
+        present(alert, animated: true)
     }
 
     private func delete(_ item: LibraryItem) {
