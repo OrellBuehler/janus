@@ -4,13 +4,17 @@ import JanusKit
 import XCTest
 
 final class EngineTests: XCTestCase {
+    private func makeStore() throws -> SettingsStore {
+        let suite = "engine-tests-\(UUID().uuidString)"
+        return try SettingsStore(defaults: XCTUnwrap(UserDefaults(suiteName: suite)))
+    }
+
     private func makeEngine(
         source: ((DispatchQueue) -> FrameSource)? = nil,
+        store: SettingsStore? = nil,
         _ change: (inout AppSettings) -> Void
     ) throws -> (CaptureEngine, Library) {
-        let suite = "engine-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let store = SettingsStore(defaults: defaults)
+        let store = try store ?? makeStore()
         var settings = AppSettings()
         settings.dual.dynamicRange = .sdr
         settings.single.dynamicRange = .sdr
@@ -72,6 +76,25 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.uhd4k, 60))
         XCTAssertTrue(engine.layout.isSingle)
+    }
+
+    func testTheLastLayoutSurvivesARelaunchAndAModeChange() throws {
+        let store = try makeStore()
+        let stored = LayoutState.preset(.topBottom, primary: .front)
+        store.layout = stored
+        let (engine, _) = try makeEngine(store: store) { $0.defaultLayout = .sideBySide }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.layout, stored)
+        store.update { $0.mode = .single }
+        XCTAssertTrue(wait(engine) { $0.mode == .single && $0.isReady })
+        XCTAssertTrue(engine.layout.isSingle)
+        store.update { $0.mode = .dual }
+        XCTAssertTrue(wait(engine) { $0.mode == .dual && $0.isReady })
+        XCTAssertEqual(engine.layout, stored)
+        store.update { $0.secondSource = .ultraWide }
+        XCTAssertTrue(wait(engine) { $0.second == .ultraWide && $0.isReady })
+        XCTAssertEqual(engine.layout, stored)
     }
 
     private func record(_ engine: CaptureEngine, seconds: TimeInterval = 1.5) {

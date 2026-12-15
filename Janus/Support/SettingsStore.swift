@@ -7,6 +7,7 @@ final class SettingsStore: @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let key = "settings.v1"
+    private let layoutKey = "layout.v1"
     private let lock = NSLock()
     private var cached: AppSettings
 
@@ -32,6 +33,17 @@ final class SettingsStore: @unchecked Sendable {
                 defaults.set(data, forKey: key)
             }
             NotificationCenter.default.post(name: SettingsStore.didChange, object: self)
+        }
+    }
+
+    var layout: LayoutState? {
+        get { defaults.data(forKey: layoutKey).flatMap { try? JSONDecoder().decode(LayoutState.self, from: $0) } }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: layoutKey)
+            } else {
+                defaults.removeObject(forKey: layoutKey)
+            }
         }
     }
 

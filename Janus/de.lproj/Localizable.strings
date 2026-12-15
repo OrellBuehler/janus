@@ -116,9 +116,9 @@
 "library.delete.title" = "Aufnahme löschen?";
 "library.delete.message" = "Das entfernt sie nur aus Janus. Eine Kopie in Fotos bleibt erhalten.";
 "capture.hint" = "Ziehe das kleine Bild. Doppeltippe, um die Kameras zu tauschen. Halte gedrückt für Layouts.";
-"settings.mode.dual" = "Beide Kameras";
-"settings.mode.single" = "Eine Kamera";
-"settings.mode.footer" = "Mit einer Kamera sind höhere Auflösungen und Bildraten möglich.";
+"settings.mode.dual" = "Zwei Bilder";
+"settings.mode.single" = "Ein Bild";
+"settings.mode.footer" = "Ein Bild nimmt eine Kamera allein auf, mit höheren Auflösungen und Bildraten. Zwei Bilder kombinieren zwei Kameras oder zeigen eine Kamera zweimal.";
 "settings.saving.footer" = "Bei zwei Dateien bleibt jede Kamera getrennt. In der Bibliothek kannst du sie später kombinieren, auch mit einem anderen Layout.";
 "capture.layout.pipVertical" = "Bild im Bild, hochkant";
 "capture.layout.pipHorizontal" = "Bild im Bild, quer";

@@ -51,6 +51,7 @@ enum AppEnvironment {
         for item in Library.shared.items() {
             try? FileManager.default.removeItem(at: item.directory)
         }
+        SettingsStore.shared.layout = nil
         var settings = AppSettings()
         if let raw = value(after: "-saveMode"), let mode = SaveMode(rawValue: raw) {
             settings.saveMode = mode

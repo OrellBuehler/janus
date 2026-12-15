@@ -108,7 +108,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         self.library = library
         self.store = store
         settings = store.settings
-        sharedLayout = .preset(store.settings.defaultLayout, frontZoom: store.settings.secondSource.cropZoom)
+        sharedLayout = store.layout
+            ?? .preset(store.settings.defaultLayout, frontZoom: store.settings.secondSource.cropZoom)
         source.sink = self
         settingsObserver = NotificationCenter.default.addObserver(
             forName: SettingsStore.didChange,
@@ -249,12 +250,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let new = self.settings
             let layoutChanged = new.defaultLayout != old.defaultLayout || new.secondSource != old.secondSource
             if layoutChanged, self.mode == .dual {
-                self.layout = .preset(
-                    new.defaultLayout,
-                    primary: self.layout.primary,
-                    canvasAspect: self.canvas.aspect,
-                    frontZoom: new.secondSource.cropZoom
-                )
+                var layout = self.layout
+                if new.defaultLayout != old.defaultLayout {
+                    layout.apply(
+                        new.defaultLayout,
+                        canvasAspect: self.canvas.aspect,
+                        frontZoom: new.secondSource.cropZoom
+                    )
+                } else if new.secondSource.cropZoom != old.secondSource.cropZoom,
+                          let front = layout.paneIndex(for: .front)
+                {
+                    layout.panes[front].cropZoom = new.secondSource.cropZoom
+                }
+                self.layout = layout
+                self.store.layout = layout
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
@@ -364,7 +373,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if mode == .single {
                 self.layout = .single(self.settings.singleCamera)
             } else if self.layout.isSingle {
-                self.layout = .preset(
+                self.layout = self.store.layout ?? .preset(
                     self.settings.defaultLayout,
                     canvasAspect: self.canvas.aspect,
                     frontZoom: second.cropZoom

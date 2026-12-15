@@ -737,6 +737,14 @@ final class CaptureViewController: UIViewController {
         change(&layout)
         engine.layout = layout
         updatePreviewValue()
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(storeLayout), object: nil)
+        perform(#selector(storeLayout), with: nil, afterDelay: 0.5)
+    }
+
+    @objc private func storeLayout() {
+        let layout = engine.layout
+        guard !layout.isSingle else { return }
+        SettingsStore.shared.layout = layout
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {

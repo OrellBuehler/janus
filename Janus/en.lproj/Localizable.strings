@@ -116,9 +116,9 @@
 "library.delete.title" = "Delete recording?";
 "library.delete.message" = "This only removes it from Janus. A copy in Photos is not deleted.";
 "capture.hint" = "Drag the small picture. Double-tap to swap cameras. Touch and hold for layouts.";
-"settings.mode.dual" = "Both cameras";
-"settings.mode.single" = "One camera";
-"settings.mode.footer" = "One camera allows higher resolutions and frame rates.";
+"settings.mode.dual" = "Two pictures";
+"settings.mode.single" = "One picture";
+"settings.mode.footer" = "One picture records a single camera on its own, at higher resolutions and frame rates. Two pictures combine two cameras, or one camera shown twice.";
 "settings.saving.footer" = "Two files keep each camera separate. You can combine them later in the Library, with a different layout if you like.";
 "capture.layout.pipVertical" = "Picture in picture, vertical";
 "capture.layout.pipHorizontal" = "Picture in picture, horizontal";
