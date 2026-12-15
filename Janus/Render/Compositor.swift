@@ -51,6 +51,7 @@ private struct PaneUniforms {
     var mirror: Float
     var color: ColorUniforms
     var turns: Float
+    var feather: Float
 }
 
 private struct BlitUniforms {
@@ -211,10 +212,11 @@ final class Compositor: @unchecked Sendable {
                 ),
                 source: SIMD4(Float(source.x), Float(source.y), Float(source.width), Float(source.height)),
                 paneSize: SIMD2(Float(paneWidth), Float(paneHeight)),
-                cornerRadius: Float(pane.cornerRadius * paneHeight),
+                cornerRadius: Float(pane.radius(width: paneWidth, height: paneHeight)),
                 mirror: pane.camera == .front && request.mirrorFront ? 1 : 0,
                 color: ColorUniforms(ColorCoding(range: bufferRange)),
-                turns: Float(turns)
+                turns: Float(turns),
+                feather: Float(pane.featherWidth(width: paneWidth, height: paneHeight))
             )
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<PaneUniforms>.stride, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PaneUniforms>.stride, index: 0)

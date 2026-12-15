@@ -108,8 +108,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         self.library = library
         self.store = store
         settings = store.settings
-        sharedLayout = store.layout
+        var initial = store.layout
             ?? .preset(store.settings.defaultLayout, frontZoom: store.settings.secondSource.cropZoom)
+        initial.setPiPStyle(store.settings.pipStyle)
+        sharedLayout = initial
         source.sink = self
         settingsObserver = NotificationCenter.default.addObserver(
             forName: SettingsStore.didChange,
@@ -249,7 +251,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.settings = self.store.settings
             let new = self.settings
             let layoutChanged = new.defaultLayout != old.defaultLayout || new.secondSource != old.secondSource
-            if layoutChanged, self.mode == .dual {
+            if layoutChanged || new.pipStyle != old.pipStyle, self.mode == .dual {
                 var layout = self.layout
                 if new.defaultLayout != old.defaultLayout {
                     layout.apply(
@@ -262,6 +264,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 {
                     layout.panes[front].cropZoom = new.secondSource.cropZoom
                 }
+                layout.setPiPStyle(new.pipStyle)
                 self.layout = layout
                 self.store.layout = layout
             }
@@ -375,11 +378,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if mode == .single {
                 self.layout = .single(self.settings.singleCamera)
             } else if self.layout.isSingle {
-                self.layout = self.store.layout ?? .preset(
+                var restored = self.store.layout ?? .preset(
                     self.settings.defaultLayout,
                     canvasAspect: self.canvas.aspect,
                     frontZoom: second.cropZoom
                 )
+                restored.setPiPStyle(self.settings.pipStyle)
+                self.layout = restored
             }
             let offLadder = entry.map { !wanted.rungs().contains($0.rung) } ?? false
             let fellBack = offLadder || entry.map { $0.range != wanted.dynamicRange } ?? false
@@ -525,13 +530,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             Diagnostics.shared.log("session", "interruption ended")
         case let .failed(message):
             Diagnostics.shared.log("session", "runtime error: \(message)")
-            if recorder == nil {
-                publish(notice: .failed(message))
-            } else {
+            // A runtime error leaves the session stopped: bring it back, but not in a loop. A restart that
+            // works needs no message.
+            let restarting = !isSuspended && restarts < 3
+            if recorder != nil {
                 finishRecording(reason: .failed(message))
+            } else if !restarting {
+                publish(notice: .failed(message))
             }
-            // A runtime error leaves the session stopped: bring it back, but not in a loop.
-            if !isSuspended, restarts < 3 {
+            if restarting {
                 restarts += 1
                 configure()
             }

@@ -20,6 +20,11 @@ public struct Pane: Codable, Hashable, Sendable {
     public var cornerRadius: Double
     public var cropZoom: Double
     public var cropCenter: LayoutPoint
+    /// 0 is a rectangle, 1 rounds the shorter side completely (a circle when the pane is square). Wins over
+    /// `cornerRadius`, which older files carry alone.
+    public var roundness: Double?
+    /// The part of half the shorter side over which the edge fades out, 0 to 1.
+    public var feather: Double?
 
     public init(
         camera: CameraPosition,
@@ -27,7 +32,9 @@ public struct Pane: Codable, Hashable, Sendable {
         zIndex: Int = 0,
         cornerRadius: Double = 0,
         cropZoom: Double = 1,
-        cropCenter: LayoutPoint = .center
+        cropCenter: LayoutPoint = .center,
+        roundness: Double? = nil,
+        feather: Double? = nil
     ) {
         self.camera = camera
         self.frame = frame
@@ -35,6 +42,53 @@ public struct Pane: Codable, Hashable, Sendable {
         self.cornerRadius = cornerRadius
         self.cropZoom = cropZoom
         self.cropCenter = cropCenter
+        self.roundness = roundness
+        self.feather = feather
+    }
+
+    /// The corner radius in the unit of `width` and `height`.
+    public func radius(width: Double, height: Double) -> Double {
+        let half = min(width, height) / 2
+        if let roundness {
+            return roundness.clamped(0, 1) * half
+        }
+        return min(cornerRadius * height, half)
+    }
+
+    /// The width of the fading edge in the unit of `width` and `height`.
+    public func featherWidth(width: Double, height: Double) -> Double {
+        (feather ?? 0).clamped(0, 1) * min(width, height) / 2
+    }
+}
+
+public struct PiPStyle: Codable, Hashable, Sendable {
+    public var roundness: Double
+    public var feather: Double
+
+    public init(roundness: Double = 0.2, feather: Double = 0) {
+        self.roundness = roundness
+        self.feather = feather
+    }
+}
+
+public enum PiPCorner: Sendable {
+    case topLeft, topRight, bottomLeft, bottomRight
+
+    public init(right: Bool, bottom: Bool) {
+        self = switch (right, bottom) {
+        case (false, false): .topLeft
+        case (true, false): .topRight
+        case (false, true): .bottomLeft
+        case (true, true): .bottomRight
+        }
+    }
+
+    public var isRight: Bool {
+        self == .topRight || self == .bottomRight
+    }
+
+    public var isBottom: Bool {
+        self == .bottomLeft || self == .bottomRight
     }
 }
 
@@ -162,6 +216,53 @@ public extension LayoutState {
         frame.x = (frame.x + delta.x).clamped(0, 1 - frame.width)
         frame.y = (frame.y + delta.y).clamped(0, 1 - frame.height)
         panes[index].frame = frame
+    }
+
+    mutating func setPiPStyle(_ style: PiPStyle) {
+        guard let index = pipIndex else { return }
+        panes[index].roundness = style.roundness.clamped(0, 1)
+        panes[index].feather = style.feather.clamped(0, 1)
+    }
+
+    /// Where the corner to resize from sits: the one that points to the middle of the canvas.
+    var pipResizeCorner: PiPCorner? {
+        guard let index = pipIndex else { return nil }
+        let center = panes[index].frame.center
+        return PiPCorner(right: center.x < 0.5, bottom: center.y < 0.5)
+    }
+
+    /// Drags one corner; the opposite corner stays where it is.
+    mutating func resizePiP(corner: PiPCorner, by delta: LayoutPoint, canvasAspect: Double) {
+        guard let index = pipIndex, canvasAspect > 0 else { return }
+        let frame = panes[index].frame
+        var width = frame.width + (corner.isRight ? delta.x : -delta.x)
+        var height = frame.height + (corner.isBottom ? delta.y : -delta.y)
+        let smallest = LayoutLimits.pipMinSize * LayoutLimits.pipMinAspect
+        width = width.clamped(smallest, LayoutLimits.pipMaxSize)
+        height = height.clamped(smallest, LayoutLimits.pipMaxSize)
+        let low = LayoutLimits.pipMinAspect / canvasAspect
+        let high = LayoutLimits.pipMaxAspect / canvasAspect
+        let widthLeads = abs(delta.x) >= abs(delta.y)
+        if width / height > high {
+            if widthLeads { height = width / high } else { width = height * high }
+        } else if width / height < low {
+            if widthLeads { height = width / low } else { width = height * low }
+        }
+        if max(width, height) < LayoutLimits.pipMinSize {
+            let factor = LayoutLimits.pipMinSize / max(width, height)
+            width *= factor
+            height *= factor
+        }
+        let anchorX = corner.isRight ? frame.x : frame.maxX
+        let anchorY = corner.isBottom ? frame.y : frame.maxY
+        width = min(width, corner.isRight ? 1 - anchorX : anchorX)
+        height = min(height, corner.isBottom ? 1 - anchorY : anchorY)
+        panes[index].frame = LayoutRect(
+            x: corner.isRight ? anchorX : anchorX - width,
+            y: corner.isBottom ? anchorY : anchorY - height,
+            width: width,
+            height: height
+        )
     }
 
     func pipAspect(canvasAspect: Double) -> Double? {

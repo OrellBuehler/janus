@@ -111,6 +111,27 @@ final class CaptureFlowTests: XCTestCase {
         return (numbers[2], numbers[3], numbers[4])
     }
 
+    func testTheHandleResizesTheSmallPicture() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let before = secondPane(preview.value as? String ?? "")
+        let handle = app.descendants(matching: .any)["capture.pipHandle"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 20))
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: 0.2,
+            thenDragTo: start.withOffset(CGVector(dx: -60, dy: -60)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.1
+        )
+        XCTAssertTrue(waitForValue(preview) { value in
+            guard let pane = self.secondPane(value), let before else { return false }
+            return pane.width > before.width + 0.05
+        })
+    }
+
     func testTheSameCameraShownTwiceCanHaveAHorizontalPiP() {
         let app = launch(["-second", "same", "-resolution", "hd720"])
         let preview = app.otherElements["capture.preview"]

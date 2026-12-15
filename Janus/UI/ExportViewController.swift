@@ -264,9 +264,9 @@ final class ExportViewController: UIViewController {
         let primary: CameraPosition = primaryControl.selectedSegmentIndex == 1 ? .front : .back
         switch layoutControl.selectedSegmentIndex {
         case 1:
-            guard let frame = pipFrame else { return .preset(.pip, primary: primary) }
             var layout = LayoutState.preset(.pip, primary: primary, canvasAspect: canvasAspect)
-            if let index = layout.pipIndex {
+            layout.setPiPStyle(SettingsStore.shared.settings.pipStyle)
+            if let frame = pipFrame, let index = layout.pipIndex {
                 layout.panes[index].frame = frame
             }
             return .custom(layout)

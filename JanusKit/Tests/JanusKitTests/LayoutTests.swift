@@ -749,4 +749,47 @@ struct SourceRectTests {
         #expect(rect.y == 0)
         #expect(isClose(rect.height, 1))
     }
+
+    @Test func draggingACornerKeepsTheOppositeOne() {
+        let aspect = 9.0 / 16.0
+        var layout = LayoutState.preset(.pip, canvasAspect: aspect)
+        let before = layout.panes[1].frame
+        #expect(layout.pipResizeCorner == .topLeft)
+        layout.resizePiP(corner: .topLeft, by: LayoutPoint(x: -0.1, y: -0.05), canvasAspect: aspect)
+        let after = layout.panes[1].frame
+        #expect(abs(after.maxX - before.maxX) < 1e-9)
+        #expect(abs(after.maxY - before.maxY) < 1e-9)
+        #expect(abs(after.width - (before.width + 0.1)) < 1e-9)
+        #expect(abs(after.height - (before.height + 0.05)) < 1e-9)
+        layout.resizePiP(corner: .topLeft, by: LayoutPoint(x: -2, y: -2), canvasAspect: aspect)
+        let large = layout.panes[1].frame
+        #expect(large.width <= LayoutLimits.pipMaxSize + 1e-9)
+        #expect(large.x >= 0 && large.y >= 0)
+        layout.resizePiP(corner: .topLeft, by: LayoutPoint(x: 2, y: 2), canvasAspect: aspect)
+        let small = layout.panes[1].frame
+        #expect(max(small.width, small.height) >= LayoutLimits.pipMinSize - 1e-9)
+        let pixelAspect = small.width / small.height * aspect
+        #expect(pixelAspect >= LayoutLimits.pipMinAspect - 1e-9)
+        #expect(pixelAspect <= LayoutLimits.pipMaxAspect + 1e-9)
+    }
+
+    @Test func roundnessReachesACircleAndOldFilesKeepTheirRadius() throws {
+        var pane = Pane(camera: .front, frame: .full, cornerRadius: 0.1)
+        #expect(pane.radius(width: 200, height: 100) == 10)
+        #expect(pane.featherWidth(width: 200, height: 100) == 0)
+        pane.roundness = 1
+        pane.feather = 0.5
+        #expect(pane.radius(width: 100, height: 100) == 50)
+        #expect(pane.radius(width: 200, height: 100) == 50)
+        #expect(pane.featherWidth(width: 200, height: 100) == 25)
+        let old = #"{"camera":"front","frame":{"x":0,"y":0,"width":1,"height":1},"zIndex":1,"cornerRadius":0.1,"#
+            + #""cropZoom":1,"cropCenter":{"x":0.5,"y":0.5}}"#
+        let decoded = try JSONDecoder().decode(Pane.self, from: Data(old.utf8))
+        #expect(decoded.roundness == nil)
+        var layout = LayoutState.preset(.pip)
+        layout.setPiPStyle(PiPStyle(roundness: 2, feather: 0.3))
+        #expect(layout.panes[1].roundness == 1)
+        #expect(layout.panes[1].feather == 0.3)
+        #expect(layout.panes[0].roundness == nil)
+    }
 }

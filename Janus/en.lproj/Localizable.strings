@@ -148,3 +148,9 @@
 "settings.photoSize.largest" = "Largest";
 "settings.photoSize.value" = "Up to %ld MP";
 "settings.photo.footer" = "The camera delivers the closest size its current video format offers. The largest size can take a moment longer and is reduced when two cameras cannot spare it.";
+"settings.section.pip" = "Small picture";
+"settings.pipRoundness" = "Corner rounding";
+"settings.pipFeather" = "Soft edge";
+"settings.pip.footer" = "Rounding goes from a rectangle to fully round; a square small picture becomes a circle. The soft edge lets the picture fade out towards its border. Both show in the preview, recordings, photos and exports.";
+"capture.pipHandle" = "Resize small picture";
+"capture.layout.pipSquare" = "Picture in picture, square";

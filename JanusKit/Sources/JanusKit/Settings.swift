@@ -145,6 +145,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var lowPowerPreview: Bool
     public var photoResolution: PhotoResolution
     public var photoSaveMode: SaveMode
+    public var pipStyle: PiPStyle
 
     public init(
         dual: CaptureSettings = .auto,
@@ -157,7 +158,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         secondSource: SecondSource = .front,
         lowPowerPreview: Bool = true,
         photoResolution: PhotoResolution = .mp12,
-        photoSaveMode: SaveMode? = nil
+        photoSaveMode: SaveMode? = nil,
+        pipStyle: PiPStyle = PiPStyle()
     ) {
         self.dual = dual
         self.single = single
@@ -170,11 +172,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.lowPowerPreview = lowPowerPreview
         self.photoResolution = photoResolution
         self.photoSaveMode = photoSaveMode ?? saveMode
+        self.pipStyle = pipStyle
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
-        case photoResolution, photoSaveMode
+        case photoResolution, photoSaveMode, pipStyle
     }
 
     public init(from decoder: Decoder) throws {
@@ -190,6 +193,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         lowPowerPreview = try container.decodeIfPresent(Bool.self, forKey: .lowPowerPreview) ?? true
         photoResolution = (try? container.decodeIfPresent(PhotoResolution.self, forKey: .photoResolution)) ?? .mp12
         photoSaveMode = (try? container.decodeIfPresent(SaveMode.self, forKey: .photoSaveMode)) ?? saveMode
+        pipStyle = (try? container.decodeIfPresent(PiPStyle.self, forKey: .pipStyle)) ?? PiPStyle()
     }
 
     /// The second picture of one camera is a crop of the first: two identical raw files would be pointless.

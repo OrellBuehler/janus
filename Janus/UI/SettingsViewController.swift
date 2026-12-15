@@ -15,6 +15,8 @@ final class SettingsViewController: UITableViewController {
         case photoSaveMode
         case layout
         case mirror
+        case pipRoundness
+        case pipFeather
         case diagnostics
         case version
     }
@@ -35,6 +37,7 @@ final class SettingsViewController: UITableViewController {
     private let engine: CaptureEngine
     private var groups: [Group] = []
     private var observer: (any NSObjectProtocol)?
+    private var isSliding = false
 
     init(engine: CaptureEngine) {
         self.engine = engine
@@ -138,6 +141,13 @@ final class SettingsViewController: UITableViewController {
             footer: savingFooter.joined(separator: "\n\n"),
             rows: [.saveMode, .layout, .mirror]
         ))
+        if activeMode == .dual {
+            result.append(Group(
+                header: L10n.tr("settings.section.pip"),
+                footer: L10n.tr("settings.pip.footer"),
+                rows: [.pipRoundness, .pipFeather]
+            ))
+        }
         var photoFooter = [L10n.tr("settings.photo.footer")]
         if isLocked(.photoSaveMode) {
             photoFooter.append(L10n.tr("settings.saveMode.forced"))
@@ -156,6 +166,8 @@ final class SettingsViewController: UITableViewController {
     }
 
     private func reload() {
+        // A reload would take the slider away from under the finger.
+        guard !isSliding else { return }
         rebuild()
         tableView.reloadData()
     }
@@ -172,14 +184,14 @@ final class SettingsViewController: UITableViewController {
             activeMode == .dual && settings.secondSource.forcesComposited
         case .mirror:
             activeMode == .dual && !settings.secondSource.isMirrored
-        case .layout, .diagnostics, .version:
+        case .layout, .diagnostics, .version, .pipRoundness, .pipFeather:
             false
         }
     }
 
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
-        case .mirror, .lowPower, .version:
+        case .mirror, .lowPower, .version, .pipRoundness, .pipFeather:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics,
              .photoSize, .photoSaveMode:
@@ -203,6 +215,8 @@ final class SettingsViewController: UITableViewController {
         case .photoSaveMode: L10n.tr("settings.saveMode")
         case .layout: L10n.tr("settings.layout")
         case .mirror: L10n.tr("settings.mirror")
+        case .pipRoundness: L10n.tr("settings.pipRoundness")
+        case .pipFeather: L10n.tr("settings.pipFeather")
         case .diagnostics: L10n.tr("settings.diagnostics")
         case .version: L10n.tr("settings.version")
         }
@@ -222,6 +236,8 @@ final class SettingsViewController: UITableViewController {
         case .photoSaveMode: "settings.photoSaveMode"
         case .layout: "settings.layout"
         case .mirror: "settings.mirror"
+        case .pipRoundness: "settings.pipRoundness"
+        case .pipFeather: "settings.pipFeather"
         case .diagnostics: "settings.diagnostics"
         case .version: "settings.version"
         }
@@ -246,7 +262,7 @@ final class SettingsViewController: UITableViewController {
             return label(saveMode)
         case .layout: return label(current.defaultLayout)
         case .version: return versionText
-        case .mirror, .lowPower, .diagnostics: return nil
+        case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather: return nil
         }
     }
 
@@ -439,7 +455,7 @@ final class SettingsViewController: UITableViewController {
                     change: { $0.defaultLayout = value }
                 ))
             }
-        case .mirror, .lowPower, .diagnostics, .version:
+        case .mirror, .lowPower, .diagnostics, .version, .pipRoundness, .pipFeather:
             break
         }
         return result
@@ -489,26 +505,75 @@ final class SettingsViewController: UITableViewController {
         return L10n.format(key, combination)
     }
 
-    private func presentChoices(for row: Row, at indexPath: IndexPath) {
-        let message = valueText(row).map { L10n.format("settings.current", $0) }
-        let sheet = UIAlertController(title: rowTitle(row), message: message, preferredStyle: .actionSheet)
-        for (index, option) in options(for: row).enumerated() {
-            var text = option.title
-            if let reason = option.reason {
-                text = L10n.format("settings.option.unavailable", option.title, reason)
-            }
-            let action = UIAlertAction(title: text, style: .default) { [weak self] _ in
+    /// The select of a row: a button that shows the current value and opens the choices as a menu.
+    private func makeMenuButton(for row: Row, list: [Option], locked: Bool) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = valueText(row)
+        configuration.image = UIImage(systemName: "chevron.up.chevron.down")
+        configuration.imagePlacement = .trailing
+        configuration.imagePadding = 5
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(scale: .small)
+        configuration.baseForegroundColor = locked ? .tertiaryLabel : .secondaryLabel
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 0)
+        let button = UIButton(configuration: configuration)
+        var actions: [UIAction] = []
+        for (index, option) in list.enumerated() {
+            let action = UIAction(title: option.title) { [weak self] _ in
                 self?.choose(row, index: index)
             }
-            action.isEnabled = option.reason == nil
-            sheet.addAction(action)
+            action.state = option.isSelected ? .on : .off
+            if let reason = option.reason {
+                action.subtitle = reason
+                action.attributes = .disabled
+            }
+            actions.append(action)
         }
-        sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
-        if let popover = sheet.popoverPresentationController {
-            popover.sourceView = tableView
-            popover.sourceRect = tableView.rectForRow(at: indexPath)
-        }
-        present(sheet, animated: true)
+        button.menu = UIMenu(children: actions)
+        button.showsMenuAsPrimaryAction = true
+        button.isEnabled = !locked
+        button.accessibilityIdentifier = identifier(row) + ".menu"
+        button.accessibilityLabel = rowTitle(row)
+        button.accessibilityValue = valueText(row)
+        button.sizeToFit()
+        return button
+    }
+
+    private func makeSlider(for row: Row) -> UISlider {
+        let slider = UISlider(frame: CGRect(x: 0, y: 0, width: 170, height: 30))
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        let style = settings.pipStyle
+        let isFeather = identifier(row) == identifier(.pipFeather)
+        slider.value = Float(isFeather ? style.feather : style.roundness)
+        slider.accessibilityIdentifier = identifier(row)
+        slider.accessibilityLabel = rowTitle(row)
+        let changed = isFeather ? #selector(featherChanged(_:)) : #selector(roundnessChanged(_:))
+        slider.addTarget(self, action: changed, for: .valueChanged)
+        slider.addTarget(self, action: #selector(slidingBegan), for: .touchDown)
+        slider.addTarget(
+            self,
+            action: #selector(slidingEnded),
+            for: [.touchUpInside, .touchUpOutside, .touchCancel]
+        )
+        return slider
+    }
+
+    @objc private func slidingBegan() {
+        isSliding = true
+    }
+
+    @objc private func slidingEnded() {
+        isSliding = false
+    }
+
+    @objc private func roundnessChanged(_ sender: UISlider) {
+        let value = Double(sender.value)
+        SettingsStore.shared.update { $0.pipStyle.roundness = value }
+    }
+
+    @objc private func featherChanged(_ sender: UISlider) {
+        let value = Double(sender.value)
+        SettingsStore.shared.update { $0.pipStyle.feather = value }
     }
 
     private func choose(_ row: Row, index: Int) {
@@ -574,8 +639,9 @@ final class SettingsViewController: UITableViewController {
         let locked = isLocked(row)
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         var content = UIListContentConfiguration.valueCell()
+        let choices = options(for: row)
         content.text = rowTitle(row)
-        content.secondaryText = valueText(row)
+        content.secondaryText = choices.isEmpty ? valueText(row) : nil
         if locked {
             content.textProperties.color = .secondaryLabel
             content.secondaryTextProperties.color = .tertiaryLabel
@@ -599,8 +665,12 @@ final class SettingsViewController: UITableViewController {
             let toggle = makeLowPowerSwitch()
             toggle.isEnabled = !locked
             cell.accessoryView = toggle
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .version,
-             .photoSize, .photoSaveMode:
+        case .pipRoundness, .pipFeather:
+            cell.accessoryView = makeSlider(for: row)
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
+             .photoSaveMode:
+            cell.accessoryView = makeMenuButton(for: row, list: choices, locked: locked)
+        case .version:
             break
         }
         return cell
@@ -618,8 +688,8 @@ final class SettingsViewController: UITableViewController {
             navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
              .photoSaveMode:
-            presentChoices(for: row, at: indexPath)
-        case .mirror, .lowPower, .version:
+            (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
+        case .mirror, .lowPower, .version, .pipRoundness, .pipFeather:
             break
         }
     }

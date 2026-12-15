@@ -15,6 +15,7 @@ Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 2
 - The default format is 4K at 30 frames in SDR. 60 frames and 10-bit HLG are choices in Settings.
 - Heat and battery: a lighter preview format while nothing records (a recording switches to the selected format first), cameras that pause after two minutes without a touch, and a hot recording that lowers its frame rate instead of stopping.
 - Single-camera mode for formats that dual capture cannot reach.
+- The small picture has a resize handle on its corner, shape shortcuts (vertical, square, horizontal), and a configurable look: corner rounding from a rectangle to a circle and a soft, fading edge.
 - Dual photos from one photo output per camera, composed in the layout on screen or saved as two files, independent of the video save mode, in a selectable size (largest, up to 12, 8 or 2 MP).
 
 ## Layout

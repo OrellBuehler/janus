@@ -119,8 +119,10 @@ final class ExportPreviewView: UIView {
                 height: pane.frame.height * height
             )
             context.saveGState()
-            let radius = pane.cornerRadius * target.height
-            let path = UIBezierPath(roundedRect: target, cornerRadius: radius)
+            // The thumbnail shows the fading edge as a smaller shape.
+            let feather = pane.featherWidth(width: target.width, height: target.height) / 2
+            let radius = max(pane.radius(width: target.width, height: target.height) - feather, 0)
+            let path = UIBezierPath(roundedRect: target.insetBy(dx: feather, dy: feather), cornerRadius: radius)
             context.addPath(path.cgPath)
             context.clip()
             if mirrorFront, pane.camera == .front {

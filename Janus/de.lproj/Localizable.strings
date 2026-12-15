@@ -148,3 +148,9 @@
 "settings.photoSize.largest" = "Grösste";
 "settings.photoSize.value" = "Bis %ld MP";
 "settings.photo.footer" = "Die Kamera liefert die nächstliegende Grösse, die ihr aktuelles Videoformat anbietet. Die grösste Grösse kann einen Moment länger dauern und wird reduziert, wenn zwei Kameras sie nicht verkraften.";
+"settings.section.pip" = "Kleines Bild";
+"settings.pipRoundness" = "Eckenrundung";
+"settings.pipFeather" = "Weicher Rand";
+"settings.pip.footer" = "Die Rundung reicht vom Rechteck bis ganz rund; ein quadratisches kleines Bild wird zum Kreis. Der weiche Rand lässt das Bild zum Rand hin ausblenden. Beides gilt für Vorschau, Aufnahmen, Fotos und Exporte.";
+"capture.pipHandle" = "Kleines Bild skalieren";
+"capture.layout.pipSquare" = "Bild im Bild, quadratisch";

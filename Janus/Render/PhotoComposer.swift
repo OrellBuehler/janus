@@ -58,12 +58,19 @@ enum PhotoComposer {
             image = image.transformed(by: scale)
                 .transformed(by: CGAffineTransform(translationX: target.minX, y: target.minY))
                 .cropped(to: target)
-            if pane.cornerRadius > 0 {
+            let radius = pane.radius(width: target.width, height: target.height)
+            let feather = pane.featherWidth(width: target.width, height: target.height)
+            if radius > 0 || feather > 0 {
+                // The fading edge is a blurred mask: close to the ramp of the video shader, not identical.
                 let generator = CIFilter.roundedRectangleGenerator()
-                generator.extent = target
-                generator.radius = Float(pane.cornerRadius * target.height)
+                generator.extent = target.insetBy(dx: feather / 2, dy: feather / 2)
+                generator.radius = Float(max(radius - feather / 2, 0))
                 generator.color = .white
-                if let mask = generator.outputImage {
+                var shape = generator.outputImage
+                if feather > 0 {
+                    shape = shape?.applyingGaussianBlur(sigma: feather / 4).cropped(to: target)
+                }
+                if let mask = shape {
                     result = image.applyingFilter("CIBlendWithAlphaMask", parameters: [
                         kCIInputBackgroundImageKey: result,
                         kCIInputMaskImageKey: mask,

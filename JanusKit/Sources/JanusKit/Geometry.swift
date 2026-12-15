@@ -37,8 +37,8 @@ public struct LayoutRect: Codable, Hashable, Sendable {
         LayoutPoint(x: x + width / 2, y: y + height / 2)
     }
 
-    public func contains(_ point: LayoutPoint) -> Bool {
-        point.x >= x && point.x <= maxX && point.y >= y && point.y <= maxY
+    public func contains(_ point: LayoutPoint, margin: Double = 0) -> Bool {
+        point.x >= x - margin && point.x <= maxX + margin && point.y >= y - margin && point.y <= maxY + margin
     }
 }
 

@@ -39,6 +39,8 @@ final class CaptureViewController: UIViewController {
 
     private var snapshot = EngineSnapshot()
     private var drag: Drag?
+    private let pipHandle = HandleView()
+    private var resizeCorner: PiPCorner?
     private var pinchAxis = PinchAxis.uniform
     private var pinchedPiP = false
     private var lastNoticeID = 0
@@ -195,6 +197,91 @@ final class CaptureViewController: UIViewController {
             previewView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             previewView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        buildPiPHandle()
+    }
+
+    private func buildPiPHandle() {
+        pipHandle.image = UIImage(
+            systemName: "arrow.up.left.and.arrow.down.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+        )
+        pipHandle.tintColor = .white
+        pipHandle.contentMode = .center
+        pipHandle.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        pipHandle.layer.cornerRadius = 15
+        pipHandle.layer.borderWidth = 1
+        pipHandle.layer.borderColor = UIColor.white.withAlphaComponent(0.7).cgColor
+        pipHandle.isUserInteractionEnabled = true
+        pipHandle.isAccessibilityElement = true
+        pipHandle.accessibilityIdentifier = "capture.pipHandle"
+        pipHandle.accessibilityLabel = L10n.tr("capture.pipHandle")
+        pipHandle.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
+        pipHandle.isHidden = true
+        pipHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleResize)))
+        view.insertSubview(pipHandle, aboveSubview: previewView)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutPiPHandle()
+    }
+
+    /// The handle sits on the corner of the small picture that points to the middle of the canvas.
+    private func layoutPiPHandle() {
+        let layout = engine.layout
+        guard snapshot.mode == .dual, snapshot.isReady, let index = layout.pipIndex,
+              let corner = resizeCorner ?? layout.pipResizeCorner
+        else {
+            pipHandle.isHidden = true
+            return
+        }
+        let frame = layout.panes[index].frame
+        let mapping = mapping
+        let point = mapping.viewRect(canvas: LayoutRect(
+            x: corner.isRight ? frame.maxX : frame.x,
+            y: corner.isBottom ? frame.maxY : frame.y,
+            width: 0,
+            height: 0
+        ))
+        let pane = mapping.viewRect(canvas: frame)
+        let size = previewView.bounds.size
+        pipHandle.isHidden = false
+        pipHandle.center = CGPoint(
+            x: previewView.frame.minX + point.x * size.width,
+            y: previewView.frame.minY + point.y * size.height
+        )
+        let right = point.x > pane.x + pane.width / 2
+        let below = point.y > pane.y + pane.height / 2
+        pipHandle.transform = right == below ? .identity : CGAffineTransform(rotationAngle: .pi / 2)
+    }
+
+    @objc private func handleResize(_ recognizer: UIPanGestureRecognizer) {
+        guard snapshot.mode == .dual else { return }
+        switch recognizer.state {
+        case .began:
+            resizeCorner = engine.layout.pipResizeCorner
+        case .changed:
+            let translation = recognizer.translation(in: previewView)
+            recognizer.setTranslation(.zero, in: previewView)
+            let size = previewView.bounds.size
+            guard size.width > 0, size.height > 0, let corner = resizeCorner else { return }
+            let delta = mapping.canvasDelta(view: LayoutPoint(
+                x: Double(translation.x / size.width),
+                y: Double(translation.y / size.height)
+            ))
+            let aspect = snapshot.canvas.aspect
+            update { $0.resizePiP(corner: corner, by: delta, canvasAspect: aspect) }
+        case .ended, .cancelled, .failed:
+            resizeCorner = nil
+            let insets = snapInsets
+            let aspect = snapshot.canvas.aspect
+            update {
+                $0.snapPiPAspect(canvasAspect: aspect)
+                $0.snapPiP(canvasAspect: aspect, insets: insets, within: LayoutLimits.pipAttachDistance)
+            }
+        default:
+            break
+        }
     }
 
     private func buildBadge() {
@@ -457,6 +544,7 @@ final class CaptureViewController: UIViewController {
     }
 
     private func updatePreviewValue() {
+        layoutPiPHandle()
         guard AppEnvironment.isUITest else {
             previewView.accessibilityValue = switch engine.layout.preset {
             case .pip: L10n.tr("capture.layout.pip")
@@ -838,7 +926,8 @@ final class CaptureViewController: UIViewController {
             let viewAxis = pinchAxis
             var resizedPiP = false
             update { layout in
-                if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
+                // Two fingers rarely fit into the small picture: a pinch next to it counts as well.
+                if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point, margin: 0.08) {
                     resizedPiP = true
                     switch viewAxis {
                     case .uniform:
@@ -905,9 +994,13 @@ final class CaptureViewController: UIViewController {
         ]
         let aspect = snapshot.canvas.aspect
         let zoom = snapshot.second.cropZoom
+        let style = SettingsStore.shared.settings.pipStyle
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
-                self?.update { $0.apply(preset, canvasAspect: aspect, frontZoom: zoom) }
+                self?.update {
+                    $0.apply(preset, canvasAspect: aspect, frontZoom: zoom)
+                    $0.setPiPStyle(style)
+                }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
             sheet.addAction(action)
@@ -915,14 +1008,20 @@ final class CaptureViewController: UIViewController {
         let insets = snapInsets
         let shapes: [(String, String, Double)] = [
             ("capture.layout.pipVertical", "layout.pipVertical", LayoutLimits.pipVerticalAspect),
+            ("capture.layout.pipSquare", "layout.pipSquare", LayoutLimits.pipSquareAspect),
             ("capture.layout.pipHorizontal", "layout.pipHorizontal", LayoutLimits.pipHorizontalAspect),
         ]
         for (key, identifier, shape) in shapes {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
+                // Only the shape changes: the small picture keeps its place and its size.
                 self?.update { layout in
-                    layout.apply(.pip, canvasAspect: aspect, frontZoom: zoom)
+                    if layout.preset != .pip {
+                        layout.apply(.pip, canvasAspect: aspect, frontZoom: zoom)
+                        layout.setPiPStyle(style)
+                        layout.snapPiP(canvasAspect: aspect, insets: insets)
+                    }
                     layout.setPiPAspect(shape, canvasAspect: aspect)
-                    layout.snapPiP(canvasAspect: aspect, insets: insets)
+                    layout.snapPiP(canvasAspect: aspect, insets: insets, within: LayoutLimits.pipAttachDistance)
                 }
             }
             action.accessibilityIdentifier = identifier
@@ -968,5 +1067,11 @@ final class TouchObserver: UIGestureRecognizer {
         super.touchesBegan(touches, with: event)
         touched()
         state = .failed
+    }
+}
+
+private final class HandleView: UIImageView {
+    override func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -10, dy: -10).contains(point)
     }
 }
