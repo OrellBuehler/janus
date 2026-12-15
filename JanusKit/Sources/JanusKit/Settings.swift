@@ -66,7 +66,7 @@ public struct CaptureSettings: Codable, Hashable, Sendable {
     public init(
         resolution: ResolutionSetting = .auto,
         frameRate: FrameRateSetting = .auto,
-        dynamicRange: DynamicRange = .hlg
+        dynamicRange: DynamicRange = .sdr
     ) {
         self.resolution = resolution
         self.frameRate = frameRate
@@ -82,8 +82,10 @@ public struct CaptureSettings: Codable, Hashable, Sendable {
 
     public static let auto = CaptureSettings()
 
+    /// An automatic frame rate means 30: two cameras at 60 heat the phone too fast to be the default. 60 only
+    /// follows where no 30 exists.
     public func rungs(ceiling: ThermalCeiling = .none) -> [Rung] {
-        Rung.ladder.filter { rung in
+        let allowed = Rung.ladder.filter { rung in
             if let wanted = resolution.resolution {
                 guard rung.resolution == wanted else { return false }
             }
@@ -94,6 +96,8 @@ public struct CaptureSettings: Codable, Hashable, Sendable {
             }
             return ceiling.allows(rung)
         }
+        guard frameRate == .auto else { return allowed }
+        return allowed.filter { $0.frameRate == 30 } + allowed.filter { $0.frameRate != 30 }
     }
 }
 

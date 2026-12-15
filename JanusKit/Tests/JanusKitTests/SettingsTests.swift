@@ -11,9 +11,8 @@ struct CaptureSettingsTests {
     @Test func autoSettingsLeaveOutTwentyFour() {
         let rungs = CaptureSettings(dynamicRange: .sdr).rungs()
         #expect(rungs == [
-            Rung(.uhd4k, 60), Rung(.uhd4k, 30),
-            Rung(.hd1080, 60), Rung(.hd1080, 30),
-            Rung(.hd720, 60), Rung(.hd720, 30),
+            Rung(.uhd4k, 30), Rung(.hd1080, 30), Rung(.hd720, 30),
+            Rung(.uhd4k, 60), Rung(.hd1080, 60), Rung(.hd720, 60),
         ])
         #expect(!rungs.contains { $0.frameRate == 24 })
     }
@@ -28,7 +27,16 @@ struct CaptureSettingsTests {
 
     @Test func explicitResolutionWithAutoFrameRate() {
         let rungs = CaptureSettings(resolution: .hd1080).rungs()
-        #expect(rungs == [Rung(.hd1080, 60), Rung(.hd1080, 30)])
+        #expect(rungs == [Rung(.hd1080, 30), Rung(.hd1080, 60)])
+    }
+
+    @Test func theDefaultIsFourKThirtyInSDR() {
+        #expect(CaptureSettings().rungs().first == Rung(.uhd4k, 30))
+        #expect(CaptureSettings().dynamicRange == .sdr)
+        #expect(CaptureSettings.auto.rungs() == [
+            Rung(.uhd4k, 30), Rung(.hd1080, 30), Rung(.hd720, 30),
+            Rung(.uhd4k, 60), Rung(.hd1080, 60), Rung(.hd720, 60),
+        ])
     }
 
     @Test func explicitBothYieldsExactlyOneRung() {
@@ -36,8 +44,8 @@ struct CaptureSettingsTests {
         #expect(CaptureSettings(resolution: .hd720, frameRate: .fps24).rungs() == [Rung(.hd720, 24)])
     }
 
-    @Test func autoStaysInLadderOrder() {
-        let rungs = CaptureSettings.auto.rungs()
+    @Test func anExplicitFrameRateStaysInLadderOrder() {
+        let rungs = CaptureSettings(frameRate: .fps60).rungs()
         let positions = rungs.compactMap { Rung.ladder.firstIndex(of: $0) }
         #expect(positions == positions.sorted())
         #expect(rungs.first == Rung(.uhd4k, 60))
@@ -50,7 +58,7 @@ struct CaptureSettingsTests {
 
     @Test func thermalCeilingFiltersResolution() {
         let rungs = CaptureSettings.auto.rungs(ceiling: ThermalCeiling(maxResolution: .hd1080))
-        #expect(rungs == [Rung(.hd1080, 60), Rung(.hd1080, 30), Rung(.hd720, 60), Rung(.hd720, 30)])
+        #expect(rungs == [Rung(.hd1080, 30), Rung(.hd720, 30), Rung(.hd1080, 60), Rung(.hd720, 60)])
     }
 
     @Test func thermalCeilingCanEmptyAnExplicitSetting() {

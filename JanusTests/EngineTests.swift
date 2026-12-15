@@ -64,7 +64,10 @@ final class EngineTests: XCTestCase {
     }
 
     func testSingleModeReachesFormatsDualCannot() throws {
-        let (engine, _) = try makeEngine { $0.mode = .single }
+        let (engine, _) = try makeEngine {
+            $0.mode = .single
+            $0.single.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.uhd4k, 60))
@@ -81,7 +84,10 @@ final class EngineTests: XCTestCase {
 
     func testCompositedRecordingLandsInTheLibrary() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let (engine, library) = try makeEngine { $0.dual.resolution = .hd720 }
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         record(engine)
@@ -94,6 +100,7 @@ final class EngineTests: XCTestCase {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine {
             $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
         }
         engine.start()
@@ -115,6 +122,7 @@ final class EngineTests: XCTestCase {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine {
             $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
             $0.secondSource = .same
         }
@@ -132,7 +140,11 @@ final class EngineTests: XCTestCase {
     }
 
     func testTheSameCameraReachesFormatsDualCannot() throws {
-        let (engine, _) = try makeEngine { $0.secondSource = .same }
+        let (engine, _) = try makeEngine {
+            $0.secondSource = .same
+            $0.dual.frameRate = .fps60
+            $0.single.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.uhd4k, 60))
@@ -161,6 +173,7 @@ final class EngineTests: XCTestCase {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine {
             $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
             $0.secondSource = .ultraWide
         }
@@ -178,7 +191,10 @@ final class EngineTests: XCTestCase {
 
     func testTheCameraRunsALighterFormatUntilARecordingStarts() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let (engine, _) = try makeEngine { $0.dual.resolution = .hd720 }
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd720, 60))
@@ -206,6 +222,7 @@ final class EngineTests: XCTestCase {
 
         let (off, _) = try makeEngine {
             $0.mode = .single
+            $0.single.frameRate = .fps60
             $0.lowPowerPreview = false
         }
         off.start()
@@ -213,7 +230,10 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(off.snapshot.active?.rung, Rung(.uhd4k, 60))
         XCTAssertNil(off.snapshot.previewRung)
 
-        let (on, _) = try makeEngine { $0.mode = .single }
+        let (on, _) = try makeEngine {
+            $0.mode = .single
+            $0.single.frameRate = .fps60
+        }
         on.start()
         XCTAssertTrue(wait(on) { $0.isReady })
         XCTAssertEqual(on.snapshot.active?.rung, Rung(.uhd4k, 60))
@@ -222,7 +242,10 @@ final class EngineTests: XCTestCase {
 
     func testAPhotoComesFromTheFullFormatAndThePreviewReturns() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let (engine, library) = try makeEngine { $0.dual.resolution = .hd720 }
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
         engine.capturePhoto()
@@ -232,7 +255,10 @@ final class EngineTests: XCTestCase {
     }
 
     func testCriticalPressureStepsTheFormatDown() throws {
-        let (engine, _) = try makeEngine { $0.mode = .single }
+        let (engine, _) = try makeEngine {
+            $0.mode = .single
+            $0.single.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         engine.queue.async { engine.receive(.thermal(.critical)) }
@@ -248,7 +274,10 @@ final class EngineTests: XCTestCase {
     func testPhotoOutputsTakeAComposedPhotoWithoutLeavingThePreviewFormat() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let box = SourceBox()
-        let (engine, library) = try makeEngine(source: box.make) { $0.dual.resolution = .hd720 }
+        let (engine, library) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
         engine.capturePhoto()
@@ -266,6 +295,7 @@ final class EngineTests: XCTestCase {
         let box = SourceBox()
         let (engine, library) = try makeEngine(source: box.make) {
             $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
             $0.saveMode = .twoFiles
         }
         engine.start()
@@ -284,6 +314,7 @@ final class EngineTests: XCTestCase {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, _) = try makeEngine {
             $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
             $0.lowPowerPreview = false
         }
         engine.start()

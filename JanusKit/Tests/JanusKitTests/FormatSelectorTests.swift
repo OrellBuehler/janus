@@ -357,7 +357,7 @@ struct PlanTests {
 
     @Test func hlgPlanStartsAtTheTopRungWithFullResolutionFront() {
         let plan = FormatSelector.plan(
-            settings: CaptureSettings(dynamicRange: .hlg),
+            settings: CaptureSettings(frameRate: .fps60, dynamicRange: .hlg),
             mode: .dual,
             back: capableFormats(),
             front: capableFormats(startIndex: 10)
@@ -365,13 +365,13 @@ struct PlanTests {
         #expect(plan.first?.rung == Rung(.uhd4k, 60))
         #expect(plan.first?.pair.range == .hlg)
         #expect(plan.first?.pair.front?.resolution == .uhd4k)
-        #expect(plan.last?.rung == Rung(.hd720, 30))
+        #expect(plan.last?.rung == Rung(.hd720, 60))
         #expect(plan.last?.pair.range == .sdr)
     }
 
     @Test func rungsStayInLadderOrderWithinEachRange() {
         let plan = FormatSelector.plan(
-            settings: CaptureSettings(dynamicRange: .hlg),
+            settings: CaptureSettings(frameRate: .fps30, dynamicRange: .hlg),
             mode: .dual,
             back: capableFormats(),
             front: capableFormats(startIndex: 10)

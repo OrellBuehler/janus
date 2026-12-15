@@ -89,9 +89,9 @@ struct ResolveTests {
         #expect(resolved?.fellBack == false)
     }
 
-    @Test func picksHigherFrameRateAtTheSameResolution() {
+    @Test func autoPicksThirtyOverSixtyAtTheSameResolution() {
         let table = makeTable(.dual, hlg: [Rung(.uhd4k, 30), Rung(.uhd4k, 60), Rung(.hd1080, 60)])
-        #expect(table.resolve(hlgAuto, mode: .dual)?.entry.rung == Rung(.uhd4k, 60))
+        #expect(table.resolve(hlgAuto, mode: .dual)?.entry.rung == Rung(.uhd4k, 30))
     }
 
     @Test func autoNeverResolvesToTwentyFour() {
@@ -102,7 +102,7 @@ struct ResolveTests {
     @Test func explicitSettingIsHonouredWhenSupported() {
         let table = makeTable(.dual, hlg: [Rung(.uhd4k, 60), Rung(.hd1080, 60), Rung(.hd1080, 30)])
         let resolved = table.resolve(CaptureSettings(resolution: .hd1080, dynamicRange: .hlg), mode: .dual)
-        #expect(resolved?.entry.rung == Rung(.hd1080, 60))
+        #expect(resolved?.entry.rung == Rung(.hd1080, 30))
         #expect(resolved?.fellBack == false)
 
         let exact = table.resolve(
@@ -114,10 +114,10 @@ struct ResolveTests {
     }
 
     @Test func fallsBackFromHLGToSDRAndFlagsIt() {
-        let table = makeTable(.dual, sdr: [Rung(.hd1080, 60), Rung(.hd720, 30)])
+        let table = makeTable(.dual, sdr: [Rung(.hd1080, 60), Rung(.hd1080, 30), Rung(.hd720, 30)])
         let resolved = table.resolve(hlgAuto, mode: .dual)
         #expect(resolved?.entry.range == .sdr)
-        #expect(resolved?.entry.rung == Rung(.hd1080, 60))
+        #expect(resolved?.entry.rung == Rung(.hd1080, 30))
         #expect(resolved?.fellBack == true)
     }
 
