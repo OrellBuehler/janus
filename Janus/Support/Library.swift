@@ -9,6 +9,8 @@ struct LibraryItem: Hashable {
     var files: [URL]
     var sidecar: URL?
     var date: Date
+    /// When the sidecar last changed: an edit in the editor changes the picture of the recording.
+    var revision: Date?
 
     var isTwoFile: Bool {
         sidecar != nil
@@ -25,7 +27,44 @@ struct LibraryItem: Hashable {
     }
 
     var exportURL: URL {
-        directory.appendingPathComponent("\(name)_export.mov")
+        directory.appendingPathComponent("\(name)_export.\(kind == .photo ? "heic" : "mov")")
+    }
+
+    var isExported: Bool {
+        FileManager.default.fileExists(atPath: exportURL.path)
+    }
+}
+
+/// The items a recording added to Photos, one identifier per line in a hidden file of its folder: deleting the
+/// recording can delete them too.
+enum PhotosLinks {
+    static let fileName = ".photos"
+
+    static func identifiers(in directory: URL) -> [String] {
+        let url = directory.appendingPathComponent(fileName)
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    static func add(_ added: [String], to directory: URL) {
+        guard !added.isEmpty, FileManager.default.fileExists(atPath: directory.path) else { return }
+        let known = identifiers(in: directory)
+        let all = known + added.filter { !known.contains($0) }
+        let url = directory.appendingPathComponent(fileName)
+        try? (all.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+private final class CreatedAssets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+
+    var identifiers: [String] {
+        lock.withLock { stored }
+    }
+
+    func add(_ identifier: String) {
+        lock.withLock { stored.append(identifier) }
     }
 }
 
@@ -57,28 +96,55 @@ final class Library: @unchecked Sendable {
             let directory = root.appendingPathComponent(name, isDirectory: true)
             let contents = (try? files.contentsOfDirectory(
                 at: directory,
-                includingPropertiesForKeys: [.creationDateKey]
+                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey]
             )) ?? []
             let media = contents
                 .filter { ["mov", "heic"].contains($0.pathExtension.lowercased()) }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
             guard !media.isEmpty else { return nil }
             let date = (try? directory.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let sidecar = contents.first { $0.pathExtension == "json" }
+            let revision = try? sidecar?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             return LibraryItem(
                 name: name,
                 directory: directory,
                 kind: name.hasPrefix("IMG") ? .photo : .video,
                 files: media,
-                sidecar: contents.first { $0.pathExtension == "json" },
-                date: date
+                sidecar: sidecar,
+                date: date,
+                revision: revision
             )
         }
         .sorted { $0.date > $1.date }
     }
 
+    /// Removes the recording, and with the setting on, what it added to Photos: iOS asks before that goes.
     func delete(_ item: LibraryItem) {
+        let linked = PhotosLinks.identifiers(in: item.directory)
         try? files.removeItem(at: item.directory)
         notify()
+        if SettingsStore.shared.settings.deleteFromPhotos, !linked.isEmpty, AppEnvironment.savesToPhotos {
+            Library.deleteFromPhotos(linked)
+        }
+    }
+
+    private static func deleteFromPhotos(_ identifiers: [String]) {
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            guard status == .authorized || status == .limited else {
+                Diagnostics.shared.log("photos", "delete skipped: no access")
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+                PHAssetChangeRequest.deleteAssets(assets)
+            } completionHandler: { success, error in
+                if let error {
+                    Diagnostics.shared.log("photos", "delete failed: \(error.localizedDescription)")
+                } else {
+                    Diagnostics.shared.log("photos", "deleted \(identifiers.count) item(s): \(success)")
+                }
+            }
+        }
     }
 
     func removeIfEmpty(_ directory: URL) {
@@ -100,8 +166,14 @@ final class Library: @unchecked Sendable {
         return values?.volumeAvailableCapacityForImportantUsage ?? .max
     }
 
-    /// Copies media into the photo library when the user allows adding. Returns false when it stays in the app only.
-    static func saveToPhotos(_ urls: [URL], kind: RecordingKind, completion: @escaping @Sendable (Bool) -> Void) {
+    /// Copies media into the photo library when the user allows adding, and notes what it added in `directory`.
+    /// Returns false when it stays in the app only.
+    static func saveToPhotos(
+        _ urls: [URL],
+        kind: RecordingKind,
+        directory: URL? = nil,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
         guard !urls.isEmpty, AppEnvironment.savesToPhotos else {
             completion(false)
             return
@@ -111,16 +183,23 @@ final class Library: @unchecked Sendable {
                 completion(false)
                 return
             }
+            let created = CreatedAssets()
             PHPhotoLibrary.shared().performChanges {
                 for url in urls {
                     let request = PHAssetCreationRequest.forAsset()
                     let options = PHAssetResourceCreationOptions()
                     options.shouldMoveFile = false
                     request.addResource(with: kind == .video ? .video : .photo, fileURL: url, options: options)
+                    if let identifier = request.placeholderForCreatedAsset?.localIdentifier {
+                        created.add(identifier)
+                    }
                 }
             } completionHandler: { success, error in
                 if let error {
                     Diagnostics.shared.log("photos", "save failed: \(error.localizedDescription)")
+                }
+                if success, let directory {
+                    PhotosLinks.add(created.identifiers, to: directory)
                 }
                 completion(success)
             }

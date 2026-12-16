@@ -84,6 +84,7 @@ struct AppSettingsTests {
         #expect(settings.saveMode == .composited)
         #expect(settings.defaultLayout == .pip)
         #expect(settings.mirrorFront)
+        #expect(!settings.deleteFromPhotos)
     }
 
     @Test func captureSettingsAreKeptPerMode() {
@@ -109,7 +110,8 @@ struct AppSettingsTests {
             singleCamera: .front,
             saveMode: .twoFiles,
             defaultLayout: .topBottom,
-            mirrorFront: false
+            mirrorFront: false,
+            deleteFromPhotos: true
         )
         settings.single = CaptureSettings(resolution: .uhd4k)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))

@@ -232,7 +232,7 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(highest.waitForExistence(timeout: 10))
     }
 
-    func testTwoFileRecordingExportsAsOneFile() {
+    func testTwoFileRecordingIsEditedAndExported() {
         let app = launch(["-saveMode", "twoFiles"])
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
@@ -243,18 +243,49 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
 
         app.buttons["capture.library"].tap()
-        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.'")).firstMatch
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        let export = app.buttons["Export as one file…"]
+        // A tap opens the editor, not a menu.
+        let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip,back") })
+        canvas.doubleTap()
+        XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip,front") })
+        let play = app.buttons["editor.play"]
+        play.tap()
+        XCTAssertTrue(waitForValue(play) { $0 == "playing" || $0 == "paused" })
+
+        let export = app.buttons["editor.export"]
         XCTAssertTrue(export.waitForExistence(timeout: 10))
         export.tap()
-        let exportPreview = app.descendants(matching: .any)["export.preview"].firstMatch
-        XCTAssertTrue(exportPreview.waitForExistence(timeout: 10))
-        let start = app.buttons["export.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 10))
-        start.tap()
-        XCTAssertTrue(waitForLabel(app.staticTexts["export.status"], timeout: 60) { $0 == "Exported" })
-        XCTAssertTrue(app.buttons["export.play"].isEnabled)
+        XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
+        XCTAssertTrue(app.buttons["editor.share"].isHittable)
+    }
+
+    func testTwoFilePhotoIsEditedAndExported() {
+        let app = launch(["-saveMode", "twoFiles"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let photo = app.buttons["capture.photo"]
+        XCTAssertTrue(waitForValue(photo) { _ in photo.isEnabled })
+        photo.tap()
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.IMG'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'library.share.IMG'"))
+            .firstMatch.exists)
+        row.tap()
+        let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip") })
+        app.buttons["editor.layout"].tap()
+        let sideBySide = app.buttons["editor.layout.sideBySide"]
+        XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
+        sideBySide.tap()
+        XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("sideBySide") })
+
+        app.buttons["editor.export"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
     }
 }

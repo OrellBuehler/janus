@@ -4,18 +4,6 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 final class CaptureViewController: UIViewController {
-    private enum Drag {
-        case pip
-        case divider
-        case crop(Int)
-    }
-
-    private enum PinchAxis {
-        case horizontal
-        case vertical
-        case uniform
-    }
-
     private let engine: CaptureEngine
     private let previewView = PreviewView()
     private let badge = UILabel()
@@ -38,7 +26,7 @@ final class CaptureViewController: UIViewController {
     private var powerTask: Task<Void, Never>?
 
     private var snapshot = EngineSnapshot()
-    private var drag: Drag?
+    private var drag: LayoutDrag?
     private let pipHandle = HandleView()
     private var resizeCorner: PiPCorner?
     private var pinchAxis = PinchAxis.uniform
@@ -53,7 +41,6 @@ final class CaptureViewController: UIViewController {
 
     private static let hintShownKey = "hint.gestures.shown"
     private static let sectionHintShownKey = "hint.section.shown"
-    private static let pinchAxisRatio = 1.5
 
     init(engine: CaptureEngine) {
         self.engine = engine
@@ -946,16 +933,7 @@ final class CaptureViewController: UIViewController {
         let layout = engine.layout
         switch recognizer.state {
         case .began:
-            let point = canvasPoint(recognizer)
-            if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
-                drag = isChoosingSection ? .crop(pip) : .pip
-            } else if layout.isNearDivider(point) {
-                drag = .divider
-            } else if let index = layout.paneIndex(at: point) {
-                drag = .crop(index)
-            } else {
-                drag = nil
-            }
+            drag = layout.drag(startingAt: canvasPoint(recognizer), choosingSection: isChoosingSection)
         case .changed:
             let translation = recognizer.translation(in: previewView)
             recognizer.setTranslation(.zero, in: previewView)
@@ -968,23 +946,14 @@ final class CaptureViewController: UIViewController {
             let point = canvasPoint(recognizer)
             let canvasAspect = snapshot.canvas.aspect
             update { layout in
-                switch drag {
-                case .pip:
-                    layout.movePiP(by: delta)
-                case .divider:
-                    layout.setDivider(layout.preset == .sideBySide ? point.x : point.y)
-                case let .crop(index):
-                    guard layout.panes.indices.contains(index) else { return }
-                    let camera = layout.panes[index].camera
-                    guard let aspect = sourceAspect(for: camera) else { return }
-                    layout.slideCrop(
-                        paneAt: index,
-                        by: delta,
-                        canvasAspect: canvasAspect,
-                        sourceAspect: aspect,
-                        mirrored: isMirrored(camera)
-                    )
-                }
+                layout.apply(
+                    drag,
+                    delta: delta,
+                    at: point,
+                    canvasAspect: canvasAspect,
+                    sourceAspect: sourceAspect(for:),
+                    mirrored: isMirrored
+                )
             }
         case .ended, .cancelled, .failed:
             if case .pip? = drag {
@@ -999,16 +968,11 @@ final class CaptureViewController: UIViewController {
         }
     }
 
-    /// Two touches that are clearly side by side change the width, clearly above each other the height.
     private func axis(of recognizer: UIPinchGestureRecognizer) -> PinchAxis {
         guard recognizer.numberOfTouches >= 2 else { return .uniform }
         let first = recognizer.location(ofTouch: 0, in: previewView)
         let second = recognizer.location(ofTouch: 1, in: previewView)
-        let dx = abs(first.x - second.x)
-        let dy = abs(first.y - second.y)
-        if dx > dy * Self.pinchAxisRatio { return .horizontal }
-        if dy > dx * Self.pinchAxisRatio { return .vertical }
-        return .uniform
+        return PinchAxis(dx: Double(first.x - second.x), dy: Double(first.y - second.y))
     }
 
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
@@ -1028,32 +992,14 @@ final class CaptureViewController: UIViewController {
             let zoomsPiP = isChoosingSection
             var resizedPiP = false
             update { layout in
-                // Two fingers rarely fit into the small picture: a pinch next to it counts as well.
-                if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point, margin: 0.08) {
-                    guard !zoomsPiP else {
-                        layout.zoomCrop(paneAt: pip, scale: scale)
-                        return
-                    }
-                    resizedPiP = true
-                    switch viewAxis {
-                    case .uniform:
-                        layout.resizePiP(scale: scale)
-                    case .horizontal:
-                        layout.reshapePiP(
-                            scaleX: turned ? 1 : scale,
-                            scaleY: turned ? scale : 1,
-                            canvasAspect: aspect
-                        )
-                    case .vertical:
-                        layout.reshapePiP(
-                            scaleX: turned ? scale : 1,
-                            scaleY: turned ? 1 : scale,
-                            canvasAspect: aspect
-                        )
-                    }
-                } else if let index = layout.paneIndex(at: point) {
-                    layout.zoomCrop(paneAt: index, scale: scale)
-                }
+                resizedPiP = layout.pinch(
+                    scale: scale,
+                    at: point,
+                    axis: viewAxis,
+                    turned: turned,
+                    choosingSection: zoomsPiP,
+                    canvasAspect: aspect
+                )
             }
             if resizedPiP {
                 pinchedPiP = true
@@ -1114,10 +1060,7 @@ final class CaptureViewController: UIViewController {
         let style = SettingsStore.shared.settings.pipStyle
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
-                self?.update {
-                    $0.apply(preset, canvasAspect: aspect)
-                    $0.setPiPStyle(style)
-                }
+                self?.update { $0.choose(preset, style: style, canvasAspect: aspect) }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
             sheet.addAction(action)
@@ -1130,16 +1073,7 @@ final class CaptureViewController: UIViewController {
         ]
         for (key, identifier, shape) in shapes {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
-                // Only the shape changes: the small picture keeps its place and its size.
-                self?.update { layout in
-                    if layout.preset != .pip {
-                        layout.apply(.pip, canvasAspect: aspect)
-                        layout.setPiPStyle(style)
-                        layout.snapPiP(canvasAspect: aspect, insets: insets)
-                    }
-                    layout.setPiPAspect(shape, canvasAspect: aspect)
-                    layout.snapPiP(canvasAspect: aspect, insets: insets, within: LayoutLimits.pipAttachDistance)
-                }
+                self?.update { $0.choosePiPShape(shape, style: style, canvasAspect: aspect, insets: insets) }
             }
             action.accessibilityIdentifier = identifier
             sheet.addAction(action)
@@ -1206,7 +1140,8 @@ final class TouchObserver: UIGestureRecognizer {
     }
 }
 
-private final class HandleView: UIImageView {
+/// The resize handle on the corner of the small picture, easier to hit than it looks.
+final class HandleView: UIImageView {
     override func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
         bounds.insetBy(dx: -10, dy: -10).contains(point)
     }
