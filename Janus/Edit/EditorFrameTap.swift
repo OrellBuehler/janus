@@ -119,7 +119,7 @@ class EditorFrameTap: NSObject, AVVideoCompositing, @unchecked Sendable {
 }
 
 /// The same for recordings in HLG: the source pictures stay 10 bit.
-final class EditorFrameTapHLG: EditorFrameTap {
+final class EditorFrameTapHLG: EditorFrameTap, @unchecked Sendable {
     /// Matches the convenience initializer of the superclass, which it cannot call: no override.
     convenience init() {
         self.init(range: .hlg)

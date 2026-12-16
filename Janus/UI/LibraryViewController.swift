@@ -166,7 +166,7 @@ final class LibraryViewController: UITableViewController {
             let share = UIAction(title: L10n.tr("library.share"), image: UIImage(systemName: "square.and.arrow.up")) {
                 _ in
                 guard let self else { return }
-                share(item, from: tableView.cellForRow(at: indexPath) ?? tableView)
+                self.share(item, from: tableView.cellForRow(at: indexPath) ?? tableView)
             }
             let delete = UIAction(
                 title: L10n.tr("library.delete"),
