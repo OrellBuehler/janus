@@ -112,14 +112,6 @@ public enum SecondSource: String, Codable, CaseIterable, Sendable {
     public var isMirrored: Bool {
         self == .front
     }
-
-    public var forcesComposited: Bool {
-        self == .same
-    }
-
-    public var cropZoom: Double {
-        self == .same ? 2 : 1
-    }
 }
 
 public struct CaptureSettings: Codable, Hashable, Sendable {
@@ -179,6 +171,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var photoSaveMode: SaveMode
     public var pipStyle: PiPStyle
     public var videoQuality: VideoQuality
+    /// The camera that is shown twice with `SecondSource.same`.
+    public var sameCamera: CameraPosition
 
     public init(
         dual: CaptureSettings = .auto,
@@ -193,7 +187,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         photoResolution: PhotoResolution = .mp12,
         photoSaveMode: SaveMode? = nil,
         pipStyle: PiPStyle = PiPStyle(),
-        videoQuality: VideoQuality = .standard
+        videoQuality: VideoQuality = .standard,
+        sameCamera: CameraPosition = .back
     ) {
         self.dual = dual
         self.single = single
@@ -208,11 +203,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.photoSaveMode = photoSaveMode ?? saveMode
         self.pipStyle = pipStyle
         self.videoQuality = videoQuality
+        self.sameCamera = sameCamera
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
-        case photoResolution, photoSaveMode, pipStyle, videoQuality
+        case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,15 +226,16 @@ public struct AppSettings: Codable, Hashable, Sendable {
         photoSaveMode = (try? container.decodeIfPresent(SaveMode.self, forKey: .photoSaveMode)) ?? saveMode
         pipStyle = (try? container.decodeIfPresent(PiPStyle.self, forKey: .pipStyle)) ?? PiPStyle()
         videoQuality = (try? container.decodeIfPresent(VideoQuality.self, forKey: .videoQuality)) ?? .standard
+        sameCamera = (try? container.decodeIfPresent(CameraPosition.self, forKey: .sameCamera)) ?? .back
     }
 
-    /// The second picture of one camera is a crop of the first: two identical raw files would be pointless.
-    public var effectiveSaveMode: SaveMode {
-        mode == .dual && secondSource.forcesComposited ? .composited : saveMode
+    public var showsOneCameraTwice: Bool {
+        mode == .dual && secondSource == .same
     }
 
+    /// Photos cannot be recomposed later: a photo of one camera without its small picture would lose it for good.
     public var effectivePhotoSaveMode: SaveMode {
-        mode == .dual && secondSource.forcesComposited ? .composited : photoSaveMode
+        showsOneCameraTwice ? .composited : photoSaveMode
     }
 
     public func capture(for mode: CaptureMode) -> CaptureSettings {

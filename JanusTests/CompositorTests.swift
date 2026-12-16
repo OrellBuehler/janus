@@ -11,7 +11,8 @@ final class CompositorTests: XCTestCase {
         range: DynamicRange,
         buffers: [CameraPosition: CVPixelBuffer],
         turns: [CameraPosition: Int] = [:],
-        mirrorFront: Bool = false
+        mirrorFront: Bool = false,
+        mirrorBack: Bool = false
     ) throws -> CVPixelBuffer {
         let compositor = try Compositor()
         compositor.configure(canvas: canvas, range: range)
@@ -19,6 +20,7 @@ final class CompositorTests: XCTestCase {
         var request = RenderRequest(layout: layout, buffers: buffers)
         request.turns = turns
         request.mirrorFront = mirrorFront
+        request.mirrorBack = mirrorBack
         request.output = output
         XCTAssertTrue(compositor.render(request, wait: true))
         return output
@@ -109,6 +111,8 @@ final class CompositorTests: XCTestCase {
         try assertColor(TestBuffers.color(in: mirrored, x: 0.2, y: 0.5), .frontColor)
         let back = try render(.single(.back), range: .sdr, buffers: [.back: halves], mirrorFront: true)
         try assertColor(TestBuffers.color(in: back, x: 0.2, y: 0.5), .backColor)
+        let both = try render(.single(.back), range: .sdr, buffers: [.back: halves], mirrorBack: true)
+        try assertColor(TestBuffers.color(in: both, x: 0.2, y: 0.5), .frontColor)
     }
 
     func testMissingCameraLeavesItsPaneBlack() throws {

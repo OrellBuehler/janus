@@ -53,6 +53,7 @@ struct PiPShapeTests {
 
     @Test func setAspectLimitsTheLongerSide() {
         var layout = LayoutState.preset(.pip, canvasAspect: portraitAspect)
+        layout.resizePiP(scale: 10)
         layout.setPiPAspect(LayoutLimits.pipHorizontalAspect, canvasAspect: portraitAspect)
         #expect(isClose(longer(pip(layout)), LayoutLimits.pipMaxSize))
         #expect(isClose(aspect(layout, portraitAspect), LayoutLimits.pipHorizontalAspect, tolerance: 1e-6))
@@ -182,7 +183,7 @@ struct PiPShapeTests {
     @Test func reshapeRespectsTheSizeLimitsAndTheCanvas() {
         var layout = LayoutState.preset(.pip, canvasAspect: portraitAspect)
         layout.reshapePiP(scaleX: 50, scaleY: 50, canvasAspect: portraitAspect)
-        #expect(isClose(longer(pip(layout)), LayoutLimits.pipMaxSize))
+        #expect(isClose(pip(layout).width * pip(layout).height, LayoutLimits.pipMaxArea))
         #expect(isInsideCanvas(pip(layout)))
         layout.reshapePiP(scaleX: 0.001, scaleY: 0.001, canvasAspect: portraitAspect)
         #expect(isClose(longer(pip(layout)), LayoutLimits.pipMinSize))
@@ -311,6 +312,7 @@ struct PiPShapeTests {
                 #expect(isInsideCanvas(frame))
                 #expect(longer(frame) <= LayoutLimits.pipMaxSize + 1e-9)
                 #expect(longer(frame) >= LayoutLimits.pipMinSize - 1e-9)
+                #expect(frame.width * frame.height <= LayoutLimits.pipMaxArea + 1e-9)
                 let current = aspect(layout, canvasAspect)
                 #expect(current >= LayoutLimits.pipMinAspect - 1e-6)
                 #expect(current <= LayoutLimits.pipMaxAspect + 1e-6)
@@ -325,23 +327,5 @@ struct PiPShapeTests {
         let rect = layout.panes[1].sourceRect(canvasAspect: canvasAspect, sourceAspect: 9.0 / 16.0)
         #expect(isClose(rect.width, 1))
         #expect(rect.height < 1)
-    }
-
-    @Test func frontZoomAppliesToTheFrontPaneOnly() {
-        let layout = LayoutState.preset(.pip, primary: .back, frontZoom: 2)
-        #expect(layout.panes[0].cropZoom == 1)
-        #expect(layout.panes[1].cropZoom == 2)
-        let swapped = LayoutState.preset(.sideBySide, primary: .front, frontZoom: 2)
-        #expect(swapped.panes[0].camera == .front)
-        #expect(swapped.panes[0].cropZoom == 2)
-        #expect(swapped.panes[1].cropZoom == 1)
-        var applied = LayoutState.preset(.topBottom)
-        applied.apply(.pip, canvasAspect: portraitAspect, frontZoom: 2)
-        #expect(applied == LayoutState.preset(.pip, canvasAspect: portraitAspect, frontZoom: 2))
-        #expect(LayoutState.preset(.pip) == LayoutState.preset(.pip, frontZoom: 1))
-    }
-
-    @Test func singleLayoutIsNotAffectedByTheFrontZoom() {
-        #expect(LayoutState.single(.front).panes[0].cropZoom == 1)
     }
 }

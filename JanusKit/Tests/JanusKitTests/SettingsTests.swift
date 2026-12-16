@@ -161,21 +161,19 @@ struct SecondSourceTests {
         #expect(SecondSource.allCases.filter(\.isMirrored) == [.front])
     }
 
-    @Test func theSameCameraStartsZoomedIn() {
-        #expect(SecondSource.same.cropZoom == 2)
-        #expect(SecondSource.allCases.filter { $0 != .same }.allSatisfy { $0.cropZoom == 1 })
-    }
-
-    @Test func theSameCameraForcesACompositedFile() {
-        var settings = AppSettings(saveMode: .twoFiles)
-        #expect(settings.effectiveSaveMode == .twoFiles)
-        settings.secondSource = .ultraWide
-        #expect(settings.effectiveSaveMode == .twoFiles)
-        settings.secondSource = .same
-        #expect(settings.effectiveSaveMode == .composited)
-        #expect(settings.saveMode == .twoFiles)
+    @Test func theSameCameraIsTheBackOneUntilItIsSet() throws {
+        var settings = AppSettings(secondSource: .same)
+        #expect(settings.sameCamera == .back)
+        #expect(settings.showsOneCameraTwice)
+        settings.sameCamera = .front
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).sameCamera == .front)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["sameCamera"] = nil
+        let old = try JSONSerialization.data(withJSONObject: object)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: old).sameCamera == .back)
         settings.mode = .single
-        #expect(settings.effectiveSaveMode == .twoFiles)
+        #expect(!settings.showsOneCameraTwice)
     }
 
     @Test func roundTripsThroughJSON() throws {

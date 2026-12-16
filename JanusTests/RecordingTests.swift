@@ -231,6 +231,36 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
     }
 
+    func testACleanFileOfOneCameraExportsWithItsSmallPicture() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        var setup = self.setup(directory, range: .sdr)
+        setup.second = .same
+        let format = VideoFormat(width: 320, height: 180, range: .sdr, frameRate: 30)
+        let recorder = try TwoFileRecorder(
+            setup: setup,
+            formats: [.back: format],
+            layout: .preset(.sideBySide)
+        )
+        let buffer = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .backColor)
+        for frame in 0 ..< 15 {
+            recorder.append(CameraFrame(camera: .back, buffer: buffer, time: time(frame)))
+            usleep(50000)
+        }
+        let result = finish(recorder)
+        XCTAssertEqual(result.videos.map(\.lastPathComponent), ["REC_0001_back.mov"])
+        let sidecar = try XCTUnwrap(result.sidecar)
+        let exported = try await Recompositor.export(
+            sidecarURL: sidecar,
+            choice: .recorded,
+            output: directory.appendingPathComponent("export.mov")
+        )
+        let pictures = try await frames(of: exported, count: 1)
+        let first = try XCTUnwrap(pictures.first)
+        try assertColor(TestBuffers.color(in: first, x: 0.25, y: 0.5), .backColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+    }
+
     private func frames(of url: URL, count: Int) async throws -> [CVPixelBuffer] {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)

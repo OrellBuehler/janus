@@ -32,6 +32,8 @@ The simulator has no camera, so `AppEnvironment.makeSource` gives the app `Synth
 - `suspend`/`resume` follow the app, `hold`/`release` a screen that covers the cameras; held cameras stay off when the app comes back.
 - A hot recording is never reconfigured: from `.serious` the engine only caps the frame rate live (`FrameSource.capFrameRate`), and the normal rate returns when nothing records and the heat is gone.
 - One `LayoutState` (normalised 0 to 1) drives preview, composited recording, the sidecar and recomposition.
+- `.back` and `.front` in a layout are the first and second picture, not always the two cameras. With `SecondSource.same` one camera (`AppSettings.sameCamera`, `shownTwice` in the engine) fills both, and its clean recording is one file that the sidecar names twice.
+- Layouts are stored for an upright canvas (`LayoutState.upright`); when the canvas turns, the engine turns the small picture with it.
 - The compositor works on biplanar video-range YCbCr in and out (`420v` for SDR, `x420` for HLG) and composes in the signal's own encoding: a recorded frame is drawn straight into the luma and chroma planes of the output, the preview into a small RGB texture. `ColorCoding` in JanusKit and `Shaders.metal` must agree.
 - A recording always ends as a playable file: every path that stops capture goes through `CaptureEngine.finishRecording`.
 - The sidecar is a file format: new fields are optional when decoding, and a breaking change bumps `Sidecar.currentVersion`.

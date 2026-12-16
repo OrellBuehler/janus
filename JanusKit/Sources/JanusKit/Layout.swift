@@ -106,7 +106,12 @@ public struct LayoutState: Codable, Hashable, Sendable {
 
 public enum LayoutLimits {
     public static let pipMinSize = 0.15
-    public static let pipMaxSize = 0.5
+    public static let pipMaxSize = 1.0
+    /// The most of the canvas the small picture covers: a square one over the full width of a 9:16 canvas. A wide
+    /// one reaches the full width with less, a tall one stops before it hides the large picture.
+    public static let pipMaxArea = 9.0 / 16.0
+    /// From this size on a released picture takes the whole side of the canvas.
+    public static let pipFullSizeSnap = 0.9
     public static let pipDefaultSize = 0.3
     public static let pipMargin = 0.04
     public static let pipCornerRadius = 0.1
@@ -127,8 +132,7 @@ public extension LayoutState {
     static func preset(
         _ preset: LayoutPreset,
         primary: CameraPosition = .back,
-        canvasAspect: Double = 9.0 / 16.0,
-        frontZoom: Double = 1
+        canvasAspect: Double = 9.0 / 16.0
     ) -> LayoutState {
         let secondary = primary.other
         let panes: [Pane]
@@ -153,11 +157,7 @@ public extension LayoutState {
                 Pane(camera: secondary, frame: LayoutRect(x: 0, y: 0.5, width: 1, height: 0.5)),
             ]
         }
-        var layout = LayoutState(preset: preset, primary: primary, panes: panes)
-        for index in layout.panes.indices where layout.panes[index].camera == .front {
-            layout.panes[index].cropZoom = frontZoom
-        }
-        return layout
+        return LayoutState(preset: preset, primary: primary, panes: panes)
     }
 
     var pipIndex: Int? {
@@ -194,8 +194,8 @@ public extension LayoutState {
         return abs(position - fraction) <= tolerance
     }
 
-    mutating func apply(_ preset: LayoutPreset, canvasAspect: Double, frontZoom: Double = 1) {
-        self = .preset(preset, primary: primary, canvasAspect: canvasAspect, frontZoom: frontZoom)
+    mutating func apply(_ preset: LayoutPreset, canvasAspect: Double) {
+        self = .preset(preset, primary: primary, canvasAspect: canvasAspect)
     }
 
     mutating func swap() {
@@ -231,7 +231,8 @@ public extension LayoutState {
         return PiPCorner(right: center.x < 0.5, bottom: center.y < 0.5)
     }
 
-    /// Drags one corner; the opposite corner stays where it is.
+    /// Drags one corner; the opposite corner stays where it is until the picture reaches the edge of the canvas and
+    /// pushes it on.
     mutating func resizePiP(corner: PiPCorner, by delta: LayoutPoint, canvasAspect: Double) {
         guard let index = pipIndex, canvasAspect > 0 else { return }
         let frame = panes[index].frame
@@ -248,18 +249,10 @@ public extension LayoutState {
         } else if width / height < low {
             if widthLeads { height = width / low } else { width = height * low }
         }
-        if max(width, height) < LayoutLimits.pipMinSize {
-            let factor = LayoutLimits.pipMinSize / max(width, height)
-            width *= factor
-            height *= factor
-        }
-        let anchorX = corner.isRight ? frame.x : frame.maxX
-        let anchorY = corner.isBottom ? frame.y : frame.maxY
-        width = min(width, corner.isRight ? 1 - anchorX : anchorX)
-        height = min(height, corner.isBottom ? 1 - anchorY : anchorY)
+        (width, height) = Self.limitedPiPSize(width: width, height: height)
         panes[index].frame = LayoutRect(
-            x: corner.isRight ? anchorX : anchorX - width,
-            y: corner.isBottom ? anchorY : anchorY - height,
+            x: (corner.isRight ? frame.x : frame.maxX - width).clamped(0, 1 - width),
+            y: (corner.isBottom ? frame.y : frame.maxY - height).clamped(0, 1 - height),
             width: width,
             height: height
         )
@@ -312,16 +305,34 @@ public extension LayoutState {
         setPiPAspect(nearest, canvasAspect: canvasAspect)
     }
 
+    /// A picture that almost spans the canvas is meant to span it.
+    mutating func snapPiPSize() {
+        guard let index = pipIndex else { return }
+        let frame = panes[index].frame
+        let longer = max(frame.width, frame.height)
+        guard longer >= LayoutLimits.pipFullSizeSnap else { return }
+        resizePiP(scale: 1 / longer)
+    }
+
+    /// Where the small picture comes to rest when the fingers let go of it after a change of its size.
+    mutating func settlePiP(canvasAspect: Double, insets: LayoutInsets = .zero) {
+        snapPiPAspect(canvasAspect: canvasAspect)
+        snapPiPSize()
+        snapPiP(canvasAspect: canvasAspect, insets: insets, within: LayoutLimits.pipAttachDistance)
+    }
+
     private func distance(_ lhs: Double, _ rhs: Double) -> Double {
         max(lhs / rhs, rhs / lhs) - 1
     }
 
-    /// Scales both sides together so that the longer one stays within the size limits.
+    /// Scales both sides together so that the longer one and the area stay within the size limits.
     private static func limitedPiPSize(width: Double, height: Double) -> (Double, Double) {
         let longer = max(width, height)
         guard longer > 0 else { return (LayoutLimits.pipMinSize, LayoutLimits.pipMinSize) }
         let factor = longer.clamped(LayoutLimits.pipMinSize, LayoutLimits.pipMaxSize) / longer
-        return (width * factor, height * factor)
+        let areaFactor = (LayoutLimits.pipMaxArea / (width * height)).squareRoot()
+        let scale = min(factor, areaFactor)
+        return (min(width * scale, 1), min(height * scale, 1))
     }
 
     private static func pipFrame(center: LayoutPoint, width: Double, height: Double) -> LayoutRect {
@@ -335,33 +346,72 @@ public extension LayoutState {
 
     /// Without `within` the small picture goes to the nearest corner. With it the picture stays where it is and
     /// only an edge closer than that distance (a fraction of the canvas width) attaches to the margin beside it.
+    /// A picture that spans the canvas attaches to the edge itself, without margin and insets.
     mutating func snapPiP(canvasAspect: Double, insets: LayoutInsets = .zero, within distance: Double? = nil) {
         guard let index = pipIndex else { return }
         var frame = panes[index].frame
-        let marginX = LayoutLimits.pipMargin
-        let marginY = LayoutLimits.pipMargin * canvasAspect
-        let left = insets.left + marginX
-        let right = max(left, 1 - insets.right - marginX - frame.width)
-        let top = insets.top + marginY
-        let bottom = max(top, 1 - insets.bottom - marginY - frame.height)
-        guard let distance else {
-            frame.x = frame.center.x < 0.5 ? left : right
-            frame.y = frame.center.y < 0.5 ? top : bottom
-            panes[index].frame = frame
-            return
-        }
-        if frame.x <= left + distance {
-            frame.x = left
-        } else if frame.x >= right - distance {
-            frame.x = right
-        }
-        let distanceY = distance * canvasAspect
-        if frame.y <= top + distanceY {
-            frame.y = top
-        } else if frame.y >= bottom - distanceY {
-            frame.y = bottom
-        }
+        let spansWidth = frame.width >= 1 - 1e-6
+        let spansHeight = frame.height >= 1 - 1e-6
+        let marginX = spansHeight ? 0 : LayoutLimits.pipMargin
+        let marginY = spansWidth ? 0 : LayoutLimits.pipMargin * canvasAspect
+        frame.x = Self.snapped(
+            frame.x,
+            size: frame.width,
+            low: spansHeight ? 0 : insets.left + marginX,
+            high: spansHeight ? 1 : 1 - insets.right - marginX,
+            within: distance
+        )
+        frame.y = Self.snapped(
+            frame.y,
+            size: frame.height,
+            low: spansWidth ? 0 : insets.top + marginY,
+            high: spansWidth ? 1 : 1 - insets.bottom - marginY,
+            within: distance.map { $0 * canvasAspect }
+        )
         panes[index].frame = frame
+    }
+
+    /// The position of one side between `low` and `high`; a side too long for them only stays inside the canvas.
+    private static func snapped(
+        _ position: Double,
+        size: Double,
+        low: Double,
+        high: Double,
+        within distance: Double?
+    ) -> Double {
+        let last = high - size
+        guard last >= low else { return position.clamped(0, max(0, 1 - size)) }
+        guard let distance else { return position + size / 2 < 0.5 ? low : last }
+        if position <= low + distance { return low }
+        return position >= last - distance ? last : position
+    }
+
+    /// The same layout for a canvas turned by 90 degrees: a wide small picture becomes a tall one and the other way
+    /// round, in the same corner or on the same end of the canvas. Turning twice gives the layout back.
+    var turned: LayoutState {
+        guard let index = pipIndex else { return self }
+        var copy = self
+        let frame = panes[index].frame
+        let roomX = 1 - frame.width
+        let roomY = 1 - frame.height
+        var shareX = roomX > 1e-6 ? frame.x / roomX : nil
+        var shareY = roomY > 1e-6 ? frame.y / roomY : nil
+        shareX = shareX ?? shareY
+        shareY = shareY ?? shareX
+        copy.panes[index].frame = LayoutRect(
+            x: (shareX ?? 0) * roomY,
+            y: (shareY ?? 0) * roomX,
+            width: frame.height,
+            height: frame.width
+        )
+        let center = panes[index].cropCenter
+        copy.panes[index].cropCenter = LayoutPoint(x: center.y, y: center.x)
+        return copy
+    }
+
+    /// Layouts are stored for an upright canvas. Converts in both directions.
+    func upright(_ canvas: Canvas) -> LayoutState {
+        canvas.isPortrait ? self : turned
     }
 
     mutating func setDivider(_ fraction: Double) {
@@ -381,17 +431,77 @@ public extension LayoutState {
         panes[index].cropZoom = (panes[index].cropZoom * scale).clamped(1, LayoutLimits.maxCropZoom)
     }
 
-    mutating func panCrop(paneAt index: Int, by delta: LayoutPoint) {
+    /// Drags the picture inside a pane by a distance on the canvas; what it shows moves the other way.
+    mutating func slideCrop(
+        paneAt index: Int,
+        by delta: LayoutPoint,
+        canvasAspect: Double,
+        sourceAspect: Double,
+        mirrored: Bool = false
+    ) {
         guard panes.indices.contains(index) else { return }
-        let center = panes[index].cropCenter
+        let pane = panes[index]
+        guard pane.frame.width > 0, pane.frame.height > 0 else { return }
+        let shown = pane.sourceRect(canvasAspect: canvasAspect, sourceAspect: sourceAspect)
+        let direction = mirrored ? -1.0 : 1.0
+        let x = shown.x - direction * delta.x / pane.frame.width * shown.width
+        let y = shown.y - delta.y / pane.frame.height * shown.height
         panes[index].cropCenter = LayoutPoint(
-            x: (center.x + delta.x).clamped(0, 1),
-            y: (center.y + delta.y).clamped(0, 1)
+            x: x.clamped(0, 1 - shown.width) + shown.width / 2,
+            y: y.clamped(0, 1 - shown.height) + shown.height / 2
         )
+    }
+
+    /// Shows one part of the source along the axis with the most room: 0 is its top or left end as seen in the
+    /// pane, 1 the other end.
+    mutating func setCropSection(
+        _ position: Double,
+        paneAt index: Int,
+        canvasAspect: Double,
+        sourceAspect: Double,
+        mirrored: Bool = false
+    ) {
+        guard panes.indices.contains(index) else { return }
+        let pane = panes[index]
+        guard let axis = pane.cropAxis(canvasAspect: canvasAspect, sourceAspect: sourceAspect) else { return }
+        let shown = pane.sourceRect(canvasAspect: canvasAspect, sourceAspect: sourceAspect)
+        let share = position.clamped(0, 1)
+        var center = shown.center
+        switch axis {
+        case .horizontal:
+            center.x = (mirrored ? 1 - share : share) * (1 - shown.width) + shown.width / 2
+        case .vertical:
+            center.y = share * (1 - shown.height) + shown.height / 2
+        }
+        panes[index].cropCenter = center
+    }
+
+    mutating func resetCrops() {
+        for index in panes.indices {
+            panes[index].cropZoom = 1
+            panes[index].cropCenter = .center
+        }
     }
 }
 
+public enum CropAxis: Sendable {
+    case horizontal
+    case vertical
+}
+
 public extension Pane {
+    /// The axis along which the source has the most that the pane does not show; nil when it shows everything.
+    func cropAxis(canvasAspect: Double, sourceAspect: Double) -> CropAxis? {
+        let shown = sourceRect(canvasAspect: canvasAspect, sourceAspect: sourceAspect)
+        let roomX = 1 - shown.width
+        let roomY = 1 - shown.height
+        guard max(roomX, roomY) > 1e-3 else { return nil }
+        if abs(roomX - roomY) < 1e-3 {
+            return sourceAspect < 1 ? .vertical : .horizontal
+        }
+        return roomX > roomY ? .horizontal : .vertical
+    }
+
     func pixelAspect(canvasAspect: Double) -> Double {
         frame.width * canvasAspect / frame.height
     }

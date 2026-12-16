@@ -11,7 +11,7 @@ private func makeSidecar(
     var swapped = LayoutState.preset(.sideBySide, primary: .front, canvasAspect: portraitAspect)
     swapped.setDivider(0.4)
     swapped.zoomCrop(paneAt: 1, scale: 1.5)
-    swapped.panCrop(paneAt: 1, by: LayoutPoint(x: 0.125, y: -0.25))
+    swapped.panes[1].cropCenter = LayoutPoint(x: 0.625, y: 0.25)
     let layoutEvents = events ?? [
         LayoutEvent(time: 0, layout: .preset(.pip, primary: .back, canvasAspect: portraitAspect)),
         LayoutEvent(time: 1.5, layout: swapped),
@@ -467,5 +467,23 @@ struct SidecarSecondSourceTests {
             with: "\"secondSource\": \"periscope\", \"files\""
         )
         #expect(try decodeSidecar(json).secondSource == nil)
+    }
+}
+
+struct OneFileSidecarTests {
+    @Test func oneCameraShownTwiceIsOneFileAndCanBeMirroredTwice() throws {
+        let sidecar = Sidecar(
+            canvas: Canvas(width: 1080, height: 1920),
+            dynamicRange: .sdr,
+            frameRate: 30,
+            mirrorBack: true,
+            secondSource: .same,
+            files: SidecarFiles(back: "REC_0001_front.mov", front: "REC_0001_front.mov"),
+            layoutEvents: []
+        )
+        let decoded = try Sidecar.decode(sidecar.encoded())
+        #expect(decoded == sidecar)
+        #expect(decoded.files.isOneFile)
+        #expect(decoded.mirrorBack == true)
     }
 }

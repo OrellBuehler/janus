@@ -9,9 +9,10 @@ Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 2
 ## What it does
 
 - Dual capture with `AVCaptureMultiCamSession`. The app asks the device which formats it can run on both cameras at once (resolution, frame rate, SDR or 10-bit HLG) and never assumes a table.
-- Three layouts, each movable and resizable, also while recording. The small picture can be tall, square or wide and stays where it is dropped; near an edge it attaches to the margin.
-- The second picture comes from the front camera, an ultra-wide or telephoto back lens (when the phone can run it together with the main camera), or a zoomed crop of the same camera.
-- Two save modes: one composited HEVC file, or one file per camera plus a JSON sidecar with every layout change. A two-file recording can be exported later with the recorded layout or a new one; the export screen previews the result and lets the small picture be placed.
+- Three layouts, each movable and resizable, also while recording. The small picture can be tall, square or wide, a square or wide one up to the full width, and stays where it is dropped; near an edge it attaches to the margin.
+- A tap on the small picture chooses which part of its camera it shows: drag and pinch inside it, or jump to the top, the center or the bottom (left and right when the phone is held sideways).
+- The second picture comes from the front camera, an ultra-wide or telephoto back lens (when the phone can run it together with the main camera), or the same camera, back or front, shown twice.
+- Two save modes: one composited HEVC file, or one file per camera plus a JSON sidecar with every layout change. A two-file recording can be exported later with the recorded layout or a new one; the export screen previews the result and lets the small picture be placed. With one camera shown twice the second mode saves one clean file and the sidecar; the export adds the small picture.
 - The default format is 4K at 30 frames in SDR. 60 frames and 10-bit HLG are choices in Settings.
 - Video quality in five steps, from about 15 to 50 Mbit/s for 4K 30 in SDR.
 - Heat and battery: a lighter preview format while nothing records (a recording switches to the selected format first), cameras that pause after two minutes without a touch and while the library is open, and a hot recording that lowers its frame rate instead of stopping.

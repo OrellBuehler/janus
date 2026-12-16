@@ -19,6 +19,7 @@ struct RecordingSetup {
     var frameRate: Int
     var audio: Bool
     var mirrorFront: Bool
+    var mirrorBack = false
     var driver: CameraPosition
     var second = SecondSource.front
     var quality = VideoQuality.standard
@@ -135,18 +136,21 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let counts = ordered.map(\.1.frameCount)
         var errors = ordered.compactMap(\.1.error)
-        let hasBoth = writers[.back] != nil && writers[.front] != nil
+        let names = ordered.map { "\(setup.name)_\($0.0.rawValue).mov" }
+        // One camera shown twice has one file for both pictures.
+        let hasBoth = names.count == 2 || (names.count == 1 && setup.second == .same)
         group.notify(queue: queue) {
             errors += box.allErrors
             var sidecarURL: URL?
-            if hasBoth {
+            if hasBoth, let back = names.first, let front = names.last {
                 let sidecar = Sidecar(
                     canvas: setup.canvas,
                     dynamicRange: setup.range,
                     frameRate: setup.frameRate,
                     mirrorFront: setup.mirrorFront,
+                    mirrorBack: setup.mirrorBack ? true : nil,
                     secondSource: setup.second,
-                    files: SidecarFiles(back: "\(setup.name)_back.mov", front: "\(setup.name)_front.mov"),
+                    files: SidecarFiles(back: back, front: front),
                     layoutEvents: events
                 )
                 let url = setup.directory.appendingPathComponent("\(setup.name).json")

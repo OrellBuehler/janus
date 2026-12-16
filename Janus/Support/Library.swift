@@ -14,6 +14,11 @@ struct LibraryItem: Hashable {
         sidecar != nil
     }
 
+    /// One camera shown twice, saved without its small picture: an export adds it.
+    var isCleanFile: Bool {
+        isTwoFile && files.count(where: { !$0.lastPathComponent.contains("_export") }) == 1
+    }
+
     var primaryFile: URL? {
         files.first { !$0.lastPathComponent.contains("_front") && !$0.lastPathComponent.contains("_export") } ?? files
             .first

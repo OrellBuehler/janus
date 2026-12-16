@@ -43,11 +43,16 @@ final class CaptureViewController: UIViewController {
     private var resizeCorner: PiPCorner?
     private var pinchAxis = PinchAxis.uniform
     private var pinchedPiP = false
+    /// The small picture stays in place and gestures on it choose which part of its camera it shows.
+    private var isChoosingSection = false
+    private let sectionBar = SectionBar(frame: CGRect(origin: .zero, size: SectionBar.size))
+    private let sectionOutline = UIView()
     private var lastNoticeID = 0
     private var timer: Timer?
     private var noticeTask: Task<Void, Never>?
 
     private static let hintShownKey = "hint.gestures.shown"
+    private static let sectionHintShownKey = "hint.section.shown"
     private static let pinchAxisRatio = 1.5
 
     init(engine: CaptureEngine) {
@@ -188,6 +193,11 @@ final class CaptureViewController: UIViewController {
                     self?.presentLayouts()
                     return true
                 },
+                UIAccessibilityCustomAction(name: L10n.tr("capture.section.title")) { [weak self] _ in
+                    guard let self else { return false }
+                    setChoosingSection(!isChoosingSection)
+                    return true
+                },
             ]
         }
         view.addSubview(previewView)
@@ -198,6 +208,83 @@ final class CaptureViewController: UIViewController {
             previewView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         buildPiPHandle()
+        buildSectionControls()
+    }
+
+    private func buildSectionControls() {
+        sectionOutline.isUserInteractionEnabled = false
+        sectionOutline.layer.borderWidth = 2
+        sectionOutline.layer.borderColor = UIColor.systemYellow.cgColor
+        sectionOutline.isHidden = true
+        view.insertSubview(sectionOutline, aboveSubview: previewView)
+        sectionBar.isHidden = true
+        sectionBar.onSelect = { [weak self] position in self?.showSection(position) }
+        sectionBar.onDone = { [weak self] in self?.setChoosingSection(false) }
+        view.insertSubview(sectionBar, aboveSubview: sectionOutline)
+    }
+
+    private func setChoosingSection(_ choosing: Bool) {
+        isChoosingSection = choosing && snapshot.mode == .dual && engine.layout.pipIndex != nil
+        updatePreviewValue()
+        guard isChoosingSection, !UserDefaults.standard.bool(forKey: Self.sectionHintShownKey),
+              !AppEnvironment.isUITest
+        else { return }
+        UserDefaults.standard.set(true, forKey: Self.sectionHintShownKey)
+        display(L10n.tr("capture.section.hint"), seconds: 6)
+    }
+
+    private func showSection(_ position: Double) {
+        guard let index = engine.layout.pipIndex else { return }
+        let camera = engine.layout.panes[index].camera
+        guard let aspect = sourceAspect(for: camera) else { return }
+        let canvasAspect = snapshot.canvas.aspect
+        let mirrored = isMirrored(camera)
+        update {
+            $0.setCropSection(
+                position,
+                paneAt: index,
+                canvasAspect: canvasAspect,
+                sourceAspect: aspect,
+                mirrored: mirrored
+            )
+        }
+    }
+
+    /// The outline lies on the small picture, the buttons beside it on the side with more room.
+    private func layoutSectionControls() {
+        let layout = engine.layout
+        guard isChoosingSection, snapshot.mode == .dual, let index = layout.pipIndex else {
+            isChoosingSection = false
+            sectionOutline.isHidden = true
+            sectionBar.isHidden = true
+            return
+        }
+        let pane = layout.panes[index]
+        let mapping = mapping
+        let shown = mapping.viewRect(canvas: pane.frame)
+        let size = previewView.bounds.size
+        let frame = CGRect(
+            x: previewView.frame.minX + shown.x * size.width,
+            y: previewView.frame.minY + shown.y * size.height,
+            width: shown.width * size.width,
+            height: shown.height * size.height
+        )
+        sectionOutline.isHidden = false
+        sectionOutline.frame = frame
+        sectionOutline.layer.cornerRadius = pane.radius(width: frame.width, height: frame.height)
+
+        let axis = sourceAspect(for: pane.camera).flatMap { aspect in
+            pane.cropAxis(canvasAspect: snapshot.canvas.aspect, sourceAspect: aspect)
+        }
+        sectionBar.isHidden = false
+        sectionBar.show(axis: axis, quarterTurns: mapping.quarterTurns)
+        let half = SectionBar.size.height / 2
+        let above = frame.minY - 12 - half
+        let below = frame.maxY + 12 + half
+        let top = badgeContainer.frame.maxY + 12 + half
+        let bottom = sideControls.frame.minY - 12 - half
+        let wanted = frame.midY > previewView.frame.midY ? above : below
+        sectionBar.center = CGPoint(x: previewView.frame.midX, y: max(top, min(wanted, bottom)))
     }
 
     private func buildPiPHandle() {
@@ -224,12 +311,13 @@ final class CaptureViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         layoutPiPHandle()
+        layoutSectionControls()
     }
 
     /// The handle sits on the corner of the small picture that points to the middle of the canvas.
     private func layoutPiPHandle() {
         let layout = engine.layout
-        guard snapshot.mode == .dual, snapshot.isReady, let index = layout.pipIndex,
+        guard snapshot.mode == .dual, snapshot.isReady, !isChoosingSection, let index = layout.pipIndex,
               let corner = resizeCorner ?? layout.pipResizeCorner
         else {
             pipHandle.isHidden = true
@@ -246,9 +334,11 @@ final class CaptureViewController: UIViewController {
         let pane = mapping.viewRect(canvas: frame)
         let size = previewView.bounds.size
         pipHandle.isHidden = false
+        // On a picture that spans the screen the corner is on its edge: the handle stays where a finger gets it.
+        let reach = previewView.frame.insetBy(dx: 20, dy: 20)
         pipHandle.center = CGPoint(
-            x: previewView.frame.minX + point.x * size.width,
-            y: previewView.frame.minY + point.y * size.height
+            x: max(reach.minX, min(previewView.frame.minX + point.x * size.width, reach.maxX)),
+            y: max(reach.minY, min(previewView.frame.minY + point.y * size.height, reach.maxY))
         )
         let right = point.x > pane.x + pane.width / 2
         let below = point.y > pane.y + pane.height / 2
@@ -275,10 +365,7 @@ final class CaptureViewController: UIViewController {
             resizeCorner = nil
             let insets = snapInsets
             let aspect = snapshot.canvas.aspect
-            update {
-                $0.snapPiPAspect(canvasAspect: aspect)
-                $0.snapPiP(canvasAspect: aspect, insets: insets, within: LayoutLimits.pipAttachDistance)
-            }
+            update { $0.settlePiP(canvasAspect: aspect, insets: insets) }
         default:
             break
         }
@@ -480,8 +567,10 @@ final class CaptureViewController: UIViewController {
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch))
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
         doubleTap.numberOfTapsRequired = 2
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.require(toFail: doubleTap)
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
-        for recognizer in [pan, pinch, doubleTap, longPress] {
+        for recognizer in [pan, pinch, tap, doubleTap, longPress] {
             previewView.addGestureRecognizer(recognizer)
         }
     }
@@ -528,7 +617,9 @@ final class CaptureViewController: UIViewController {
         shutter.alpha = shutter.isEnabled ? 1 : 0.4
         photoButton.isEnabled = snapshot.isReady && !snapshot.isStarting
         layoutButton.isHidden = snapshot.mode != .dual
-        swapButton.isEnabled = snapshot.mode == .dual || !snapshot.isRecording
+        // One camera at a time, shown once or twice: swapping changes the camera, not during a recording.
+        let swapsPictures = snapshot.mode == .dual && snapshot.shownTwice == nil
+        swapButton.isEnabled = swapsPictures || !snapshot.isRecording
         if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {
             lastNoticeID = snapshot.noticeID
             show(notice)
@@ -544,6 +635,7 @@ final class CaptureViewController: UIViewController {
     }
 
     private func updatePreviewValue() {
+        layoutSectionControls()
         layoutPiPHandle()
         guard AppEnvironment.isUITest else {
             previewView.accessibilityValue = switch engine.layout.preset {
@@ -556,13 +648,15 @@ final class CaptureViewController: UIViewController {
         let layout = engine.layout
         let frames = layout.panes.map { pane in
             String(
-                format: "%@:%.3f,%.3f,%.3f,%.3f,%.2f",
+                format: "%@:%.3f,%.3f,%.3f,%.3f,%.2f,%.3f,%.3f",
                 pane.camera.rawValue,
                 pane.frame.x,
                 pane.frame.y,
                 pane.frame.width,
                 pane.frame.height,
-                pane.cropZoom
+                pane.cropZoom,
+                pane.cropCenter.x,
+                pane.cropCenter.y
             )
         }
         previewView.accessibilityValue = ([layout.preset.rawValue, layout.primary.rawValue] + frames)
@@ -817,16 +911,19 @@ final class CaptureViewController: UIViewController {
     /// Source aspect of a camera as the compositor sees it: the buffer aspect after the quarter turns.
     private func sourceAspect(for camera: CameraPosition) -> Double? {
         guard let pair = snapshot.active?.pair else { return nil }
-        // One camera shown twice has only the back camera's format.
-        let sameCamera = snapshot.second == .same
-        guard let format = camera == .back || sameCamera ? pair.back : pair.front,
-              format.width > 0, format.height > 0
+        // One camera shown twice has only that camera's format.
+        guard let format = pair.format(for: snapshot.shownTwice ?? camera), format.width > 0, format.height > 0
         else {
             return nil
         }
         let aspect = Double(format.width) / Double(format.height)
         let turns = ((snapshot.orientation.turns(for: camera) % 4) + 4) % 4
         return turns % 2 == 0 ? aspect : 1 / aspect
+    }
+
+    private func isMirrored(_ camera: CameraPosition) -> Bool {
+        guard SettingsStore.shared.settings.mirrorFront else { return false }
+        return snapshot.shownTwice == .front || (camera == .front && snapshot.second.isMirrored)
     }
 
     private func update(_ change: (inout LayoutState) -> Void) {
@@ -841,7 +938,7 @@ final class CaptureViewController: UIViewController {
     @objc private func storeLayout() {
         let layout = engine.layout
         guard !layout.isSingle else { return }
-        SettingsStore.shared.layout = layout
+        SettingsStore.shared.layout = layout.upright(snapshot.canvas)
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -851,7 +948,7 @@ final class CaptureViewController: UIViewController {
         case .began:
             let point = canvasPoint(recognizer)
             if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point) {
-                drag = .pip
+                drag = isChoosingSection ? .crop(pip) : .pip
             } else if layout.isNearDivider(point) {
                 drag = .divider
             } else if let index = layout.paneIndex(at: point) {
@@ -870,7 +967,6 @@ final class CaptureViewController: UIViewController {
             ))
             let point = canvasPoint(recognizer)
             let canvasAspect = snapshot.canvas.aspect
-            let mirrorFront = SettingsStore.shared.settings.mirrorFront && snapshot.second.isMirrored
             update { layout in
                 switch drag {
                 case .pip:
@@ -879,19 +975,15 @@ final class CaptureViewController: UIViewController {
                     layout.setDivider(layout.preset == .sideBySide ? point.x : point.y)
                 case let .crop(index):
                     guard layout.panes.indices.contains(index) else { return }
-                    let pane = layout.panes[index]
-                    var visibleWidth = 1 / pane.cropZoom
-                    var visibleHeight = 1 / pane.cropZoom
-                    if let aspect = sourceAspect(for: pane.camera) {
-                        let visible = pane.sourceRect(canvasAspect: canvasAspect, sourceAspect: aspect)
-                        visibleWidth = visible.width
-                        visibleHeight = visible.height
-                    }
-                    let direction = pane.camera == .front && mirrorFront ? -1.0 : 1.0
-                    layout.panCrop(paneAt: index, by: LayoutPoint(
-                        x: -direction * delta.x / max(pane.frame.width, 0.01) * visibleWidth,
-                        y: -delta.y / max(pane.frame.height, 0.01) * visibleHeight
-                    ))
+                    let camera = layout.panes[index].camera
+                    guard let aspect = sourceAspect(for: camera) else { return }
+                    layout.slideCrop(
+                        paneAt: index,
+                        by: delta,
+                        canvasAspect: canvasAspect,
+                        sourceAspect: aspect,
+                        mirrored: isMirrored(camera)
+                    )
                 }
             }
         case .ended, .cancelled, .failed:
@@ -933,10 +1025,15 @@ final class CaptureViewController: UIViewController {
             // The canvas is turned against the view by an odd number of quarter turns: its axes swap.
             let turned = mapping.quarterTurns % 2 == 1
             let viewAxis = pinchAxis
+            let zoomsPiP = isChoosingSection
             var resizedPiP = false
             update { layout in
                 // Two fingers rarely fit into the small picture: a pinch next to it counts as well.
                 if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point, margin: 0.08) {
+                    guard !zoomsPiP else {
+                        layout.zoomCrop(paneAt: pip, scale: scale)
+                        return
+                    }
                     resizedPiP = true
                     switch viewAxis {
                     case .uniform:
@@ -965,10 +1062,7 @@ final class CaptureViewController: UIViewController {
             if pinchedPiP {
                 let insets = snapInsets
                 let aspect = snapshot.canvas.aspect
-                update {
-                    $0.snapPiPAspect(canvasAspect: aspect)
-                    $0.snapPiP(canvasAspect: aspect, insets: insets, within: LayoutLimits.pipAttachDistance)
-                }
+                update { $0.settlePiP(canvasAspect: aspect, insets: insets) }
             }
             pinchedPiP = false
         default:
@@ -976,9 +1070,24 @@ final class CaptureViewController: UIViewController {
         }
     }
 
+    /// A tap on the small picture starts choosing its section, the next one anywhere ends it.
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        guard snapshot.mode == .dual, snapshot.isReady else { return }
+        if isChoosingSection {
+            setChoosingSection(false)
+        } else if let pip = engine.layout.pipIndex,
+                  engine.layout.panes[pip].frame.contains(canvasPoint(recognizer))
+        {
+            setChoosingSection(true)
+        }
+    }
+
     @objc private func handleDoubleTap() {
-        if snapshot.mode == .dual {
+        if snapshot.mode == .dual, snapshot.shownTwice == nil {
             update { $0.swap() }
+        } else if snapshot.mode == .dual {
+            guard !snapshot.isRecording, !snapshot.isStarting else { return }
+            SettingsStore.shared.update { $0.sameCamera = $0.sameCamera.other }
         } else if !snapshot.isRecording {
             SettingsStore.shared.update { $0.singleCamera = $0.singleCamera.other }
         }
@@ -1002,12 +1111,11 @@ final class CaptureViewController: UIViewController {
             (.topBottom, "capture.layout.topBottom"),
         ]
         let aspect = snapshot.canvas.aspect
-        let zoom = snapshot.second.cropZoom
         let style = SettingsStore.shared.settings.pipStyle
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
                 self?.update {
-                    $0.apply(preset, canvasAspect: aspect, frontZoom: zoom)
+                    $0.apply(preset, canvasAspect: aspect)
                     $0.setPiPStyle(style)
                 }
             }
@@ -1025,7 +1133,7 @@ final class CaptureViewController: UIViewController {
                 // Only the shape changes: the small picture keeps its place and its size.
                 self?.update { layout in
                     if layout.preset != .pip {
-                        layout.apply(.pip, canvasAspect: aspect, frontZoom: zoom)
+                        layout.apply(.pip, canvasAspect: aspect)
                         layout.setPiPStyle(style)
                         layout.snapPiP(canvasAspect: aspect, insets: insets)
                     }

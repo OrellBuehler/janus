@@ -119,7 +119,7 @@ struct LayoutPresetTests {
     @Test func layoutStateRoundTripsThroughJSON() throws {
         var layout = LayoutState.preset(.pip, primary: .front, canvasAspect: portraitAspect)
         layout.zoomCrop(paneAt: 0, scale: 2)
-        layout.panCrop(paneAt: 0, by: LayoutPoint(x: 0.125, y: -0.25))
+        layout.panes[0].cropCenter = LayoutPoint(x: 0.625, y: 0.25)
         let decoded = try JSONDecoder().decode(LayoutState.self, from: JSONEncoder().encode(layout))
         #expect(decoded == layout)
     }
@@ -143,11 +143,11 @@ struct PiPGestureTests {
         #expect(isClose(pip(layout).width, 0.225))
     }
 
-    @Test func resizeClampsToFifteenAndFiftyPercentOfCanvasWidth() {
+    @Test func resizeClampsToTheSizeAndAreaLimits() {
         var layout = LayoutState.preset(.pip)
         layout.resizePiP(scale: 100)
-        #expect(pip(layout).width == LayoutLimits.pipMaxSize)
-        #expect(pip(layout).width == 0.5)
+        #expect(isClose(pip(layout).width, 0.75))
+        #expect(isClose(pip(layout).height, 0.75))
         layout.resizePiP(scale: 0.001)
         #expect(pip(layout).width == LayoutLimits.pipMinSize)
         #expect(pip(layout).width == 0.15)
@@ -481,9 +481,9 @@ struct SwapTests {
     private func croppedLayout(_ preset: LayoutPreset) -> LayoutState {
         var layout = LayoutState.preset(preset)
         layout.zoomCrop(paneAt: 0, scale: 2)
-        layout.panCrop(paneAt: 0, by: LayoutPoint(x: -0.2, y: 0.1))
+        layout.panes[0].cropCenter = LayoutPoint(x: 0.6, y: 0.7)
         layout.zoomCrop(paneAt: 1, scale: 3)
-        layout.panCrop(paneAt: 1, by: LayoutPoint(x: 0.3, y: -0.3))
+        layout.panes[1].cropCenter = LayoutPoint(x: 0.3, y: 0.4)
         return layout
     }
 
@@ -600,25 +600,6 @@ struct CropTests {
         layout.zoomCrop(paneAt: -1, scale: 2)
         layout.zoomCrop(paneAt: 0, scale: 0)
         layout.zoomCrop(paneAt: 0, scale: -1)
-        #expect(layout == original)
-    }
-
-    @Test func panMovesAndClampsCentre() {
-        var layout = LayoutState.preset(.topBottom)
-        layout.panCrop(paneAt: 1, by: LayoutPoint(x: 0.25, y: -0.25))
-        #expect(layout.panes[1].cropCenter == LayoutPoint(x: 0.75, y: 0.25))
-        layout.panCrop(paneAt: 1, by: LayoutPoint(x: 5, y: -5))
-        #expect(layout.panes[1].cropCenter == LayoutPoint(x: 1, y: 0))
-        layout.panCrop(paneAt: 1, by: LayoutPoint(x: -5, y: 5))
-        #expect(layout.panes[1].cropCenter == LayoutPoint(x: 0, y: 1))
-        #expect(layout.panes[0].cropCenter == .center)
-    }
-
-    @Test func panIgnoresInvalidIndex() {
-        var layout = LayoutState.preset(.topBottom)
-        let original = layout
-        layout.panCrop(paneAt: 7, by: LayoutPoint(x: 0.5, y: 0.5))
-        layout.panCrop(paneAt: -1, by: LayoutPoint(x: 0.5, y: 0.5))
         #expect(layout == original)
     }
 }
