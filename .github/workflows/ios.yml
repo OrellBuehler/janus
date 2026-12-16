@@ -46,7 +46,9 @@ jobs:
   # before a macOS runner is free, and with the Swift version of the pinned Xcode.
   core-tests:
     runs-on: ubuntu-latest
-    container: swift:6.4
+    # The official image through the AWS mirror: anonymous pulls from Docker Hub
+    # are rate limited on shared runners.
+    container: public.ecr.aws/docker/library/swift:6.4
     timeout-minutes: 15
     steps:
       - name: Checkout repository
