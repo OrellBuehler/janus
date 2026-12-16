@@ -908,17 +908,17 @@ final class CaptureViewController: UIViewController {
         }
     }
 
-    /// Source aspect of a camera as the compositor sees it: the buffer aspect after the quarter turns.
+    /// Aspect of a camera's upright picture: the format's sides, standing or lying like the canvas.
     private func sourceAspect(for camera: CameraPosition) -> Double? {
-        guard let pair = snapshot.active?.pair else { return nil }
         // One camera shown twice has only that camera's format.
-        guard let format = pair.format(for: snapshot.shownTwice ?? camera), format.width > 0, format.height > 0
+        guard let format = snapshot.active?.pair?.format(for: snapshot.shownTwice ?? camera),
+              format.width > 0, format.height > 0
         else {
             return nil
         }
-        let aspect = Double(format.width) / Double(format.height)
-        let turns = ((snapshot.orientation.turns(for: camera) % 4) + 4) % 4
-        return turns % 2 == 0 ? aspect : 1 / aspect
+        let long = Double(max(format.width, format.height))
+        let short = Double(min(format.width, format.height))
+        return snapshot.canvas.isPortrait ? short / long : long / short
     }
 
     private func isMirrored(_ camera: CameraPosition) -> Bool {
