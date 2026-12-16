@@ -117,7 +117,8 @@ final class EditorVideo {
     }
 
     func play() {
-        if time >= duration - frameDuration {
+        // The player's own time: the last picture can be older than the end.
+        if player.currentTime().seconds >= duration - frameDuration {
             seek(to: 0)
         }
         player.play()
@@ -129,9 +130,11 @@ final class EditorVideo {
         onChange?()
     }
 
-    /// Scrubbing asks for exact frames; while one seek runs only the last wish waits for it.
+    /// Scrubbing asks for exact frames; while one seek runs only the last wish waits for it. The end is the last
+    /// picture: past it there is none to show.
     func seek(to seconds: Double) {
-        seekTarget = CMTime(seconds: max(0, min(seconds, duration)), preferredTimescale: 600)
+        let last = duration - frameDuration / 2
+        seekTarget = CMTime(seconds: max(0, min(seconds, last)), preferredTimescale: 600)
         if !isSeeking {
             performSeek()
         }
@@ -213,6 +216,7 @@ struct EditorComposition: @unchecked Sendable {
     var turns: [CameraPosition: Int] = [:]
     /// The aspects of the upright pictures.
     var aspects: [CameraPosition: Double] = [:]
+    /// Where the pictures end: the sound of the file can run a little longer.
     let duration: Double
     let frameDuration: Double
 
@@ -248,7 +252,7 @@ struct EditorComposition: @unchecked Sendable {
         if let audio = try await backAsset.loadTracks(withMediaType: .audio).first {
             _ = try await insert(audio, into: composition, type: .audio)
         }
-        let duration = try await backAsset.load(.duration).seconds
+        let duration = try await backSource.load(.timeRange).end.seconds
         let frameRate = max(sidecar.frameRate ?? 30, 1)
 
         guard let asset = composition.copy() as? AVComposition else { throw EditorError.noVideo }
