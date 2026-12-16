@@ -5,7 +5,7 @@ import UIKit
 /// screen.
 @MainActor
 final class EditorPhoto {
-    let view = UIImageView()
+    let view: UIImageView = StageImageView()
     var layoutAt: (Double) -> LayoutState
 
     private let sidecar: Sidecar
@@ -61,6 +61,13 @@ final class EditorPhoto {
                 setNeedsDisplay()
             }
         }
+    }
+}
+
+/// Takes the size of the stage: the size of its picture would push the controls off the screen.
+private final class StageImageView: UIImageView {
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
     }
 }
 
