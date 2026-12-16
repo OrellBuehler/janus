@@ -234,11 +234,11 @@ final class RecordingTests: XCTestCase {
     func testACleanFileOfOneCameraExportsWithItsSmallPicture() async throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let directory = try temporaryDirectory()
-        var setup = self.setup(directory, range: .sdr)
-        setup.second = .same
+        var oneCamera = setup(directory, range: .sdr)
+        oneCamera.second = .same
         let format = VideoFormat(width: 320, height: 180, range: .sdr, frameRate: 30)
         let recorder = try TwoFileRecorder(
-            setup: setup,
+            setup: oneCamera,
             formats: [.back: format],
             layout: .preset(.sideBySide)
         )
