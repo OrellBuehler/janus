@@ -29,6 +29,7 @@
 "notice.photo.app" = "Photo saved in the app's library";
 "notice.noFormat" = "No camera format is available for these settings.";
 "permission.camera.denied" = "Camera access is off. Allow it for Janus in Settings to record.";
+"permission.photos.denied" = "Janus needs full access to Photos to delete there. Allow it for Janus in Settings.";
 "permission.openSettings" = "Open Settings";
 "library.title" = "Library";
 "library.done" = "Done";

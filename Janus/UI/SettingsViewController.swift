@@ -676,12 +676,32 @@ final class SettingsViewController: UITableViewController {
         SettingsStore.shared.update { $0.lowPowerPreview = value }
     }
 
-    /// Deleting needs full access to the photo library: asked for when the setting is turned on.
+    /// Deleting needs full access to the photo library: asked for when the setting is turned on, which goes off
+    /// again without it.
     @objc private func deleteFromPhotosChanged(_ sender: UISwitch) {
         let value = sender.isOn
         SettingsStore.shared.update { $0.deleteFromPhotos = value }
         guard value, AppEnvironment.savesToPhotos else { return }
-        PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in }
+        Task { [weak self] in
+            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard status != .authorized, status != .limited else { return }
+            SettingsStore.shared.update { $0.deleteFromPhotos = false }
+            self?.showPhotosDenied()
+        }
+    }
+
+    private func showPhotosDenied() {
+        let alert = UIAlertController(
+            title: L10n.tr("settings.deleteFromPhotos"),
+            message: L10n.tr("permission.photos.denied"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: L10n.tr("permission.openSettings"), style: .default) { _ in
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url)
+        })
+        present(alert, animated: true)
     }
 
     private func makeDeleteFromPhotosSwitch() -> UISwitch {

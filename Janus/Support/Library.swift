@@ -118,12 +118,19 @@ final class Library: @unchecked Sendable {
         .sorted { $0.date > $1.date }
     }
 
+    /// The setting is on, and access to the photo library was not taken away since.
+    static var deletesFromPhotos: Bool {
+        guard SettingsStore.shared.settings.deleteFromPhotos else { return false }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        return status != .denied && status != .restricted
+    }
+
     /// Removes the recording, and with the setting on, what it added to Photos: iOS asks before that goes.
     func delete(_ item: LibraryItem) {
         let linked = PhotosLinks.identifiers(in: item.directory)
         try? files.removeItem(at: item.directory)
         notify()
-        if SettingsStore.shared.settings.deleteFromPhotos, !linked.isEmpty, AppEnvironment.savesToPhotos {
+        if Library.deletesFromPhotos, !linked.isEmpty, AppEnvironment.savesToPhotos {
             Library.deleteFromPhotos(linked)
         }
     }
