@@ -106,7 +106,10 @@ class EditorFrameTap: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         let tracks = request.sourceTrackIDs.map(\.int32Value)
-        guard let shown = tracks.lazy.compactMap({ request.sourceFrame(byTrackID: $0) }).first else {
+        // Where neither file has a picture (one starts or ends a little earlier), the player still needs a frame:
+        // a failed request would stop playback.
+        let source = tracks.lazy.compactMap { request.sourceFrame(byTrackID: $0) }.first
+        guard let shown = source ?? request.renderContext.newPixelBuffer() else {
             request.finish(with: EditorError.noFrame)
             return
         }
