@@ -7,7 +7,8 @@ final class ExportViewController: UIViewController {
     private static let previewSeconds = 0.3
     private let item: LibraryItem
     private let sidecar: Sidecar?
-    private var pipFrame: LayoutRect?
+    /// Place, size and section of the small picture as chosen here; starts as recorded.
+    private var pipPane: Pane?
     private let previewView = ExportPreviewView()
     private let previewContainer = UIView()
     private let previewHint = UILabel()
@@ -16,6 +17,7 @@ final class ExportViewController: UIViewController {
     private let layoutControl = UISegmentedControl()
     private let primaryCaption = UILabel()
     private let primaryControl = UISegmentedControl()
+    private let shapeControl = UISegmentedControl()
     private let exportButton = UIButton(configuration: .filled())
     private let progressView = UIProgressView(progressViewStyle: .default)
     private let statusLabel = UILabel()
@@ -28,6 +30,20 @@ final class ExportViewController: UIViewController {
             (try? Data(contentsOf: url)).flatMap { try? Sidecar.decode($0) }
         }
         super.init(nibName: nil, bundle: nil)
+        if let recorded = sidecar?.layout(at: Self.previewSeconds), let index = recorded.pipIndex {
+            var pane = recorded.panes[index]
+            if !isOneFile, recorded.primary != .back {
+                // The section belongs to the other camera.
+                pane.cropZoom = 1
+                pane.cropCenter = .center
+            }
+            pipPane = pane
+        }
+    }
+
+    /// One camera shown twice: both pictures come from the same file.
+    private var isOneFile: Bool {
+        sidecar?.files.isOneFile ?? false
     }
 
     @available(*, unavailable)
@@ -58,7 +74,7 @@ final class ExportViewController: UIViewController {
     }
 
     private func buildControls() {
-        explanationLabel.text = L10n.tr("export.explanation")
+        explanationLabel.text = L10n.tr(isOneFile ? "export.explanation.one" : "export.explanation")
         explanationLabel.font = .preferredFont(forTextStyle: .body)
         explanationLabel.adjustsFontForContentSizeCategory = true
         explanationLabel.textColor = .secondaryLabel
@@ -83,6 +99,15 @@ final class ExportViewController: UIViewController {
         }
         configureSegments(primaryControl, titles: primaryTitles, identifier: "export.primary")
         primaryControl.addTarget(self, action: #selector(primaryChanged), for: .valueChanged)
+
+        let shapeTitles: [String] = [
+            L10n.tr("export.shape.vertical"),
+            L10n.tr("export.shape.square"),
+            L10n.tr("export.shape.horizontal"),
+        ]
+        configureSegments(shapeControl, titles: shapeTitles, identifier: "export.shape")
+        shapeControl.accessibilityLabel = L10n.tr("export.shape.title")
+        shapeControl.addTarget(self, action: #selector(shapeChanged), for: .valueChanged)
 
         exportButton.configuration?.title = L10n.tr("export.start")
         exportButton.configuration?.buttonSize = .large
@@ -112,12 +137,21 @@ final class ExportViewController: UIViewController {
     private func buildPreview() {
         previewView.canvasAspect = canvasAspect
         previewView.mirrorFront = sidecar?.mirrorFront ?? true
+        previewView.mirrorBack = sidecar?.mirrorBack ?? false
         previewView.isAccessibilityElement = true
         previewView.accessibilityIdentifier = "export.preview"
         previewView.accessibilityLabel = L10n.tr("export.preview.label")
         previewView.accessibilityTraits = .image
         previewView.onMove = { [weak self] delta in
             self?.movePiP(by: delta)
+        }
+        previewView.onPinch = { [weak self] scale in
+            self?.pinchPiP(by: scale)
+        }
+        previewView.onTap = { [weak self] in
+            guard let self else { return }
+            previewView.isChoosingSection.toggle()
+            refreshPreview()
         }
         previewView.onEnd = { [weak self] in
             self?.releasePiP()
@@ -126,7 +160,7 @@ final class ExportViewController: UIViewController {
         previewContainer.addSubview(previewView)
         let preferred = previewView.heightAnchor.constraint(
             equalTo: view.heightAnchor,
-            multiplier: 0.3
+            multiplier: 0.4
         )
         preferred.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -139,7 +173,6 @@ final class ExportViewController: UIViewController {
             preferred,
         ])
 
-        previewHint.text = L10n.tr("export.preview.hint")
         previewHint.font = .preferredFont(forTextStyle: .footnote)
         previewHint.adjustsFontForContentSizeCategory = true
         previewHint.textColor = .secondaryLabel
@@ -175,27 +208,70 @@ final class ExportViewController: UIViewController {
     private func refreshPreview() {
         let pip = layoutControl.selectedSegmentIndex == 1
         previewView.isDraggable = pip
+        if !pip, previewView.isChoosingSection {
+            previewView.isChoosingSection = false
+        }
         previewHint.isHidden = !pip
-        previewView.layout = previewLayout()
+        previewHint.text = L10n
+            .tr(previewView.isChoosingSection ? "export.preview.hint.section" : "export.preview.hint")
+        let layout = previewLayout()
+        previewView.layout = layout
+        if let aspect = layout.pipAspect(canvasAspect: canvasAspect) {
+            let shape = LayoutLimits.pipSnapAspects.firstIndex { abs(aspect / $0 - 1) < 0.01 }
+            shapeControl.selectedSegmentIndex = shape ?? UISegmentedControl.noSegment
+        }
     }
 
     private func storePiP(_ layout: LayoutState) {
         if let index = layout.pipIndex {
-            pipFrame = layout.panes[index].frame
+            pipPane = layout.panes[index]
         }
         refreshPreview()
     }
 
     private func movePiP(by delta: LayoutPoint) {
         var layout = previewLayout()
-        layout.movePiP(by: delta)
+        if previewView.isChoosingSection {
+            guard let index = layout.pipIndex else { return }
+            let camera = layout.panes[index].camera
+            guard let aspect = previewView.sourceAspect(for: camera) else { return }
+            layout.slideCrop(
+                paneAt: index,
+                by: delta,
+                canvasAspect: canvasAspect,
+                sourceAspect: aspect,
+                mirrored: camera == .front ? previewView.mirrorFront : previewView.mirrorBack
+            )
+        } else {
+            layout.movePiP(by: delta)
+        }
+        storePiP(layout)
+    }
+
+    private func pinchPiP(by scale: Double) {
+        var layout = previewLayout()
+        guard let index = layout.pipIndex else { return }
+        if previewView.isChoosingSection {
+            layout.zoomCrop(paneAt: index, scale: scale)
+        } else {
+            layout.resizePiP(scale: scale)
+        }
+        storePiP(layout)
+    }
+
+    @objc private func shapeChanged() {
+        let shapes = LayoutLimits.pipSnapAspects
+        guard shapes.indices.contains(shapeControl.selectedSegmentIndex) else { return }
+        var layout = previewLayout()
+        layout.setPiPAspect(shapes[shapeControl.selectedSegmentIndex], canvasAspect: canvasAspect)
+        layout.settlePiP(canvasAspect: canvasAspect)
         storePiP(layout)
     }
 
     private func releasePiP() {
+        guard !previewView.isChoosingSection else { return }
         var layout = previewLayout()
-        let aspect = canvasAspect
-        layout.snapPiP(canvasAspect: aspect, insets: .zero, within: LayoutLimits.pipAttachDistance)
+        layout.settlePiP(canvasAspect: canvasAspect)
         storePiP(layout)
     }
 
@@ -225,6 +301,7 @@ final class ExportViewController: UIViewController {
             layoutControl,
             primaryCaption,
             primaryControl,
+            shapeControl,
             previewContainer,
             previewHint,
             exportButton,
@@ -236,28 +313,42 @@ final class ExportViewController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 12
         stack.setCustomSpacing(24, after: explanationLabel)
-        stack.setCustomSpacing(24, after: primaryControl)
+        stack.setCustomSpacing(24, after: shapeControl)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        // Dragging the small picture must not scroll the screen.
+        scroll.panGestureRecognizer.require(toFail: previewView.pan)
+        scroll.addSubview(stack)
+        view.addSubview(scroll)
         let guide = view.safeAreaLayoutGuide
+        let content = scroll.contentLayoutGuide
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
             stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
     }
 
     private func setControlsEnabled(_ enabled: Bool) {
         layoutControl.isEnabled = enabled
         primaryControl.isEnabled = enabled && layoutControl.selectedSegmentIndex != 0
+        shapeControl.isEnabled = enabled
         exportButton.isEnabled = enabled
     }
 
     private func updatePrimaryEnabled() {
         let recorded = layoutControl.selectedSegmentIndex == 0
         primaryControl.isEnabled = !recorded
-        primaryCaption.isHidden = recorded
-        primaryControl.isHidden = recorded
+        primaryCaption.isHidden = recorded || isOneFile
+        primaryControl.isHidden = recorded || isOneFile
+        shapeControl.isHidden = layoutControl.selectedSegmentIndex != 1
     }
 
     private func currentChoice() -> LayoutChoice {
@@ -266,8 +357,10 @@ final class ExportViewController: UIViewController {
         case 1:
             var layout = LayoutState.preset(.pip, primary: primary, canvasAspect: canvasAspect)
             layout.setPiPStyle(SettingsStore.shared.settings.pipStyle)
-            if let frame = pipFrame, let index = layout.pipIndex {
-                layout.panes[index].frame = frame
+            if let pane = pipPane, let index = layout.pipIndex {
+                layout.panes[index].frame = pane.frame
+                layout.panes[index].cropZoom = pane.cropZoom
+                layout.panes[index].cropCenter = pane.cropCenter
             }
             return .custom(layout)
         case 2: return .preset(.sideBySide, primary: primary)
@@ -282,6 +375,9 @@ final class ExportViewController: UIViewController {
     }
 
     @objc private func primaryChanged() {
+        // The small picture now shows the other camera: all of it.
+        pipPane?.cropZoom = 1
+        pipPane?.cropCenter = .center
         refreshPreview()
     }
 

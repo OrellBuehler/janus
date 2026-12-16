@@ -96,6 +96,10 @@ final class SettingsViewController: UITableViewController {
         engine.snapshot.multiCamSupported ? settings.mode : .single
     }
 
+    private var showsOneCameraTwice: Bool {
+        activeMode == .dual && settings.showsOneCameraTwice
+    }
+
     private var isRecording: Bool {
         engine.snapshot.isRecording
     }
@@ -116,7 +120,7 @@ final class SettingsViewController: UITableViewController {
                 captureRows.append(.secondSource)
             }
         }
-        if activeMode == .single {
+        if activeMode == .single || showsOneCameraTwice {
             captureRows.append(.camera)
         }
         var result: [Group] = []
@@ -131,10 +135,7 @@ final class SettingsViewController: UITableViewController {
                 .joined(separator: "\n\n"),
             rows: [.resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower]
         ))
-        var savingFooter = [L10n.tr("settings.saving.footer")]
-        if isLocked(.saveMode) {
-            savingFooter.append(L10n.tr("settings.saveMode.forced"))
-        }
+        var savingFooter = [L10n.tr(showsOneCameraTwice ? "settings.saving.footer.same" : "settings.saving.footer")]
         if isLocked(.mirror) {
             savingFooter.append(L10n.tr("settings.mirror.locked"))
         }
@@ -183,11 +184,12 @@ final class SettingsViewController: UITableViewController {
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower,
              .photoSize:
             isRecording
-        case .saveMode, .photoSaveMode:
-            activeMode == .dual && settings.secondSource.forcesComposited
+        case .photoSaveMode:
+            showsOneCameraTwice
         case .mirror:
             activeMode == .dual && !settings.secondSource.isMirrored
-        case .layout, .diagnostics, .version, .pipRoundness, .pipFeather:
+                && !(showsOneCameraTwice && settings.sameCamera == .front)
+        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather:
             false
         }
     }
@@ -254,13 +256,11 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .mode: return label(current.mode)
         case .secondSource: return label(current.secondSource)
-        case .camera: return label(current.singleCamera)
+        case .camera: return label(showsOneCameraTwice ? current.sameCamera : current.singleCamera)
         case .resolution: return label(capture.resolution)
         case .frameRate: return label(capture.frameRate)
         case .dynamicRange: return label(capture.dynamicRange)
-        case .saveMode:
-            let saveMode: SaveMode = isLocked(.saveMode) ? .composited : current.saveMode
-            return label(saveMode)
+        case .saveMode: return videoLabel(current.saveMode)
         case .photoSize: return label(current.photoResolution)
         case .photoSaveMode:
             let saveMode: SaveMode = isLocked(.photoSaveMode) ? .composited : current.photoSaveMode
@@ -329,6 +329,11 @@ final class SettingsViewController: UITableViewController {
         }
     }
 
+    /// One camera shown twice has no second file: instead of two files it saves the video without the small picture.
+    private func videoLabel(_ value: SaveMode) -> String {
+        showsOneCameraTwice && value == .twoFiles ? L10n.tr("settings.saveMode.clean") : label(value)
+    }
+
     private func label(_ value: SaveMode) -> String {
         switch value {
         case .composited: L10n.tr("settings.saveMode.composited")
@@ -392,12 +397,19 @@ final class SettingsViewController: UITableViewController {
                 ))
             }
         case .camera:
+            let twice = showsOneCameraTwice
             for value in CameraPosition.allCases {
                 result.append(Option(
                     title: label(value),
-                    isSelected: current.singleCamera == value,
+                    isSelected: (twice ? current.sameCamera : current.singleCamera) == value,
                     reason: nil,
-                    change: { $0.singleCamera = value }
+                    change: { settings in
+                        if twice {
+                            settings.sameCamera = value
+                        } else {
+                            settings.singleCamera = value
+                        }
+                    }
                 ))
             }
         case .resolution:
@@ -445,7 +457,7 @@ final class SettingsViewController: UITableViewController {
         case .saveMode:
             for value in SaveMode.allCases {
                 result.append(Option(
-                    title: label(value),
+                    title: videoLabel(value),
                     isSelected: current.saveMode == value,
                     reason: nil,
                     change: { $0.saveMode = value }

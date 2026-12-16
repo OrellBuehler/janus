@@ -147,21 +147,77 @@ final class EngineTests: XCTestCase {
         let (engine, library) = try makeEngine {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
-            $0.saveMode = .twoFiles
-            $0.photoSaveMode = .twoFiles
             $0.secondSource = .same
         }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(engine.snapshot.mode, .dual)
         XCTAssertEqual(engine.snapshot.second, .same)
+        XCTAssertEqual(engine.snapshot.shownTwice, .back)
         XCTAssertEqual(engine.layout.panes.count, 2)
-        XCTAssertEqual(engine.layout.panes.first { $0.camera == .front }?.cropZoom, 2)
+        XCTAssertEqual(engine.layout.panes.first { $0.camera == .front }?.cropZoom, 1)
         XCTAssertNil(engine.snapshot.active?.pair?.front)
         record(engine)
         let item = try XCTUnwrap(library.items().first)
         XCTAssertEqual(item.files.map(\.lastPathComponent), ["REC_0001.mov"])
         XCTAssertFalse(item.isTwoFile)
+    }
+
+    func testTheFrontCameraShownTwiceSavesOneCleanFile() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
+            $0.secondSource = .same
+            $0.sameCamera = .front
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.shownTwice, .front)
+        XCTAssertNil(engine.snapshot.active?.pair?.back)
+        record(engine)
+        let item = try XCTUnwrap(library.items().first)
+        XCTAssertEqual(item.files.map(\.lastPathComponent), ["REC_0001_front.mov"])
+        XCTAssertTrue(item.isCleanFile)
+        let url = try XCTUnwrap(item.sidecar)
+        let sidecar = try Sidecar.decode(Data(contentsOf: url))
+        XCTAssertTrue(sidecar.files.isOneFile)
+        XCTAssertTrue(sidecar.mirrorFront)
+        XCTAssertEqual(sidecar.mirrorBack, true)
+
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        let photo = try XCTUnwrap(library.items().first { $0.kind == .photo })
+        XCTAssertEqual(photo.files.count, 1)
+        XCTAssertNil(photo.sidecar)
+    }
+
+    func testTurningThePhoneTurnsAWideSmallPicture() throws {
+        let queue = DispatchQueue(label: "engine-tests-turn")
+        let source = SyntheticFrameSource(queue: queue)
+        let store = try makeStore()
+        var layout = LayoutState.preset(.pip)
+        layout.setPiPAspect(LayoutLimits.pipHorizontalAspect, canvasAspect: 9.0 / 16.0)
+        layout.resizePiP(scale: 10)
+        store.layout = layout
+        let engine = try CaptureEngine(
+            source: source,
+            queue: queue,
+            library: Library(root: temporaryDirectory()),
+            store: store
+        )
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        source.setPortrait(false)
+        XCTAssertTrue(wait(engine) { !$0.canvas.isPortrait })
+        let turned = try XCTUnwrap(engine.layout.panes.last).frame
+        XCTAssertEqual(turned.height, 1, accuracy: 0.001)
+        XCTAssertLessThan(turned.width, 0.4)
+        source.setPortrait(true)
+        XCTAssertTrue(wait(engine) { $0.canvas.isPortrait })
+        XCTAssertEqual(try XCTUnwrap(engine.layout.panes.last).frame.width, 1, accuracy: 0.001)
     }
 
     func testTheSameCameraReachesFormatsDualCannot() throws {

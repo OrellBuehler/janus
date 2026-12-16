@@ -15,7 +15,8 @@ enum RecompositorError: Error {
     case writer(String)
 }
 
-/// Turns a two-file recording into one composited file, with the recorded layout or a new one.
+/// Turns a two-file recording, or the one clean file of a camera shown twice, into one composited file, with the
+/// recorded layout or a new one.
 enum Recompositor {
     static func turns(from transform: CGAffineTransform) -> Int {
         let angle = atan2(Double(transform.b), Double(transform.a))
@@ -68,9 +69,10 @@ enum Recompositor {
             return output
         }
         let backReader = try AVAssetReader(asset: backAsset)
-        let frontReader = try AVAssetReader(asset: frontAsset)
+        // One camera shown twice is one file: every frame serves both pictures.
+        let frontReader = try sidecar.files.isOneFile ? nil : AVAssetReader(asset: frontAsset)
         let backOutput = try videoOutput(backTrack, reader: backReader)
-        let frontOutput = try videoOutput(frontTrack, reader: frontReader)
+        let frontOutput = try frontReader.map { try videoOutput(frontTrack, reader: $0) }
         var audioOutput: AVAssetReaderTrackOutput?
         if let audioTrack {
             let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM]
@@ -80,8 +82,8 @@ enum Recompositor {
                 audioOutput = output
             }
         }
-        guard backReader.startReading(), frontReader.startReading() else {
-            let message = backReader.error?.localizedDescription ?? frontReader.error?.localizedDescription ?? "start"
+        guard backReader.startReading(), frontReader?.startReading() ?? true else {
+            let message = backReader.error?.localizedDescription ?? frontReader?.error?.localizedDescription ?? "start"
             throw RecompositorError.cannotRead(message)
         }
 
@@ -121,8 +123,8 @@ enum Recompositor {
         var frames = 0
         do {
             /// A reader can hand out samples without a picture, for a gap at the start of a track: skip those.
-            func nextPicture(_ output: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
-                while let sample = output.copyNextSampleBuffer() {
+            func nextPicture(_ output: AVAssetReaderTrackOutput?) -> CMSampleBuffer? {
+                while let sample = output?.copyNextSampleBuffer() {
                     if CMSampleBufferGetImageBuffer(sample) != nil {
                         return sample
                     }
@@ -146,7 +148,9 @@ enum Recompositor {
                     try writer.start(at: time)
                 }
                 var buffers: [CameraPosition: CVPixelBuffer] = [.back: backBuffer]
-                if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
+                if frontOutput == nil {
+                    buffers[.front] = backBuffer
+                } else if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
                     buffers[.front] = frontBuffer
                 }
                 let layout = fixedLayout ?? sidecar.layout(at: time.seconds) ?? .preset(
@@ -155,6 +159,7 @@ enum Recompositor {
                 )
                 var request = RenderRequest(layout: layout, buffers: buffers)
                 request.mirrorFront = sidecar.mirrorFront
+                request.mirrorBack = sidecar.mirrorBack ?? false
                 request.turns = turns
                 request.output = target
                 compositor.render(request, wait: true)

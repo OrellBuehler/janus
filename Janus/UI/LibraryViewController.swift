@@ -134,6 +134,8 @@ final class LibraryViewController: UITableViewController {
         let date = dateFormatter.string(from: item.date)
         let kind: String = if item.kind == .photo {
             L10n.tr("library.kind.photo")
+        } else if item.isCleanFile {
+            L10n.tr("library.kind.video.clean")
         } else if item.isTwoFile {
             L10n.tr("library.kind.video.two")
         } else {
@@ -173,7 +175,8 @@ final class LibraryViewController: UITableViewController {
         sheet.view.accessibilityIdentifier = "library.actions"
         let backOnly = item.kind == .video && item.isTwoFile
             && !FileManager.default.fileExists(atPath: item.exportURL.path)
-        let playTitle = L10n.tr(backOnly ? "library.play.back" : "library.play")
+        let partKey = item.isCleanFile ? "library.play.clean" : "library.play.back"
+        let playTitle = L10n.tr(backOnly ? partKey : "library.play")
         sheet.addAction(UIAlertAction(title: playTitle, style: .default) { [weak self] _ in
             self?.play(item)
         })

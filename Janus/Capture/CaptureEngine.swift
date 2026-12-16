@@ -31,6 +31,8 @@ struct EngineSnapshot {
     var isReady = false
     var mode = CaptureMode.dual
     var second = SecondSource.front
+    /// The one camera behind both pictures; nil with two cameras or a single picture.
+    var shownTwice: CameraPosition?
     var multiCamSupported = true
     var active: CapabilityEntry?
     /// The lighter rung the camera runs while nothing records; nil when it runs the format in `active`.
@@ -70,6 +72,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var active: CapabilityEntry?
     private var mode = CaptureMode.dual
     private var second = SecondSource.front
+    private var shownTwice: CameraPosition?
     private var canvas = Canvas(width: 1080, height: 1920)
     private var orientation = SourceOrientation()
     private var latest: [CameraPosition: CameraFrame] = [:]
@@ -113,8 +116,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         self.library = library
         self.store = store
         settings = store.settings
-        var initial = store.layout
-            ?? .preset(store.settings.defaultLayout, frontZoom: store.settings.secondSource.cropZoom)
+        var initial = store.layout ?? .preset(store.settings.defaultLayout)
         initial.setPiPStyle(store.settings.pipStyle)
         sharedLayout = initial
         source.sink = self
@@ -195,7 +197,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// come from the formats alone.
     private func refreshLocalRows() {
         table.replaceSingle(source.singleTable(camera: settings.singleCamera))
-        table.replaceDual(source.sameTable(), second: .same)
+        table.replaceDual(source.sameTable(camera: settings.sameCamera), second: .same)
     }
 
     /// The probe changes formats on the session: no frames and no recording until it is done. Every pair of
@@ -290,26 +292,23 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if layoutChanged || new.pipStyle != old.pipStyle, self.mode == .dual {
                 var layout = self.layout
                 if new.defaultLayout != old.defaultLayout {
-                    layout.apply(
-                        new.defaultLayout,
-                        canvasAspect: self.canvas.aspect,
-                        frontZoom: new.secondSource.cropZoom
-                    )
-                } else if new.secondSource.cropZoom != old.secondSource.cropZoom,
-                          let front = layout.paneIndex(for: .front)
-                {
-                    layout.panes[front].cropZoom = new.secondSource.cropZoom
+                    layout.apply(new.defaultLayout, canvasAspect: self.canvas.aspect)
+                }
+                if new.secondSource != old.secondSource {
+                    // A section chosen for one camera means nothing on another one.
+                    layout.resetCrops()
                 }
                 layout.setPiPStyle(new.pipStyle)
                 self.layout = layout
-                self.store.layout = layout
+                self.store.layout = layout.upright(self.canvas)
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
                 || new.photoResolution != old.photoResolution
+                || (new.showsOneCameraTwice && new.sameCamera != old.sameCamera)
                 || (self.mode == .dual && (new.saveMode != old.saveMode || layoutChanged))
-            if new.singleCamera != old.singleCamera {
-                // The single-camera rows of the table belong to one camera.
+            if new.singleCamera != old.singleCamera || new.sameCamera != old.sameCamera {
+                // The rows of a single camera, shown once or twice, belong to that camera.
                 self.refreshLocalRows()
                 CapabilityCache.save(self.table)
                 self.tableReady()
@@ -323,7 +322,16 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     // MARK: Configuration
 
     private var driver: CameraPosition {
-        mode == .dual ? .back : settings.singleCamera
+        shownTwice ?? (mode == .dual ? .back : settings.singleCamera)
+    }
+
+    /// The front camera is mirrored when the settings ask for it: as the second picture, or as both.
+    private var mirrorFront: Bool {
+        settings.mirrorFront && (second.isMirrored || shownTwice == .front)
+    }
+
+    private var mirrorBack: Bool {
+        settings.mirrorFront && shownTwice == .front
     }
 
     private func configure(then completion: (@Sendable () -> Void)? = nil) {
@@ -345,13 +353,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         isConfiguring = true
         needsConfigure = false
         let wanted = settings.capture(for: mode)
-        // One camera shown twice is captured like single mode: the back camera alone.
-        let captureMode: CaptureMode = second == .same ? .single : mode
-        let camera: CameraPosition = second == .same ? .back : settings.singleCamera
+        // One camera shown twice is captured like single mode: that camera alone.
+        let shownTwice: CameraPosition? = second == .same ? settings.sameCamera : nil
+        let captureMode: CaptureMode = shownTwice == nil ? mode : .single
+        let camera: CameraPosition = shownTwice ?? settings.singleCamera
         let back = source.formats(for: .back)
-        let front = source.secondFormats(second)
+        let front = shownTwice == nil ? source.secondFormats(second) : source.formats(for: .front)
         let ceiling = ceiling
-        let frontLayout: LayoutPreset? = settings.effectiveSaveMode == .composited ? settings.defaultLayout : nil
+        let frontLayout: LayoutPreset? = settings.saveMode == .composited ? settings.defaultLayout : nil
         func plan(_ settings: CaptureSettings, _ ceiling: ThermalCeiling) -> [Candidate] {
             FormatSelector.plan(
                 settings: settings,
@@ -399,6 +408,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.isConfiguring = false
             self.mode = mode
             self.second = second
+            self.shownTwice = shownTwice
             self.active = entry
             self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
             self.cappedRate = nil
@@ -423,10 +433,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if mode == .single {
                 self.layout = .single(self.settings.singleCamera)
             } else if self.layout.isSingle {
-                var restored = self.store.layout ?? .preset(
+                var restored = self.store.layout?.upright(self.canvas) ?? .preset(
                     self.settings.defaultLayout,
-                    canvasAspect: self.canvas.aspect,
-                    frontZoom: second.cropZoom
+                    canvasAspect: self.canvas.aspect
                 )
                 restored.setPiPStyle(self.settings.pipStyle)
                 self.layout = restored
@@ -449,6 +458,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.isReady = entry != nil
                 $0.mode = mode
                 $0.second = second
+                $0.shownTwice = shownTwice
                 $0.active = entry
                 $0.previewRung = previewRung
                 $0.fellBack = fellBack
@@ -508,10 +518,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
-    /// Every second picture except the front camera comes from a back-facing sensor: it turns like the back camera.
+    /// One camera shown twice turns both pictures alike. Every other second picture except the front camera comes
+    /// from a back-facing sensor: it turns like the back camera.
     private func normalized(_ orientation: SourceOrientation) -> SourceOrientation {
         var orientation = orientation
-        if second != .front {
+        if let shownTwice {
+            let turns = orientation.turns(for: shownTwice)
+            orientation.backTurns = turns
+            orientation.frontTurns = turns
+        } else if second != .front {
             orientation.frontTurns = orientation.backTurns
         }
         return orientation
@@ -519,7 +534,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func applyCanvas() {
         guard let active else { return }
+        let wasPortrait = canvas.isPortrait
         canvas = active.rung.resolution.canvas(portrait: orientation.portrait)
+        if canvas.isPortrait != wasPortrait {
+            // A wide picture on the upright phone becomes a tall one on the turned phone.
+            lock.withLock { sharedLayout = sharedLayout.turned }
+        }
         compositor?.configure(canvas: canvas, range: active.range)
     }
 
@@ -528,8 +548,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     func receive(_ frame: CameraFrame) {
         guard !isConfiguring, active != nil else { return }
         latest[frame.camera] = frame
-        if second == .same, frame.camera == .back {
-            latest[.front] = CameraFrame(camera: .front, buffer: frame.buffer, time: frame.time)
+        if shownTwice == frame.camera {
+            let other = frame.camera.other
+            latest[other] = CameraFrame(camera: other, buffer: frame.buffer, time: frame.time)
         }
         if photoPending {
             takePhotoWhenReady()
@@ -662,7 +683,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         guard let compositor else { return }
         let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
         var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
-        request.mirrorFront = settings.mirrorFront && second.isMirrored
+        request.mirrorFront = mirrorFront
+        request.mirrorBack = mirrorBack
         request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
         if let layer {
             request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
@@ -751,10 +773,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func beginRecording() {
         guard recorder == nil, let active, let pair = active.pair else { return }
-        let composited = mode == .dual && settings.effectiveSaveMode == .composited
+        let composited = mode == .dual && settings.saveMode == .composited
         var formats: [CameraPosition: VideoFormat] = [:]
         if !composited {
-            let cameras: [CameraPosition] = mode == .dual ? [.back, .front] : [settings.singleCamera]
+            // One camera shown twice gives one clean file; the sidecar holds the layout of its small picture.
+            let cameras: [CameraPosition] = mode == .dual && shownTwice == nil ? [.back, .front] : [driver]
             for camera in cameras {
                 formats[camera] = rawFormat(for: camera, pair: pair)
             }
@@ -782,7 +805,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 range: pair.range,
                 frameRate: pair.frameRate,
                 audio: source.hasAudio,
-                mirrorFront: settings.mirrorFront && second.isMirrored,
+                mirrorFront: mirrorFront,
+                mirrorBack: mirrorBack,
                 driver: driver,
                 second: second,
                 quality: settings.videoQuality
@@ -933,7 +957,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func requestPhotoOutputs(_ ticket: Int) {
-        let cameras: [CameraPosition] = mode == .dual && second != .same ? [.back, .front] : [driver]
+        let cameras: [CameraPosition] = mode == .dual && shownTwice == nil ? [.back, .front] : [driver]
         var turns: [CameraPosition: Int] = [:]
         for camera in CameraPosition.allCases {
             turns[camera] = orientation.turns(for: camera)
@@ -1052,7 +1076,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             data[photo.camera] = photo.data
         }
         let layout = layout
-        let mirror = settings.mirrorFront && second.isMirrored
+        let mirrorFront = mirrorFront
+        let mirrorBack = mirrorBack
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = data[.back], let front = data[.front] else {
                 library.removeIfEmpty(folder.url)
@@ -1063,7 +1088,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 canvas: canvas,
                 dynamicRange: .sdr,
                 frameRate: nil,
-                mirrorFront: mirror,
+                mirrorFront: mirrorFront,
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)]
@@ -1071,16 +1096,22 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
             writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }
         } else if mode == .dual {
-            guard let back = data[.back] else {
+            guard let main = data[driver] else {
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
                 return
             }
             // One camera shown twice has one photo; its second picture is the crop of the same one.
-            let both: [CameraPosition: Data] = [.back: back, .front: data[.front] ?? back]
+            let both: [CameraPosition: Data] = [.back: data[.back] ?? main, .front: data[.front] ?? main]
             let canvas = canvas
             writePhotos(folder: folder, sidecar: nil) {
-                let composed = PhotoComposer.compose(photos: both, layout: layout, canvas: canvas, mirrorFront: mirror)
+                let composed = PhotoComposer.compose(
+                    photos: both,
+                    layout: layout,
+                    canvas: canvas,
+                    mirrorFront: mirrorFront,
+                    mirrorBack: mirrorBack
+                )
                 return composed.map { [EncodedPhoto(suffix: "", data: $0)] } ?? []
             }
         } else if let only = data[driver] {
@@ -1108,7 +1139,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 canvas: canvas,
                 dynamicRange: .sdr,
                 frameRate: nil,
-                mirrorFront: settings.mirrorFront && second.isMirrored,
+                mirrorFront: mirrorFront,
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)]
@@ -1124,7 +1155,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             range: active.range
         ) {
             var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
-            request.mirrorFront = settings.mirrorFront && second.isMirrored
+            request.mirrorFront = mirrorFront
+            request.mirrorBack = mirrorBack
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
             let image = PhotoImage(buffer: output, orientation: .up, suffix: "")

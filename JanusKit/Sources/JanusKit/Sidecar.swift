@@ -12,7 +12,12 @@ public struct LayoutEvent: Codable, Hashable, Sendable {
 
 public struct SidecarFiles: Codable, Hashable, Sendable {
     public var back: String
+    /// The same file as `back` when one camera is shown twice.
     public var front: String
+
+    public var isOneFile: Bool {
+        back == front
+    }
 
     public init(back: String, front: String) {
         self.back = back
@@ -28,6 +33,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var dynamicRange: DynamicRange
     public var frameRate: Int?
     public var mirrorFront: Bool
+    /// Set when the front camera is shown twice: then the main picture is mirrored too.
+    public var mirrorBack: Bool?
     public var secondSource: SecondSource?
     public var files: SidecarFiles
     public var layoutEvents: [LayoutEvent]
@@ -37,6 +44,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         dynamicRange: DynamicRange,
         frameRate: Int?,
         mirrorFront: Bool = true,
+        mirrorBack: Bool? = nil,
         secondSource: SecondSource? = nil,
         files: SidecarFiles,
         layoutEvents: [LayoutEvent]
@@ -46,13 +54,14 @@ public struct Sidecar: Codable, Hashable, Sendable {
         self.dynamicRange = dynamicRange
         self.frameRate = frameRate
         self.mirrorFront = mirrorFront
+        self.mirrorBack = mirrorBack
         self.secondSource = secondSource
         self.files = files
         self.layoutEvents = layoutEvents
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, canvas, dynamicRange, frameRate, mirrorFront, secondSource, files, layoutEvents
+        case version, canvas, dynamicRange, frameRate, mirrorFront, mirrorBack, secondSource, files, layoutEvents
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,6 +78,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         dynamicRange = try container.decode(DynamicRange.self, forKey: .dynamicRange)
         frameRate = try container.decodeIfPresent(Int.self, forKey: .frameRate)
         mirrorFront = try container.decodeIfPresent(Bool.self, forKey: .mirrorFront) ?? true
+        mirrorBack = try container.decodeIfPresent(Bool.self, forKey: .mirrorBack)
         secondSource = try? container.decodeIfPresent(SecondSource.self, forKey: .secondSource)
         files = try container.decode(SidecarFiles.self, forKey: .files)
         layoutEvents = try container.decode([LayoutEvent].self, forKey: .layoutEvents)

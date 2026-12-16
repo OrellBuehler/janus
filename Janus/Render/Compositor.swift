@@ -13,6 +13,7 @@ struct RenderRequest: @unchecked Sendable {
     var layout: LayoutState
     var buffers: [CameraPosition: CVPixelBuffer]
     var mirrorFront = true
+    var mirrorBack = false
     var turns: [CameraPosition: Int] = [:]
     var output: CVPixelBuffer?
     var preview: PreviewTarget?
@@ -306,7 +307,7 @@ final class Compositor: @unchecked Sendable {
                 source: SIMD4(Float(source.x), Float(source.y), Float(source.width), Float(source.height)),
                 paneSize: SIMD2(Float(paneWidth), Float(paneHeight)),
                 cornerRadius: Float(pane.radius(width: paneWidth, height: paneHeight)),
-                mirror: pane.camera == .front && request.mirrorFront ? 1 : 0,
+                mirror: (pane.camera == .front ? request.mirrorFront : request.mirrorBack) ? 1 : 0,
                 color: ColorUniforms(ColorCoding(range: bufferRange)),
                 turns: Float(turns),
                 feather: Float(pane.featherWidth(width: paneWidth, height: paneHeight)),

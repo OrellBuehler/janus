@@ -103,12 +103,19 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(preview) { $0.contains("front:0.040,") })
     }
 
-    /// The second pane of the preview value: width, height and crop zoom.
-    private func secondPane(_ value: String) -> (width: Double, height: Double, zoom: Double)? {
+    private struct SecondPane {
+        var width: Double
+        var height: Double
+        var zoom: Double
+        var sectionY: Double
+    }
+
+    /// The second pane of the preview value.
+    private func secondPane(_ value: String) -> SecondPane? {
         guard let part = value.split(separator: "|").first(where: { $0.hasPrefix("front:") }) else { return nil }
         let numbers = part.dropFirst("front:".count).split(separator: ",").compactMap { Double($0) }
-        guard numbers.count == 5 else { return nil }
-        return (numbers[2], numbers[3], numbers[4])
+        guard numbers.count == 7 else { return nil }
+        return SecondPane(width: numbers[2], height: numbers[3], zoom: numbers[4], sectionY: numbers[6])
     }
 
     func testTheHandleResizesTheSmallPicture() {
@@ -137,7 +144,7 @@ final class CaptureFlowTests: XCTestCase {
         let preview = app.otherElements["capture.preview"]
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") && $0.split(separator: "|").count == 4 })
         let before = secondPane(preview.value as? String ?? "")
-        XCTAssertEqual(before?.zoom, 2)
+        XCTAssertEqual(before?.zoom, 1)
         XCTAssertEqual(before?.width ?? 0, before?.height ?? 1, accuracy: 0.001)
 
         let layoutButton = app.buttons["capture.layoutButton"]
@@ -148,8 +155,42 @@ final class CaptureFlowTests: XCTestCase {
         horizontal.tap()
         XCTAssertTrue(waitForValue(preview) { value in
             guard let pane = self.secondPane(value) else { return false }
-            return pane.width > pane.height * 2 && pane.zoom == 2
+            return pane.width > pane.height * 2 && pane.zoom == 1
         })
+    }
+
+    func testAWidePictureGrowsToTheFullWidthAndShowsAChosenSection() {
+        let app = launch(["-second", "same", "-resolution", "hd720"])
+        let preview = app.otherElements["capture.preview"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") && $0.split(separator: "|").count == 4 })
+        let layoutButton = app.buttons["capture.layoutButton"]
+        XCTAssertTrue(layoutButton.waitForExistence(timeout: 20))
+        layoutButton.tap()
+        let horizontal = app.buttons["Picture in picture, horizontal"].firstMatch
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 10))
+        horizontal.tap()
+        XCTAssertTrue(waitForValue(preview) { (self.secondPane($0)?.width ?? 0) > 0.5 })
+
+        let handle = app.descendants(matching: .any)["capture.pipHandle"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 20))
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: 0.2,
+            thenDragTo: start.withOffset(CGVector(dx: -158, dy: -100)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.1
+        )
+        XCTAssertTrue(waitForValue(preview) { (self.secondPane($0)?.width ?? 0) > 0.999 })
+
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        let top = app.buttons["capture.section.start"]
+        XCTAssertTrue(top.waitForExistence(timeout: 10))
+        top.tap()
+        XCTAssertTrue(waitForValue(preview) { (self.secondPane($0)?.sectionY ?? 1) < 0.25 })
+        app.buttons["capture.section.end"].tap()
+        XCTAssertTrue(waitForValue(preview) { (self.secondPane($0)?.sectionY ?? 0) > 0.75 })
+        app.buttons["capture.section.done"].tap()
+        XCTAssertTrue(waitForValue(preview) { _ in !top.exists })
     }
 
     func testIdleCamerasPauseAndATapWakesThem() {

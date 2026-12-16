@@ -126,9 +126,9 @@ extension FrameSource {
 
     func capFrameRate(_: Int?) {}
 
-    /// One camera shown twice has no pair to measure: its rows are the back camera's single rows.
-    func sameTable() -> [CapabilityEntry] {
-        singleTable(camera: .back).map { entry in
+    /// One camera shown twice has no pair to measure: its rows are the single rows of that camera.
+    func sameTable(camera: CameraPosition) -> [CapabilityEntry] {
+        singleTable(camera: camera).map { entry in
             var copy = entry
             copy.mode = .dual
             copy.second = .same

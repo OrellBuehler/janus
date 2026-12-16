@@ -525,7 +525,7 @@ struct FrontResolutionNeededTests {
             #expect(needed >= previous)
             previous = needed
         }
-        #expect(previous == .hd1080)
+        #expect(previous == .uhd4k)
     }
 
     @Test func cropZoomRaisesTheRequirement() {

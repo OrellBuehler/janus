@@ -20,7 +20,8 @@ struct StillCanvasTests {
     }
 
     @Test func aZoomedPaneCannotMakeTheCanvasBiggerThanTheMainPhoto() {
-        let layout = LayoutState.preset(.pip, canvasAspect: portrait, frontZoom: 2)
+        var layout = LayoutState.preset(.pip, canvasAspect: portrait)
+        layout.zoomCrop(paneAt: 1, scale: 2)
         let size = StillCanvas.canvas(layout: layout, aspect: portrait, sources: [.back: photo, .front: photo])
         #expect(size.width == 2268)
     }

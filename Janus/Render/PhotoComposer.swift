@@ -13,7 +13,8 @@ enum PhotoComposer {
         photos: [CameraPosition: Data],
         layout: LayoutState,
         canvas: Canvas,
-        mirrorFront: Bool
+        mirrorFront: Bool,
+        mirrorBack: Bool = false
     ) -> Data? {
         var images: [CameraPosition: CIImage] = [:]
         var properties: [CameraPosition: [String: Any]] = [:]
@@ -50,7 +51,7 @@ enum PhotoComposer {
             )
             var image = source.cropped(to: crop)
                 .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
-            if mirrorFront, pane.camera == .front {
+            if pane.camera == .front ? mirrorFront : mirrorBack {
                 image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1)
                     .concatenating(CGAffineTransform(translationX: crop.width, y: 0)))
             }
