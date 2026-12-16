@@ -50,11 +50,11 @@ final class EditorPhoto {
         let sidecar = sidecar
         Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) {
-                Picture(image: pictures.composed(layout: layout, sidecar: sidecar, width: width))
+                Unchecked(pictures.composed(layout: layout, sidecar: sidecar, width: width))
             }.value
             guard let self else { return }
             isDrawing = false
-            if let picture = image.image {
+            if let picture = image.value {
                 view.image = UIImage(cgImage: picture)
             }
             if needsDraw {
@@ -69,8 +69,4 @@ private final class StageImageView: UIImageView {
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
     }
-}
-
-private struct Picture: @unchecked Sendable {
-    let image: CGImage?
 }

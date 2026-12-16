@@ -109,15 +109,6 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var timeline: LayoutTimeline {
         editedEvents.map { LayoutTimeline(events: $0, fallback: recordedTimeline.layout(at: 0)) } ?? recordedTimeline
     }
-
-    public func layout(at time: Double) -> LayoutState? {
-        var current = layoutEvents.first?.layout
-        for event in layoutEvents {
-            if event.time > time { break }
-            current = event.layout
-        }
-        return current
-    }
 }
 
 public struct LayoutEventLog: Sendable {

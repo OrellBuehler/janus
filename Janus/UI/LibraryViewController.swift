@@ -269,7 +269,7 @@ final class LibraryViewController: UITableViewController {
     }
 
     static func deleteAlert(_ delete: @escaping () -> Void) -> UIAlertController {
-        let fromPhotos = SettingsStore.shared.settings.deleteFromPhotos
+        let fromPhotos = Library.deletesFromPhotos
         let alert = UIAlertController(
             title: L10n.tr("library.delete.title"),
             message: L10n.tr(fromPhotos ? "library.delete.message.photos" : "library.delete.message"),
@@ -319,9 +319,9 @@ private enum LibraryThumbnailLoader {
         let layout = sidecar.timeline.layout(at: item.kind == .photo ? 0 : 0.3)
         let width = sidecar.canvas.isPortrait ? side * 3 / 4 : side
         let image = await Task.detached(priority: .utility) {
-            ComposedThumbnail(image: pictures.composed(layout: layout, sidecar: sidecar, width: width))
+            Unchecked(pictures.composed(layout: layout, sidecar: sidecar, width: width))
         }.value
-        return image.image.map { UIImage(cgImage: $0) }
+        return image.value.map { UIImage(cgImage: $0) }
     }
 
     static func video(url: URL) async -> UIImage? {
@@ -354,10 +354,6 @@ private enum LibraryThumbnailLoader {
         }
         return await task.value
     }
-}
-
-private struct ComposedThumbnail: @unchecked Sendable {
-    let image: CGImage?
 }
 
 private final class LibraryPhotoViewController: UIViewController {
