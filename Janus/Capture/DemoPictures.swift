@@ -14,6 +14,7 @@ final class DemoPictures {
     private struct Key: Hashable {
         var width: Int
         var height: Int
+        var turns: Int
         var range: DynamicRange
         var bias: Double
     }
@@ -31,21 +32,38 @@ final class DemoPictures {
         self.images = images
     }
 
-    func buffer(camera: CameraPosition, width: Int, height: Int, range: DynamicRange, bias: Double) -> CVPixelBuffer? {
-        let key = Key(width: width, height: height, range: range, bias: bias)
+    /// A picture for a buffer of the camera, lying the way a sensor delivers it: `turns` quarter turns clockwise
+    /// make it upright.
+    func buffer(
+        camera: CameraPosition,
+        width: Int,
+        height: Int,
+        turns: Int,
+        range: DynamicRange,
+        bias: Double
+    ) -> CVPixelBuffer? {
+        let turns = (turns % 4 + 4) % 4
+        let key = Key(width: width, height: height, turns: turns, range: range, bias: bias)
         if let known = drawn[camera], known.key == key {
             return known.buffer
         }
         guard let image = images[camera], let buffer = PixelBuffers.make(width: width, height: height, range: range)
         else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let scale = max(bounds.width / image.extent.width, bounds.height / image.extent.height)
+        let upright = turns % 2 == 0 ? bounds : CGRect(x: 0, y: 0, width: height, height: width)
+        let scale = max(upright.width / image.extent.width, upright.height / image.extent.height)
         let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let centered = scaled.transformed(by: CGAffineTransform(
-            translationX: bounds.midX - scaled.extent.midX,
-            y: bounds.midY - scaled.extent.midY
+            translationX: upright.midX - scaled.extent.midX,
+            y: upright.midY - scaled.extent.midY
+        )).cropped(to: upright)
+        // Core Image counts upwards, so a positive angle turns the picture counter-clockwise.
+        let turned = centered.transformed(by: CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2))
+        let placed = turned.transformed(by: CGAffineTransform(
+            translationX: -turned.extent.minX.rounded(),
+            y: -turned.extent.minY.rounded()
         ))
-        let exposed = centered.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: bias])
+        let exposed = placed.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: bias])
         let name = range == .sdr ? CGColorSpace.itur_709 : CGColorSpace.itur_2100_HLG
         context.render(exposed, to: buffer, bounds: bounds, colorSpace: CGColorSpace(name: name))
         drawn[camera] = (key, buffer)

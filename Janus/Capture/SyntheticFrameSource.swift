@@ -100,7 +100,8 @@ private extension Double {
 }
 
 /// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests. The store
-/// screenshots give it photos to show.
+/// screenshots give it photos to show. Like a camera it delivers landscape buffers, turned upright by a quarter turn
+/// while the phone is upright.
 final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     weak var sink: FrameSink?
     let isMultiCamSupported = true
@@ -120,7 +121,12 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     var orientation: SourceOrientation {
-        SourceOrientation(portrait: portrait)
+        Self.orientation(portrait: portrait)
+    }
+
+    private static func orientation(portrait: Bool) -> SourceOrientation {
+        let turns = portrait ? 1 : 0
+        return SourceOrientation(backTurns: turns, frontTurns: turns, portrait: portrait)
     }
 
     private var frame = 0
@@ -250,7 +256,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     func setPortrait(_ portrait: Bool) {
         queue.async {
             self.portrait = portrait
-            self.sink?.receive(.orientation(SourceOrientation(portrait: portrait)))
+            self.sink?.receive(.orientation(Self.orientation(portrait: portrait)))
         }
     }
 
@@ -268,12 +274,19 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         let time = CMClockGetTime(CMClockGetHostTimeClock())
         let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
         for camera in cameras {
-            let width = portrait ? shortSide : longSide
-            let height = portrait ? longSide : shortSide
+            let width = longSide
+            let height = shortSide
             let range = active.pair.range
             let bias = exposures[camera]?.bias ?? 0
             if let demo {
-                let picture = demo.buffer(camera: camera, width: width, height: height, range: range, bias: bias)
+                let picture = demo.buffer(
+                    camera: camera,
+                    width: width,
+                    height: height,
+                    turns: orientation.turns(for: camera),
+                    range: range,
+                    bias: bias
+                )
                 guard let picture else { continue }
                 sink.receive(CameraFrame(camera: camera, buffer: picture, time: time))
                 continue

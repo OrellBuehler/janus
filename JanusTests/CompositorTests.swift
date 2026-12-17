@@ -197,7 +197,7 @@ final class CompositorTests: XCTestCase {
         XCTAssertGreaterThan(color.red, color.blue)
     }
 
-    func testDemoPicturesFillTheFrameUprightAndFollowTheExposure() throws {
+    func testDemoPicturesLieLikeASensorAndFollowTheExposure() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -214,8 +214,9 @@ final class CompositorTests: XCTestCase {
         }
         let demo = try XCTUnwrap(DemoPictures(directory: folder))
         func color(y: Double, bias: Double = 0) throws -> RGB {
-            let buffer = demo.buffer(camera: .back, width: 360, height: 640, range: .sdr, bias: bias)
-            return try TestBuffers.color(in: XCTUnwrap(buffer), x: 0.5, y: y)
+            let buffer = demo.buffer(camera: .back, width: 640, height: 360, turns: 1, range: .sdr, bias: bias)
+            let output = try render(.single(.back), range: .sdr, buffers: [.back: XCTUnwrap(buffer)], turns: [.back: 1])
+            return try TestBuffers.color(in: output, x: 0.5, y: y)
         }
         let top = try color(y: 0.1)
         let bottom = try color(y: 0.9)
