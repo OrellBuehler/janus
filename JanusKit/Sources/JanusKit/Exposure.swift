@@ -1,3 +1,5 @@
+import Foundation
+
 /// What one camera is asked for: how much brighter or darker, and the place it focuses on and measures the light at.
 public struct CameraExposure: Hashable, Sendable {
     /// In stops (EV).
@@ -6,11 +8,14 @@ public struct CameraExposure: Hashable, Sendable {
     public var point: LayoutPoint?
     /// Counts the taps: the same place tapped again focuses again.
     public var tap: Int
+    /// Focus and exposure stay as they are once the camera has settled on the place.
+    public var isLocked: Bool
 
-    public init(bias: Double = 0, point: LayoutPoint? = nil, tap: Int = 0) {
+    public init(bias: Double = 0, point: LayoutPoint? = nil, tap: Int = 0, isLocked: Bool = false) {
         self.bias = bias
         self.point = point
         self.tap = tap
+        self.isLocked = isLocked
     }
 
     public static let auto = CameraExposure()
@@ -26,16 +31,56 @@ public enum ExposureLimits {
         let steps = Double(stepsPerStop)
         return (bias.clamped(-range, range) * steps).rounded() / steps
     }
+
+    /// A drag moves the brightness in steps nobody sees, so the camera gets fewer of them.
+    static func rounded(_ bias: Double) -> Double {
+        (bias * 20).rounded() / 20
+    }
+}
+
+/// The exposure a camera was locked at. It carries over to another format, where the shutter can have less time, and
+/// a new brightness counts from it.
+public struct LockedExposure: Hashable, Sendable {
+    public struct Limits: Hashable, Sendable {
+        /// In seconds; the longest is the length of a frame.
+        public var duration: ClosedRange<Double>
+        public var iso: ClosedRange<Double>
+
+        public init(duration: ClosedRange<Double>, iso: ClosedRange<Double>) {
+            self.duration = duration
+            self.iso = iso
+        }
+    }
+
+    public var duration: Double
+    public var iso: Double
+    /// The brightness that was set when the camera was locked, in stops.
+    public var bias: Double
+
+    public init(duration: Double, iso: Double, bias: Double) {
+        self.duration = duration
+        self.iso = iso
+        self.bias = bias
+    }
+
+    /// Keeps the shutter and lets the sensitivity follow, until that reaches its end.
+    public func settings(bias wanted: Double, within limits: Limits) -> (duration: Double, iso: Double) {
+        let light = duration * iso * pow(2, wanted - bias)
+        let time = duration.clamped(limits.duration.lowerBound, limits.duration.upperBound)
+        let iso = (light / time).clamped(limits.iso.lowerBound, limits.iso.upperBound)
+        return ((light / iso).clamped(limits.duration.lowerBound, limits.duration.upperBound), iso)
+    }
 }
 
 /// The exposure as set on the camera screen. The dial holds for every camera until it is moved again. A tap on a
 /// picture lets its camera focus and measure there, with a brightness of its own on top of the dial, until the
-/// scene changes.
+/// scene changes; a locked place stays until the next tap.
 public struct ExposureControl: Hashable, Sendable {
     public struct Spot: Hashable, Sendable {
         public let camera: CameraPosition
         public let point: LayoutPoint
         public let tap: Int
+        public let isLocked: Bool
         public fileprivate(set) var bias = 0.0
     }
 
@@ -50,9 +95,9 @@ public struct ExposureControl: Hashable, Sendable {
     }
 
     /// `point` is in the picture as the sensor delivers it.
-    public mutating func tap(_ camera: CameraPosition, at point: LayoutPoint) {
+    public mutating func tap(_ camera: CameraPosition, at point: LayoutPoint, locks: Bool = false) {
         taps += 1
-        spot = Spot(camera: camera, point: point, tap: taps)
+        spot = Spot(camera: camera, point: point, tap: taps, isLocked: locks)
     }
 
     public mutating func adjustSpot(by delta: Double) {
@@ -64,6 +109,12 @@ public struct ExposureControl: Hashable, Sendable {
         spot = nil
     }
 
+    public mutating func sceneChanged() {
+        if spot?.isLocked == false {
+            spot = nil
+        }
+    }
+
     /// What each camera gets. One camera shown twice has one exposure, whichever of its pictures was tapped.
     public func cameras(shownTwice: Bool) -> [CameraPosition: CameraExposure] {
         var result: [CameraPosition: CameraExposure] = [:]
@@ -72,7 +123,12 @@ public struct ExposureControl: Hashable, Sendable {
                 result[camera] = CameraExposure(bias: bias)
                 continue
             }
-            result[camera] = CameraExposure(bias: bias + spot.bias, point: spot.point, tap: spot.tap)
+            result[camera] = CameraExposure(
+                bias: bias + ExposureLimits.rounded(spot.bias),
+                point: spot.point,
+                tap: spot.tap,
+                isLocked: spot.isLocked
+            )
         }
         return result
     }

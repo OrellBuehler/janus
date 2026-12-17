@@ -24,6 +24,7 @@ final class FocusReticle: UIView {
 
     private let content = UIView(frame: CGRect(origin: .zero, size: FocusReticle.size))
     private let line = CAShapeLayer()
+    private var shown: (bias: Double, sunOnLeft: Bool)?
     private let sun = UIImageView(image: UIImage(
         systemName: "sun.max.fill",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
@@ -79,6 +80,9 @@ final class FocusReticle: UIView {
     }
 
     func show(bias: Double, sunOnLeft: Bool) {
+        // Every snapshot of the engine comes by here.
+        guard shown?.bias != bias || shown?.sunOnLeft != sunOnLeft else { return }
+        shown = (bias, sunOnLeft)
         let middle = CGPoint(x: FocusReticle.size.width / 2, y: FocusReticle.size.height / 2)
         let x = middle.x + (sunOnLeft ? -FocusReticle.sunOffset : FocusReticle.sunOffset)
         let y = middle.y - CGFloat(bias / ExposureLimits.range) * FocusReticle.travel
@@ -108,10 +112,26 @@ final class FocusReticle: UIView {
         }
     }
 
-    /// Bright while it is used, then fainter: the picture counts.
-    func wake() {
+    /// Focus and light stay as they are at this place: the square pulses once more.
+    func lock() {
+        appear()
+        UIView.animate(withDuration: 0.2, delay: 0.3, options: .curveEaseInOut) {
+            self.content.transform = CGAffineTransform(scaleX: 1.2, y: 1.2)
+        } completion: { _ in
+            UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseInOut) {
+                self.content.transform = .identity
+            }
+        }
+    }
+
+    func stayBright() {
         content.layer.removeAllAnimations()
         content.alpha = 1
+    }
+
+    /// Bright while it is used, then fainter: the picture counts.
+    func wake() {
+        stayBright()
         UIView.animate(withDuration: 0.5, delay: 1.5, options: .curveEaseInOut) {
             self.content.alpha = 0.55
         }
@@ -123,6 +143,11 @@ final class ExposurePanel: UIView {
     var onChange: ((Double) -> Void)?
     var onClose: (() -> Void)?
 
+    /// Where VoiceOver goes when the panel opens.
+    var focusElement: UIView {
+        dial
+    }
+
     private let valueLabel = UILabel()
     private let dial = ExposureDial()
 
@@ -132,11 +157,8 @@ final class ExposurePanel: UIView {
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
         layer.borderColor = UIColor.white.withAlphaComponent(0.15).cgColor
-        clipsToBounds = true
-        let background = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
-        background.frame = bounds
-        background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(background)
+        // A blur would be computed again for every picture of the cameras.
+        backgroundColor = UIColor.black.withAlphaComponent(0.65)
 
         let title = UILabel()
         title.text = L10n.tr("capture.exposure").localizedUppercase

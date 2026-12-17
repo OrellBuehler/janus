@@ -88,10 +88,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var wantedExposures: [CameraPosition: CameraExposure] = [:]
     private var exposuresPending = false
     /// Session queue only, by device: what was set last, forgotten with each format change; the tap the camera
-    /// has focused for; and the devices that had a place of their own and need their defaults back after it.
+    /// has focused for, until it has its defaults back; what it is locked at; and the locks that wait for it.
     private var appliedExposures: [String: CameraExposure] = [:]
     private var focusedTaps: [String: Int] = [:]
-    private var meteredDevices: Set<String> = []
+    private var heldExposures: [String: (tap: Int, exposure: LockedExposure)] = [:]
+    private var holdChecks: [String: HoldCheck] = [:]
     private var audioOutput: AVCaptureAudioDataOutput?
     private var audioConnection: AVCaptureConnection?
     /// Session queue only.
@@ -547,7 +548,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 if size.width > 0, size.height > 0 {
                     settings.maxPhotoDimensions = size
                 }
-                settings.photoQualityPrioritization = path.output.maxPhotoQualityPrioritization
+                // Anything above speed lets the photo change a locked exposure.
+                let isHeld = self.inputs[camera].map { self.heldExposures[$0.device.uniqueID] != nil } ?? false
+                settings.photoQualityPrioritization = isHeld ? .speed : path.output.maxPhotoQualityPrioritization
                 Diagnostics.shared.log(
                     "photo",
                     "request \(camera.rawValue) max \(size.width)x\(size.height) "
@@ -596,6 +599,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     device.activeVideoMinFrameDuration = duration
                     device.activeVideoMaxFrameDuration = duration
                 }
+                // The shutter of a locked exposure depends on the length of a frame.
+                let id = device.uniqueID
+                if let held = self.heldExposures[id], let exposure = self.appliedExposures[id] {
+                    self.hold(device, at: held.exposure, bias: self.bias(of: exposure, on: device))
+                }
                 device.unlockForConfiguration()
             }
             Diagnostics.shared.log("thermal", "frame rate \(target) fps")
@@ -623,8 +631,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         for (camera, input) in inputs {
             let device = input.device
+            let id = device.uniqueID
             let exposure = wanted[camera] ?? .auto
-            let last = appliedExposures[device.uniqueID]
+            let last = appliedExposures[id]
             guard exposure != last else { continue }
             guard (try? device.lockForConfiguration()) != nil else {
                 Diagnostics.shared.log("exposure", "\(device.localizedName) is locked")
@@ -633,21 +642,32 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             if last == nil || exposure.point != last?.point || exposure.tap != last?.tap {
                 meter(device, for: exposure)
             }
-            let lowest = device.minExposureTargetBias
-            let highest = device.maxExposureTargetBias
-            let bias = max(lowest, min(Float(exposure.bias), highest))
+            let bias = bias(of: exposure, on: device)
             if device.exposureTargetBias != bias {
                 device.setExposureTargetBias(bias, completionHandler: nil)
             }
+            if let held = heldExposures[id] {
+                hold(device, at: held.exposure, bias: bias)
+            }
             device.unlockForConfiguration()
-            appliedExposures[device.uniqueID] = exposure
+            appliedExposures[id] = exposure
+            if exposure.isLocked, heldExposures[id] == nil {
+                holdWhenSettled(id, tap: exposure.tap)
+            }
         }
+    }
+
+    private func bias(of exposure: CameraExposure, on device: AVCaptureDevice) -> Float {
+        max(device.minExposureTargetBias, min(Float(exposure.bias), device.maxExposureTargetBias))
     }
 
     /// Focus and metering at the tapped place, or back to what the camera does on its own. The device is locked.
     private func meter(_ device: AVCaptureDevice, for exposure: CameraExposure) {
         let id = device.uniqueID
-        guard exposure.point != nil || meteredDevices.contains(id) else { return }
+        guard exposure.point != nil || focusedTaps[id] != nil else { return }
+        if heldExposures[id]?.tap != exposure.tap {
+            heldExposures[id] = nil
+        }
         let point = exposure.point.map { CGPoint(x: $0.x, y: $0.y) } ?? CGPoint(x: 0.5, y: 0.5)
         // A format change in between, as at the start of a recording, must not make the camera hunt again.
         let isFocused = exposure.point != nil && focusedTaps[id] == exposure.tap && device.focusMode == .locked
@@ -656,7 +676,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             device.focusPointOfInterest = point
             device.focusMode = focus
         }
-        if device.isExposureModeSupported(.continuousAutoExposure) {
+        if heldExposures[id] == nil, device.isExposureModeSupported(.continuousAutoExposure) {
             // A face elsewhere in the picture would win against the tapped place.
             if exposure.point == nil {
                 device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = true
@@ -669,18 +689,93 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             device.exposureMode = .continuousAutoExposure
         }
-        device.isSubjectAreaChangeMonitoringEnabled = exposure.point != nil
+        device.isSubjectAreaChangeMonitoringEnabled = exposure.point != nil && !exposure.isLocked
         if exposure.point == nil {
-            meteredDevices.remove(id)
             focusedTaps[id] = nil
             Diagnostics.shared.log("exposure", "\(device.localizedName) automatic")
         } else {
-            meteredDevices.insert(id)
             focusedTaps[id] = exposure.tap
             let place = String(format: "%.2f %.2f", point.x, point.y)
             let focusText = device.isFocusPointOfInterestSupported ? (isFocused ? "kept" : "new") : "fixed"
             Diagnostics.shared.log("exposure", "\(device.localizedName) at \(place), focus \(focusText)")
         }
+    }
+
+    // MARK: Exposure lock
+
+    /// A camera needs a moment to focus and measure at a new place; what it found then is what stays. One check
+    /// runs per device: a later tap or a format change only moves its times.
+    private func holdWhenSettled(_ id: String, tap: Int) {
+        let now = CACurrentMediaTime()
+        let isChecking = holdChecks[id] != nil
+        holdChecks[id] = HoldCheck(tap: tap, earliest: now + 0.3, latest: now + 2)
+        if !isChecking {
+            checkSettled(id)
+        }
+    }
+
+    private func checkSettled(_ id: String) {
+        sessionQueue.asyncAfter(deadline: .now() + 0.1) {
+            guard let check = self.holdChecks[id] else { return }
+            guard let device = self.inputs.values.first(where: { $0.device.uniqueID == id })?.device,
+                  let exposure = self.appliedExposures[id], exposure.isLocked, exposure.tap == check.tap
+            else {
+                self.holdChecks[id] = nil
+                return
+            }
+            let now = CACurrentMediaTime()
+            let isSettled = !device.isAdjustingFocus && !device.isAdjustingExposure
+            guard now >= check.earliest, isSettled || now >= check.latest,
+                  (try? device.lockForConfiguration()) != nil
+            else {
+                self.checkSettled(id)
+                return
+            }
+            defer { device.unlockForConfiguration() }
+            self.holdChecks[id] = nil
+            let time = device.exposureDuration.seconds
+            let iso = Double(device.iso)
+            guard time > 0, iso > 0 else {
+                Diagnostics.shared.log("exposure", "\(device.localizedName) has nothing to lock")
+                return
+            }
+            let bias = self.bias(of: exposure, on: device)
+            let held = LockedExposure(duration: time, iso: iso, bias: Double(bias))
+            self.heldExposures[id] = (exposure.tap, held)
+            if device.focusMode != .locked, device.isFocusModeSupported(.locked) {
+                device.focusMode = .locked
+            }
+            self.hold(device, at: held, bias: bias)
+            let values = String(format: "1/%.0f s ISO %.0f", 1 / time, iso)
+            let way = isSettled ? "" : ", not settled"
+            Diagnostics.shared.log("exposure", "\(device.localizedName) locked at \(values)\(way)")
+        }
+    }
+
+    /// Shutter and sensitivity are set by hand: that is the only way to take them along to another format. The bias
+    /// has no effect on them then, so it is worked into the values. The device is locked; values outside of its
+    /// limits raise an exception.
+    private func hold(_ device: AVCaptureDevice, at held: LockedExposure, bias: Float) {
+        guard device.isExposureModeSupported(.custom) else {
+            if device.isExposureModeSupported(.locked) {
+                device.exposureMode = .locked
+            }
+            return
+        }
+        let format = device.activeFormat
+        let shortest = format.minExposureDuration
+        // Longer than a frame would slow the camera down.
+        let frame = CMTimeMinimum(format.maxExposureDuration, device.activeVideoMinFrameDuration)
+        let longest = CMTimeMaximum(shortest, frame)
+        let limits = LockedExposure.Limits(
+            duration: shortest.seconds ... longest.seconds,
+            iso: Double(format.minISO) ... Double(format.maxISO)
+        )
+        let settings = held.settings(bias: Double(bias), within: limits)
+        let time = CMTime(seconds: settings.duration, preferredTimescale: 1_000_000_000)
+        let duration = CMTimeMaximum(shortest, CMTimeMinimum(time, longest))
+        let iso = max(format.minISO, min(Float(settings.iso), format.maxISO))
+        device.setExposureModeCustom(duration: duration, iso: iso, completionHandler: nil)
     }
 
     /// What each camera really runs, for the diagnostics export: the only way to see it without a debugger.
@@ -1065,6 +1160,13 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
         let reason = CMGetAttachment(sampleBuffer, key: key, attachmentModeOut: nil) as? String
         Diagnostics.shared.count("captureDrop.\(reason ?? "unknown")")
     }
+}
+
+/// A camera that gets locked once it has settled on the place of this tap.
+private struct HoldCheck {
+    let tap: Int
+    let earliest: CFTimeInterval
+    let latest: CFTimeInterval
 }
 
 private struct Settling {

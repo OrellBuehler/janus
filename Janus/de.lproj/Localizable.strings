@@ -98,7 +98,7 @@
 "capture.timer" = "Aufnahmedauer";
 "notice.photo.failed" = "Das Foto konnte nicht gespeichert werden.";
 "library.delete.title" = "Aufnahme löschen?";
-"capture.hint" = "Ziehe das kleine Bild. Tippe darauf, um den Ausschnitt zu wählen. Doppeltippe, um die Kameras zu tauschen. Halte gedrückt für Layouts.";
+"capture.hint" = "Ziehe das kleine Bild. Tippe darauf, um den Ausschnitt zu wählen. Doppeltippe, um die Kameras zu tauschen. Tippe auf das grosse Bild, um scharfzustellen, und halte gedrückt, um zu sperren.";
 "settings.mode.dual" = "Zwei Bilder";
 "settings.mode.single" = "Ein Bild";
 "settings.mode.footer" = "Ein Bild nimmt eine Kamera allein auf, mit höheren Auflösungen und Bildraten. Zwei Bilder kombinieren zwei Kameras oder zeigen eine Kamera zweimal.";
@@ -176,4 +176,8 @@
 "capture.exposure" = "Belichtung";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Belichtung schliessen";
-"capture.exposure.hint" = "Ziehe nach oben oder unten, um das Bild heller oder dunkler zu machen.";
+"capture.exposure.hint" = "Ziehe nach oben oder unten, um das Bild heller oder dunkler zu machen. Halte gedrückt, um Fokus und Belichtung zu sperren.";
+"capture.exposure.lock" = "Fokus und Belichtung sperren";
+"capture.exposure.locked" = "AE/AF-SPERRE";
+"capture.exposure.locked.label" = "Fokus und Belichtung gesperrt";
+"capture.exposure.locked.hint" = "Hebt die Sperre auf.";

@@ -462,6 +462,29 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in (try? exposures(engine)) == [.back: dial, .front: dial] })
     }
 
+    func testALockedPlaceOutlivesTheSceneAndANewFormatButNotAPause() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.updateExposure { $0.tap(.back, at: .center, locks: true) }
+        XCTAssertTrue(wait(engine) { _ in (try? exposures(engine)[.back]?.isLocked) == true })
+        XCTAssertEqual(try exposures(engine)[.front]?.isLocked, false)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        engine.queue.async { engine.receive(.sceneChanged) }
+        engine.queue.sync {}
+        XCTAssertEqual(engine.exposure.spot?.isLocked, true)
+
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(try exposures(engine)[.back]?.isLocked, true)
+
+        engine.hold()
+        engine.release()
+        XCTAssertTrue(wait(engine) { _ in engine.exposure.spot == nil })
+    }
+
     func testATappedPlaceSurvivesANewFormatButNotOtherCameras() throws {
         let store = try makeStore()
         let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
