@@ -39,17 +39,21 @@ enum AppEnvironment {
 
     static func makeSource(queue: DispatchQueue) -> FrameSource {
         if usesSyntheticCamera {
-            return SyntheticFrameSource(queue: queue)
+            let demo = value(after: "-demo").flatMap { DemoPictures(directory: URL(fileURLWithPath: $0)) }
+            return SyntheticFrameSource(queue: queue, demo: demo)
         }
         return MultiCamFrameSource(outputQueue: queue)
     }
 
-    /// UI tests start from a known state: default settings, an empty library, and the options they pass.
+    /// UI tests start from a known state: default settings, an empty library unless they keep it, and the options
+    /// they pass.
     static func prepareForUITest() {
         guard isUITest else { return }
         CapabilityCache.clear()
-        for item in Library.shared.items() {
-            try? FileManager.default.removeItem(at: item.directory)
+        if !arguments.contains("-keepLibrary") {
+            for item in Library.shared.items() {
+                try? FileManager.default.removeItem(at: item.directory)
+            }
         }
         SettingsStore.shared.layout = nil
         var settings = AppSettings()

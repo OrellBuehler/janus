@@ -49,6 +49,8 @@ English and German (`Janus/en.lproj`, `Janus/de.lproj`), always both, read throu
 
 Launched with `-uitest` (default settings, empty library, no Photos access). They find elements by `accessibilityIdentifier`; `capture.preview` carries the layout as its accessibility value. Update the tests when an identifier changes.
 
+`StoreScreenshots` is skipped there: the workflow `store-screenshots.yml` runs it with the photos of `store/demo` in front of the cameras (`-demo`, `-keepLibrary`) and makes the App Store images from it. A change of a screen, its identifiers or a feature named in `store/captions.py` needs a new run; see `store/README.md`.
+
 ## Git
 
 Lowercase imperative commit messages, no attribution lines. Stage files by path. Signing material is gitignored and must never be committed.

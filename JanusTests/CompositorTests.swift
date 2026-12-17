@@ -196,4 +196,31 @@ final class CompositorTests: XCTestCase {
         let color = try TestBuffers.color(in: output, x: 0.9, y: 0.5)
         XCTAssertGreaterThan(color.red, color.blue)
     }
+
+    func testDemoPicturesFillTheFrameUprightAndFollowTheExposure() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertNil(DemoPictures(directory: folder))
+        // Core Image counts from the bottom: red above blue.
+        let frame = CGRect(x: 0, y: 0, width: 90, height: 160)
+        let red = CIImage(color: CIColor(red: 0.8, green: 0.1, blue: 0.1))
+            .cropped(to: CGRect(x: 0, y: 80, width: 90, height: 80))
+        let picture = red.composited(over: CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.8)).cropped(to: frame))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for name in ["back.jpg", "front.jpg"] {
+            let url = folder.appendingPathComponent(name)
+            try CIContext().writeJPEGRepresentation(of: picture, to: url, colorSpace: space)
+        }
+        let demo = try XCTUnwrap(DemoPictures(directory: folder))
+        func color(y: Double, bias: Double = 0) throws -> RGB {
+            let buffer = demo.buffer(camera: .back, width: 360, height: 640, range: .sdr, bias: bias)
+            return try TestBuffers.color(in: XCTUnwrap(buffer), x: 0.5, y: y)
+        }
+        let top = try color(y: 0.1)
+        let bottom = try color(y: 0.9)
+        XCTAssertGreaterThan(top.red, top.blue + 0.3)
+        XCTAssertGreaterThan(bottom.blue, bottom.red + 0.3)
+        XCTAssertLessThan(try color(y: 0.1, bias: -1).red, top.red - 0.1)
+    }
 }

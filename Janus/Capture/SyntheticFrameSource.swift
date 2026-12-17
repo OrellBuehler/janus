@@ -99,7 +99,8 @@ private extension Double {
     }
 }
 
-/// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests.
+/// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests. The store
+/// screenshots give it photos to show.
 final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     weak var sink: FrameSink?
     let isMultiCamSupported = true
@@ -123,18 +124,23 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     private var frame = 0
-    private let longSide = 640
-    private let shortSide = 360
+    private let demo: DemoPictures?
+    private let longSide: Int
+    private let shortSide: Int
 
-    init(queue: DispatchQueue) {
+    init(queue: DispatchQueue, demo: DemoPictures? = nil) {
         self.queue = queue
+        self.demo = demo
+        longSide = demo == nil ? 640 : DemoPictures.longSide
+        shortSide = demo == nil ? 360 : DemoPictures.shortSide
     }
 
     func formats(for camera: CameraPosition) -> [FormatDescriptor] {
         var formats: [FormatDescriptor] = []
         for resolution in VideoResolution.allCases {
             for depth in [PixelDepth.eight, .ten] {
-                let multiCam = resolution != .uhd4k
+                // A current iPhone runs both cameras in 4K: the screenshots say so too.
+                let multiCam = resolution != .uhd4k || demo != nil
                 formats.append(FormatDescriptor(
                     index: formats.count,
                     width: resolution.width,
@@ -219,7 +225,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             self.baseRate = running.pair.frameRate
             self.currentFrameRate = running.pair.frameRate
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(running.pair.frameRate))
+            let rate = self.demo == nil ? running.pair.frameRate : DemoPictures.frameRate
+            timer.schedule(deadline: .now(), repeating: 1.0 / Double(rate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
@@ -263,9 +270,16 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         for camera in cameras {
             let width = portrait ? shortSide : longSide
             let height = portrait ? longSide : shortSide
-            guard let buffer = PixelBuffers.make(width: width, height: height, range: active.pair.range)
-            else { continue }
-            let gain = pow(2, exposures[camera]?.bias ?? 0)
+            let range = active.pair.range
+            let bias = exposures[camera]?.bias ?? 0
+            if let demo {
+                let picture = demo.buffer(camera: camera, width: width, height: height, range: range, bias: bias)
+                guard let picture else { continue }
+                sink.receive(CameraFrame(camera: camera, buffer: picture, time: time))
+                continue
+            }
+            guard let buffer = PixelBuffers.make(width: width, height: height, range: range) else { continue }
+            let gain = pow(2, bias)
             SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second, gain: gain)
             sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
         }
