@@ -148,7 +148,9 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: buffer, x: pip.center.x, y: pip.center.y), .frontColor, accuracy: 0.08)
     }
 
-    private func recordTwoFiles(_ directory: URL) throws -> RecordingResult {
+    private func recordTwoFiles(_ directory: URL, soundFrom soundStart: Int? = nil) throws -> RecordingResult {
+        var twoFiles = setup(directory, range: .sdr)
+        twoFiles.audio = soundStart != nil
         let format = VideoFormat(
             width: 320,
             height: 180,
@@ -158,7 +160,7 @@ final class RecordingTests: XCTestCase {
         )
         var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
         let recorder = try TwoFileRecorder(
-            setup: setup(directory, range: .sdr),
+            setup: twoFiles,
             formats: [.back: format, .front: format],
             layout: layout
         )
@@ -167,6 +169,10 @@ final class RecordingTests: XCTestCase {
         for frame in 0 ..< 30 {
             recorder.append(CameraFrame(camera: .front, buffer: front, time: time(frame)))
             recorder.append(CameraFrame(camera: .back, buffer: back, time: time(frame)))
+            if let soundStart, frame >= soundStart {
+                let tone = try TestBuffers.tone(at: time(frame), samples: 1600)
+                recorder.append(AudioSample(buffer: tone))
+            }
             if frame == 15 {
                 layout.swap()
             }
@@ -229,6 +235,44 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: later, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
         try assertColor(TestBuffers.color(in: first, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
         try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+    }
+
+    /// The microphone can start after the cameras: the export has to keep both tracks going and the sound in place.
+    func testSoundThatStartsLateIsExportedAtItsPlace() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory, soundFrom: 15)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertNotNil(result.sound)
+        let recordedStart = try await soundStart(of: result.videos[0])
+        let recorded = try XCTUnwrap(recordedStart)
+        XCTAssertEqual(recorded, 0.5, accuracy: 0.1)
+        let exported = try await Recompositor.export(
+            sidecarURL: XCTUnwrap(result.sidecar),
+            choice: .recorded,
+            output: directory.appendingPathComponent("sound.mov")
+        )
+        let exportedStart = try await soundStart(of: exported)
+        XCTAssertEqual(try XCTUnwrap(exportedStart), recorded, accuracy: 0.1)
+        let source = try await frames(of: result.videos[0], count: 60)
+        let pictures = try await frames(of: exported, count: 60)
+        XCTAssertEqual(pictures.count, source.count)
+    }
+
+    private func soundStart(of url: URL) async throws -> Double? {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        while let sample = output.copyNextSampleBuffer() {
+            if CMSampleBufferGetNumSamples(sample) > 0 {
+                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            }
+        }
+        return nil
     }
 
     func testACleanFileOfOneCameraExportsWithItsSmallPicture() async throws {

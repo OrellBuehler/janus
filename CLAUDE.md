@@ -37,6 +37,7 @@ The simulator has no camera, so `AppEnvironment.makeSource` gives the app `Synth
 - Layouts are stored for an upright canvas (`LayoutState.upright`); when the canvas turns, the engine turns the small picture with it.
 - The compositor works on biplanar video-range YCbCr in and out (`420v` for SDR, `x420` for HLG) and composes in the signal's own encoding: a recorded frame is drawn straight into the luma and chroma planes of the output, the preview into a small RGB texture. `ColorCoding` in JanusKit and `Shaders.metal` must agree.
 - A recording always ends as a playable file: every path that stops capture goes through `CaptureEngine.finishRecording`.
+- The export's writer works offline and holds pictures or sound back until the other track has caught up: never wait for one input alone, `TrackFeed.step` says what it gets next. The simulator exports in real-time mode, so a stall there shows up only on a device.
 - The sidecar is a file format: new fields are optional when decoding, and a breaking change bumps `Sidecar.currentVersion`.
 
 ## Strings

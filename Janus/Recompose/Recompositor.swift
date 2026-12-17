@@ -34,6 +34,9 @@ enum RecompositorError: Error {
 /// Turns a two-file recording, or the one clean file of a camera shown twice, into one composited file, with the
 /// recorded layout or a new one.
 enum Recompositor {
+    /// How long the writer may take nothing at all before the export gives up, in seconds.
+    private static let stallLimit = 30.0
+
     static func turns(from transform: CGAffineTransform) -> Int {
         let angle = atan2(Double(transform.b), Double(transform.a))
         return (Int((angle / (.pi / 2)).rounded()) % 4 + 4) % 4
@@ -89,18 +92,20 @@ enum Recompositor {
         let frontReader = try sidecar.files.isOneFile ? nil : AVAssetReader(asset: frontAsset)
         let backOutput = try videoOutput(backTrack, reader: backReader)
         let frontOutput = try frontReader.map { try videoOutput(frontTrack, reader: $0) }
+        // The sound has a reader of its own: how far it is read does not depend on the pictures.
+        let audioReader = try audioTrack.map { _ in try AVAssetReader(asset: backAsset) }
         var audioOutput: AVAssetReaderTrackOutput?
-        if let audioTrack {
+        if let audioTrack, let audioReader {
             let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM]
             let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
-            if backReader.canAdd(output) {
-                backReader.add(output)
+            if audioReader.canAdd(output) {
+                audioReader.add(output)
                 audioOutput = output
             }
         }
-        guard backReader.startReading(), frontReader?.startReading() ?? true else {
-            let message = backReader.error?.localizedDescription ?? frontReader?.error?.localizedDescription ?? "start"
-            throw RecompositorError.cannotRead(message)
+        let readers = [backReader, frontReader, audioOutput == nil ? nil : audioReader].compactMap(\.self)
+        for reader in readers where !reader.startReading() {
+            throw RecompositorError.cannotRead(reader.error?.localizedDescription ?? "start")
         }
 
         guard let compositor = try? Compositor(), let pool = PixelBufferPool(
@@ -139,6 +144,16 @@ enum Recompositor {
         }
         var frames = 0
         do {
+            func state(_ picture: CMSampleBuffer?, _ sound: CMSampleBuffer?) -> String {
+                func describe(_ sample: CMSampleBuffer?, _ isReady: Bool) -> String {
+                    let next = sample
+                        .map { String(format: "%.2f s", CMSampleBufferGetPresentationTimeStamp($0).seconds) }
+                    return "\(next ?? "ended") ready \(isReady)"
+                }
+                let elapsed = Int(Date().timeIntervalSince(began))
+                return "at frame \(frames), picture \(describe(picture, writer.isReady)), "
+                    + "sound \(describe(sound, writer.isAudioReady)), after \(elapsed) s"
+            }
             /// A reader can hand out samples without a picture, for a gap at the start of a track: skip those.
             func nextPicture(_ output: AVAssetReaderTrackOutput?) -> CMSampleBuffer? {
                 while let sample = output?.copyNextSampleBuffer() {
@@ -148,60 +163,98 @@ enum Recompositor {
                 }
                 return nil
             }
+            /// The same for the sound: a gap comes as a sample that holds nothing.
+            func nextSound() -> CMSampleBuffer? {
+                while let sample = audioOutput?.copyNextSampleBuffer() {
+                    if CMSampleBufferGetNumSamples(sample) > 0 {
+                        return sample
+                    }
+                }
+                return nil
+            }
+            var picture = nextPicture(backOutput)
             var front = nextPicture(frontOutput)
             var nextFront = nextPicture(frontOutput)
-            var pendingAudio = audioOutput?.copyNextSampleBuffer()
+            var sound = nextSound()
+            guard let first = picture else {
+                throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "no pictures")
+            }
+            try writer.start(at: CMSampleBufferGetPresentationTimeStamp(first))
+            var waitingSince: Date?
 
-            while let back = backOutput.copyNextSampleBuffer() {
+            feed: while true {
                 try Task.checkCancellation()
-                let time = CMSampleBufferGetPresentationTimeStamp(back)
-                while let candidate = nextFront, CMSampleBufferGetPresentationTimeStamp(candidate) <= time {
-                    front = candidate
-                    nextFront = nextPicture(frontOutput)
-                }
-                if writer.lastTime.isValid, time <= writer.lastTime { continue }
-                guard let backBuffer = CMSampleBufferGetImageBuffer(back), let target = pool.next() else { continue }
-                if !writer.isStarted {
-                    try writer.start(at: time)
-                }
-                var buffers: [CameraPosition: CVPixelBuffer] = [.back: backBuffer]
-                if frontOutput == nil {
-                    buffers[.front] = backBuffer
-                } else if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
-                    buffers[.front] = frontBuffer
-                }
-                var request = RenderRequest(
-                    layout: timeline.layout(at: time.seconds),
-                    buffers: buffers,
-                    sidecar: sidecar,
-                    turns: turns
+                let step = TrackFeed.step(
+                    pictures: TrackFeed.Track(
+                        next: picture.map { CMSampleBufferGetPresentationTimeStamp($0).seconds },
+                        isReady: writer.isReady,
+                        isFinished: writer.picturesFinished
+                    ),
+                    sound: TrackFeed.Track(
+                        next: sound.map { CMSampleBufferGetPresentationTimeStamp($0).seconds },
+                        isReady: writer.isAudioReady,
+                        isFinished: writer.audioFinished
+                    )
                 )
-                request.output = target
-                compositor.render(request, wait: true)
-                guard writer.appendBlocking(target, at: time) else {
-                    let elapsed = Int(Date().timeIntervalSince(began))
-                    let state = "at \(time.seconds) s, frame \(frames), ready \(writer.isReady), after \(elapsed) s"
-                    throw RecompositorError.writer(writer.error ?? "append failed \(state)")
+                if step != .wait {
+                    waitingSince = nil
                 }
-                frames += 1
-                while let audio = pendingAudio, CMSampleBufferGetPresentationTimeStamp(audio) <= time {
-                    writer.appendBlocking(audio: audio)
-                    pendingAudio = audioOutput?.copyNextSampleBuffer()
-                }
-                if pendingAudio == nil {
-                    // An offline writer holds the video back until the audio input catches up or is finished.
+                switch step {
+                case .done:
+                    break feed
+                case .finishPictures:
+                    writer.finishPictures()
+                case .finishSound:
                     writer.finishAudio()
-                }
-                if duration > 0, frames % 10 == 0 {
-                    progress(min(time.seconds / duration, 1))
+                case .sound:
+                    if let sound {
+                        writer.append(audio: sound)
+                    }
+                    sound = nextSound()
+                case .picture:
+                    guard let back = picture else { continue }
+                    picture = nextPicture(backOutput)
+                    let time = CMSampleBufferGetPresentationTimeStamp(back)
+                    while let candidate = nextFront, CMSampleBufferGetPresentationTimeStamp(candidate) <= time {
+                        front = candidate
+                        nextFront = nextPicture(frontOutput)
+                    }
+                    if writer.lastTime.isValid, time <= writer.lastTime { continue }
+                    guard let backBuffer = CMSampleBufferGetImageBuffer(back),
+                          let target = pool.next()
+                    else { continue }
+                    var buffers: [CameraPosition: CVPixelBuffer] = [.back: backBuffer]
+                    if frontOutput == nil {
+                        buffers[.front] = backBuffer
+                    } else if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
+                        buffers[.front] = frontBuffer
+                    }
+                    var request = RenderRequest(
+                        layout: timeline.layout(at: time.seconds),
+                        buffers: buffers,
+                        sidecar: sidecar,
+                        turns: turns
+                    )
+                    request.output = target
+                    compositor.render(request, wait: true)
+                    guard writer.append(target, at: time) else {
+                        throw RecompositorError.writer(writer.error ?? "append failed \(state(picture, sound))")
+                    }
+                    frames += 1
+                    if duration > 0, frames % 10 == 0 {
+                        progress(min(time.seconds / duration, 1))
+                    }
+                case .wait:
+                    let since = waitingSince ?? Date()
+                    waitingSince = since
+                    guard writer.error == nil, Date().timeIntervalSince(since) < stallLimit else {
+                        throw RecompositorError.writer(writer.error ?? "stalled \(state(picture, sound))")
+                    }
+                    try await Task.sleep(for: .milliseconds(2))
                 }
             }
-            while let audio = pendingAudio {
-                writer.appendBlocking(audio: audio)
-                pendingAudio = audioOutput?.copyNextSampleBuffer()
-            }
-            if backReader.status == .failed {
-                throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "read failed")
+            for reader in readers where reader.status == .failed {
+                throw RecompositorError.cannotRead(reader.error?.localizedDescription ?? "read failed")
             }
         } catch {
             writer.cancel()

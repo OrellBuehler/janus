@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreVideo
 @testable import Janus
@@ -60,6 +61,66 @@ enum TestBuffers {
             }
         }
         return buffer
+    }
+
+    /// A piece of a tone, as the microphone hands it out.
+    static func tone(at time: CMTime, samples count: Int) throws -> CMSampleBuffer {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: 48000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+        var createdFormat: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &description,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &createdFormat
+        )
+        let format = try XCTUnwrap(createdFormat)
+        let step = 2 * Double.pi * 440 / 48000
+        let samples: [Int16] = (0 ..< count).map { Int16(8000 * sin(Double($0) * step)) }
+        let size = count * MemoryLayout<Int16>.size
+        var createdBlock: CMBlockBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: size,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: size,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &createdBlock
+        )
+        let block = try XCTUnwrap(createdBlock)
+        CMBlockBufferReplaceDataBytes(
+            with: samples,
+            blockBuffer: block,
+            offsetIntoDestination: 0,
+            dataLength: size
+        )
+        var sample: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: block,
+            formatDescription: format,
+            sampleCount: count,
+            presentationTimeStamp: time,
+            packetDescriptions: nil,
+            sampleBufferOut: &sample
+        )
+        return try XCTUnwrap(sample)
     }
 
     /// The colour at a normalised position of a biplanar buffer.

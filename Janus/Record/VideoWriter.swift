@@ -60,6 +60,28 @@ struct VideoFormat {
     }
 }
 
+/// Where the sound of a file starts and ends and how long it was missing in between, in seconds of the file.
+private struct SoundLog {
+    var dropped = 0
+    private var start: Double?
+    private var end = 0.0
+    private var longestGap = 0.0
+
+    mutating func add(from time: Double, duration: Double) {
+        if start == nil {
+            start = time
+        } else {
+            longestGap = max(longestGap, time - end)
+        }
+        end = time + (duration.isFinite ? duration : 0)
+    }
+
+    var summary: String {
+        guard let start else { return "no sound, \(dropped) dropped" }
+        return String(format: "sound %.2f to %.2f s, longest gap %.2f s, %d dropped", start, end, longestGap, dropped)
+    }
+}
+
 /// One HEVC .mov with an optional audio track. Not thread safe: use from one queue.
 final class VideoWriter: @unchecked Sendable {
     let url: URL
@@ -71,7 +93,9 @@ final class VideoWriter: @unchecked Sendable {
     private(set) var frameCount = 0
     private(set) var lastTime = CMTime.invalid
     private var isFinished = false
-    private var audioFinished = false
+    private(set) var picturesFinished = false
+    private(set) var audioFinished = false
+    private var sound = SoundLog()
 
     init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true) throws {
         self.url = url
@@ -121,6 +145,15 @@ final class VideoWriter: @unchecked Sendable {
         videoInput.isReadyForMoreMediaData
     }
 
+    var isAudioReady: Bool {
+        audioInput?.isReadyForMoreMediaData ?? false
+    }
+
+    /// Where the sound of the file lies, for the diagnostics; nil without a sound track.
+    var soundSummary: String? {
+        audioInput == nil ? nil : sound.summary
+    }
+
     var error: String? {
         writer.status == .failed ? (writer.error?.localizedDescription ?? "writer failed") : nil
     }
@@ -150,36 +183,31 @@ final class VideoWriter: @unchecked Sendable {
 
     func append(audio sample: CMSampleBuffer) {
         guard !isFinished, !audioFinished, let audioInput, let startTime, writer.status == .writing else { return }
-        guard CMSampleBufferGetPresentationTimeStamp(sample) >= startTime,
-              audioInput.isReadyForMoreMediaData
-        else { return }
-        audioInput.append(sample)
-    }
-
-    /// For offline writing: waits for the inputs instead of dropping.
-    func appendBlocking(_ buffer: CVPixelBuffer, at time: CMTime) -> Bool {
-        var waited = 0
-        while !videoInput.isReadyForMoreMediaData, writer.status == .writing, waited < 30000 {
-            usleep(2000)
-            waited += 2
+        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard time >= startTime else { return }
+        guard audioInput.isReadyForMoreMediaData, audioInput.append(sample) else {
+            sound.dropped += 1
+            return
         }
-        return append(buffer, at: time)
+        sound.add(from: (time - startTime).seconds, duration: CMSampleBufferGetDuration(sample).seconds)
     }
 
-    func appendBlocking(audio sample: CMSampleBuffer) {
-        guard let audioInput else { return }
-        var waited = 0
-        while !audioInput.isReadyForMoreMediaData, writer.status == .writing, waited < 30000 {
-            usleep(2000)
-            waited += 2
+    /// No more pictures: an offline writer stops holding the sound back for them.
+    func finishPictures() {
+        guard !picturesFinished else { return }
+        picturesFinished = true
+        if writer.status == .writing {
+            videoInput.markAsFinished()
         }
-        append(audio: sample)
     }
 
+    /// No more sound: an offline writer stops holding the pictures back for it.
     func finishAudio() {
-        guard let audioInput, !audioFinished, writer.status == .writing else { return }
+        guard !audioFinished else { return }
         audioFinished = true
-        audioInput.markAsFinished()
+        if writer.status == .writing {
+            audioInput?.markAsFinished()
+        }
     }
 
     func cancel() {
@@ -199,7 +227,7 @@ final class VideoWriter: @unchecked Sendable {
             return
         }
         isFinished = true
-        videoInput.markAsFinished()
+        finishPictures()
         finishAudio()
         let writer = writer
         writer.finishWriting {

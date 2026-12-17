@@ -357,6 +357,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// Like the system camera: a tapped place holds until the scene changes, the dial stays.
     private func sceneChanged() {
         guard exposure.spot != nil, !isConfiguring, CACurrentMediaTime() > sceneHoldsUntil else { return }
+        Diagnostics.shared.log("exposure", "the scene changed")
         updateExposure { $0.clearSpot() }
         publish()
     }
@@ -909,7 +910,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             Diagnostics.shared.log(
                 "record",
                 "finished \(result.name): \(result.videos.count) file(s), frames \(result.frameCounts), "
-                    + "dropped \(result.droppedFrames), errors \(result.errors)"
+                    + "dropped \(result.droppedFrames), errors \(result.errors), \(result.sound ?? "no sound track")"
             )
             self.orientation = self.normalized(self.source.orientation)
             self.applyCanvas()
