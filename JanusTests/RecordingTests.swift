@@ -31,7 +31,8 @@ final class RecordingTests: XCTestCase {
             box.result = result
             done.fulfill()
         }
-        wait(for: [done], timeout: 30)
+        // The simulator's encoder is at times a hundred times slower than usual.
+        wait(for: [done], timeout: 180)
         return box.result ?? RecordingResult(
             name: "",
             directory: recorder.setup.directory,
