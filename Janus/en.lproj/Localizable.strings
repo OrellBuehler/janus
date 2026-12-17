@@ -166,10 +166,11 @@
 "editor.exporting" = "Exporting…";
 "editor.exported" = "Exported";
 "editor.failed" = "The export failed. Please try again.";
-"editor.hint.video" = "Drag the small picture to place it, pinch to resize it, tap it to choose its section. A change applies from the last change to the next one. While the video plays, your changes are recorded as you make them.";
-"editor.hint.playing" = "Recording your changes as the video plays.";
-"editor.hint.photo" = "Drag the small picture to place it, pinch to resize it, tap it to choose its section. Double-tap to swap the pictures.";
-"editor.hint.section" = "Drag or pinch to choose which part the small picture shows. Tap to finish.";
+"editor.hint.video" = "Drag, pinch or tap the small picture, also while it plays.";
+"editor.hint.marks" = "A change applies from one mark to the next.";
+"editor.hint.playing" = "Your changes are recorded while the video plays.";
+"editor.hint.photo" = "Drag, pinch or tap the small picture. Double-tap to swap.";
+"editor.hint.section" = "Drag or pinch to choose the section. Tap to finish.";
 "settings.deleteFromPhotos" = "Also delete from Photos";
 "settings.deleteFromPhotos.footer" = "Deleting a recording in Janus also deletes the copies Janus saved to Photos. iOS asks before anything is deleted there. Recordings from before this setting existed are not affected.";
 "capture.exposure" = "Exposure";

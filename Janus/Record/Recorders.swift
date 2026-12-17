@@ -9,6 +9,8 @@ struct RecordingResult {
     var errors: [String]
     var droppedFrames: Int
     var frameCounts: [Int]
+    /// Where the sound lies in the file, for the diagnostics.
+    var sound: String?
 }
 
 struct RecordingSetup {
@@ -136,6 +138,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let counts = ordered.map(\.1.frameCount)
         var errors = ordered.compactMap(\.1.error)
+        // Both files carry the same sound; the export takes it from the first.
+        let sound = ordered.first?.1.soundSummary
         let names = ordered.map { "\(setup.name)_\($0.0.rawValue).mov" }
         // One camera shown twice has one file for both pictures.
         let hasBoth = names.count == 2 || (names.count == 1 && setup.second == .same)
@@ -168,7 +172,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
                 sidecar: sidecarURL,
                 errors: errors,
                 droppedFrames: dropped,
-                frameCounts: counts
+                frameCounts: counts,
+                sound: sound
             ))
         }
     }
@@ -282,6 +287,7 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let count = writer.frameCount
         let writerError = writer.error
+        let sound = writer.soundSummary
         writer.finish { result in
             queue.async {
                 var errors = [writerError].compactMap(\.self)
@@ -297,7 +303,8 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
                     sidecar: nil,
                     errors: errors,
                     droppedFrames: dropped,
-                    frameCounts: [count]
+                    frameCounts: [count],
+                    sound: sound
                 ))
             }
         }
