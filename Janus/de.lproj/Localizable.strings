@@ -166,10 +166,11 @@
 "editor.exporting" = "Exportiere…";
 "editor.exported" = "Exportiert";
 "editor.failed" = "Der Export ist fehlgeschlagen. Versuche es noch einmal.";
-"editor.hint.video" = "Ziehe das kleine Bild, um es zu platzieren, ändere die Grösse mit zwei Fingern und tippe darauf, um den Ausschnitt zu wählen. Eine Änderung gilt von der letzten Änderung bis zur nächsten. Während das Video läuft, werden deine Änderungen laufend aufgezeichnet.";
-"editor.hint.playing" = "Deine Änderungen werden aufgezeichnet, während das Video läuft.";
-"editor.hint.photo" = "Ziehe das kleine Bild, um es zu platzieren, ändere die Grösse mit zwei Fingern und tippe darauf, um den Ausschnitt zu wählen. Doppeltippen tauscht die Bilder.";
-"editor.hint.section" = "Ziehe oder zoome, um den Ausschnitt des kleinen Bildes zu wählen. Tippe, um fertig zu sein.";
+"editor.hint.video" = "Bild ziehen, zoomen oder antippen, auch beim Abspielen.";
+"editor.hint.marks" = "Eine Änderung gilt von einer Marke bis zur nächsten.";
+"editor.hint.playing" = "Deine Änderungen werden beim Abspielen aufgezeichnet.";
+"editor.hint.photo" = "Bild ziehen, zoomen oder antippen. Doppeltippen tauscht.";
+"editor.hint.section" = "Ziehe oder zoome den Ausschnitt. Tippe zum Beenden.";
 "settings.deleteFromPhotos" = "Auch aus Fotos löschen";
 "settings.deleteFromPhotos.footer" = "Wenn du eine Aufnahme in Janus löschst, werden auch die Kopien gelöscht, die Janus in Fotos gespeichert hat. iOS fragt nach, bevor dort etwas gelöscht wird. Aufnahmen von vor dieser Einstellung sind nicht betroffen.";
 "capture.exposure" = "Belichtung";

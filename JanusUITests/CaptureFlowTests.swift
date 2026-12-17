@@ -297,9 +297,12 @@ final class CaptureFlowTests: XCTestCase {
 
         let export = app.buttons["editor.export"]
         XCTAssertTrue(export.waitForExistence(timeout: 10))
+        let height = canvas.frame.height
         export.tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
         XCTAssertTrue(app.buttons["editor.share"].isHittable)
+        // Exporting takes no room from the picture.
+        XCTAssertEqual(canvas.frame.height, height, accuracy: 2)
     }
 
     func testTwoFilePhotoIsEditedAndExported() {

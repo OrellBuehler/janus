@@ -42,6 +42,7 @@ final class EditorViewController: UIViewController {
     private var isScrubbing = false
     private var wasPlaying = false
     private var exportTask: Task<Void, Never>?
+    private var isUnreadable = false
     private var stageSize = CGSize.zero
     private let timeFormatter: DateComponentsFormatter = {
         let formatter = DateComponentsFormatter()
@@ -115,10 +116,13 @@ final class EditorViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // The stage lies deeper than the views that have their new frames by now.
+        canvasArea.layoutIfNeeded()
         layoutOverlays()
         marks.setNeedsDisplay()
         if stage.bounds.size != stageSize {
             stageSize = stage.bounds.size
+            video?.setNeedsDisplay()
             photo?.setNeedsDisplay()
         }
     }
@@ -127,7 +131,7 @@ final class EditorViewController: UIViewController {
 
     private func loadMedia() {
         guard let sidecar else {
-            showStatus(L10n.tr("editor.unreadable"))
+            showUnreadable()
             exportButton.isEnabled = false
             return
         }
@@ -146,7 +150,7 @@ final class EditorViewController: UIViewController {
                     self?.videoLoaded()
                 } catch {
                     Diagnostics.shared.log("editor", "load failed: \(error)")
-                    self?.showStatus(L10n.tr("editor.unreadable"))
+                    self?.showUnreadable()
                 }
             }
         } else {
@@ -247,6 +251,7 @@ final class EditorViewController: UIViewController {
         } ?? []
         everywhereButton.isEnabled = !timeline.isSingle
         resetButton.isEnabled = sidecar.map { timeline != $0.recordedTimeline } ?? false
+        clearStatus()
         updateHint()
         updateCanvasValue()
         layoutOverlays()
@@ -343,6 +348,7 @@ final class EditorViewController: UIViewController {
 
     private func setChoosingSection(_ choosing: Bool) {
         isChoosingSection = choosing && currentLayout.pipIndex != nil
+        clearStatus()
         updateHint()
         layoutOverlays()
     }
@@ -583,11 +589,8 @@ final class EditorViewController: UIViewController {
                 self?.exportProgressed(value)
             }
         }
-        exportButton.isEnabled = false
-        shareButton.isHidden = true
-        progressView.progress = 0
-        progressView.isHidden = !isVideo
-        showStatus(L10n.tr("editor.exporting"))
+        clearStatus()
+        setExporting(true)
         UIApplication.shared.isIdleTimerDisabled = true
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
@@ -650,13 +653,22 @@ final class EditorViewController: UIViewController {
         progressView.progress = Float(value)
     }
 
+    private func setExporting(_ exporting: Bool) {
+        exportButton.isEnabled = !exporting
+        exportButton.configuration?.title = exporting ? L10n.tr("editor.exporting") : exportTitle
+        progressView.progress = 0
+        progressView.isHidden = !exporting || !isVideo
+        if exporting {
+            shareButton.isHidden = true
+        }
+    }
+
     private func exportFinished() {
         exportTask = nil
         UIApplication.shared.isIdleTimerDisabled = false
-        progressView.isHidden = true
+        setExporting(false)
         showStatus(L10n.tr("editor.exported"))
         UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
-        exportButton.isEnabled = true
         shareButton.isHidden = false
         Library.shared.notify()
     }
@@ -664,11 +676,8 @@ final class EditorViewController: UIViewController {
     private func exportFailed(cancelled: Bool) {
         exportTask = nil
         UIApplication.shared.isIdleTimerDisabled = false
-        progressView.isHidden = true
-        exportButton.isEnabled = true
-        if cancelled {
-            statusLabel.isHidden = true
-        } else {
+        setExporting(false)
+        if !cancelled {
             showStatus(L10n.tr("editor.failed"))
             UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
         }
@@ -681,9 +690,22 @@ final class EditorViewController: UIViewController {
         present(controller, animated: true)
     }
 
+    /// The status takes the place of the hint until the next edit: a row of its own would shrink the picture.
     private func showStatus(_ text: String) {
         statusLabel.text = text
         statusLabel.isHidden = false
+        hintLabel.isHidden = true
+    }
+
+    private func showUnreadable() {
+        isUnreadable = true
+        showStatus(L10n.tr("editor.unreadable"))
+    }
+
+    private func clearStatus() {
+        guard !isUnreadable, !statusLabel.isHidden else { return }
+        statusLabel.isHidden = true
+        hintLabel.isHidden = false
     }
 
     // MARK: Views
@@ -745,6 +767,10 @@ final class EditorViewController: UIViewController {
         configuration.cornerStyle = .large
         button.configuration = configuration
         button.accessibilityIdentifier = identifier
+    }
+
+    private var exportTitle: String {
+        L10n.tr(isVideo ? "editor.export.video" : "editor.export.photo")
     }
 
     private func buildControls() {
@@ -836,7 +862,7 @@ final class EditorViewController: UIViewController {
         hintLabel.numberOfLines = 0
         hintLabel.accessibilityIdentifier = "editor.hint"
 
-        exportButton.configuration?.title = L10n.tr(isVideo ? "editor.export.video" : "editor.export.photo")
+        exportButton.configuration?.title = exportTitle
         exportButton.configuration?.buttonSize = .large
         exportButton.configuration?.cornerStyle = .capsule
         exportButton.accessibilityIdentifier = "editor.export"
@@ -844,10 +870,12 @@ final class EditorViewController: UIViewController {
 
         progressView.accessibilityIdentifier = "editor.progress"
         progressView.isHidden = true
+        progressView.translatesAutoresizingMaskIntoConstraints = false
 
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
+        statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.accessibilityIdentifier = "editor.status"
         statusLabel.isHidden = true
@@ -855,7 +883,10 @@ final class EditorViewController: UIViewController {
         shareButton.configuration?.title = L10n.tr("library.share")
         shareButton.configuration?.image = UIImage(systemName: "square.and.arrow.up")
         shareButton.configuration?.imagePadding = 6
+        shareButton.configuration?.buttonSize = .large
         shareButton.configuration?.cornerStyle = .capsule
+        shareButton.setContentHuggingPriority(.required, for: .horizontal)
+        shareButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         shareButton.accessibilityIdentifier = "editor.share"
         shareButton.addTarget(self, action: #selector(shareExport), for: .touchUpInside)
         shareButton.isHidden = true
@@ -866,16 +897,16 @@ final class EditorViewController: UIViewController {
         tools.axis = .horizontal
         tools.distribution = .fillEqually
         tools.spacing = 8
-        let status = UIStackView(arrangedSubviews: [statusLabel, shareButton])
-        status.axis = .horizontal
-        status.alignment = .center
-        status.spacing = 12
-        let controls = UIStackView(arrangedSubviews: [timeRow, tools, hintLabel, exportButton, progressView, status])
+        let exportRow = UIStackView(arrangedSubviews: [exportButton, shareButton])
+        exportRow.axis = .horizontal
+        exportRow.spacing = 8
+        let controls = UIStackView(arrangedSubviews: [timeRow, tools, hintLabel, statusLabel, exportRow])
         controls.axis = .vertical
         controls.spacing = 12
         controls.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvasArea)
         view.addSubview(controls)
+        view.addSubview(progressView)
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             canvasArea.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
@@ -885,6 +916,10 @@ final class EditorViewController: UIViewController {
             controls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
             controls.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
             controls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -8),
+            // Between the hint and the button, where it takes no room from the picture.
+            progressView.centerYAnchor.constraint(equalTo: exportRow.topAnchor, constant: -controls.spacing / 2),
+            progressView.leadingAnchor.constraint(equalTo: exportRow.leadingAnchor, constant: 16),
+            progressView.trailingAnchor.constraint(equalTo: exportRow.trailingAnchor, constant: -16),
         ])
     }
 
@@ -976,6 +1011,8 @@ final class EditorViewController: UIViewController {
             "editor.hint.section"
         } else if video?.isPlaying == true {
             "editor.hint.playing"
+        } else if isVideo, !timeline.isSingle {
+            "editor.hint.marks"
         } else if isVideo {
             "editor.hint.video"
         } else {
