@@ -8,6 +8,16 @@ public struct LayoutPoint: Codable, Hashable, Sendable {
     }
 
     public static let center = LayoutPoint(x: 0.5, y: 0.5)
+
+    /// The same place in a picture turned by quarter turns against this one; the negative count turns it back.
+    public func turned(_ quarterTurns: Int) -> LayoutPoint {
+        switch ((quarterTurns % 4) + 4) % 4 {
+        case 1: LayoutPoint(x: y, y: 1 - x)
+        case 2: LayoutPoint(x: 1 - x, y: 1 - y)
+        case 3: LayoutPoint(x: 1 - y, y: x)
+        default: self
+        }
+    }
 }
 
 public struct LayoutRect: Codable, Hashable, Sendable {

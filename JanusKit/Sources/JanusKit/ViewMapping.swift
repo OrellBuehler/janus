@@ -31,12 +31,7 @@ public struct ViewMapping: Hashable, Sendable {
     }
 
     func canvasPoint(display: LayoutPoint) -> LayoutPoint {
-        switch quarterTurns {
-        case 1: LayoutPoint(x: display.y, y: 1 - display.x)
-        case 2: LayoutPoint(x: 1 - display.x, y: 1 - display.y)
-        case 3: LayoutPoint(x: 1 - display.y, y: display.x)
-        default: display
-        }
+        display.turned(quarterTurns)
     }
 
     public var canvasCorners: [LayoutPoint] {
@@ -72,12 +67,7 @@ public struct ViewMapping: Hashable, Sendable {
             LayoutPoint(x: rect.x, y: rect.y),
             LayoutPoint(x: rect.maxX, y: rect.maxY),
         ].map { point -> LayoutPoint in
-            let display: LayoutPoint = switch quarterTurns {
-            case 1: LayoutPoint(x: 1 - point.y, y: point.x)
-            case 2: LayoutPoint(x: 1 - point.x, y: 1 - point.y)
-            case 3: LayoutPoint(x: point.y, y: 1 - point.x)
-            default: point
-            }
+            let display = point.turned(-quarterTurns)
             return LayoutPoint(
                 x: displayRect.x + display.x * displayRect.width,
                 y: displayRect.y + display.y * displayRect.height

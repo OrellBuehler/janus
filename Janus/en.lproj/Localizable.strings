@@ -172,3 +172,7 @@
 "editor.hint.section" = "Drag or pinch to choose which part the small picture shows. Tap to finish.";
 "settings.deleteFromPhotos" = "Also delete from Photos";
 "settings.deleteFromPhotos.footer" = "Deleting a recording in Janus also deletes the copies Janus saved to Photos. iOS asks before anything is deleted there. Recordings from before this setting existed are not affected.";
+"capture.exposure" = "Exposure";
+"capture.exposure.unit" = "EV";
+"capture.exposure.close" = "Close exposure";
+"capture.exposure.hint" = "Drag up or down to make the picture brighter or darker.";

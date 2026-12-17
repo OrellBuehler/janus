@@ -30,6 +30,8 @@ enum SourceEvent {
     case resumed
     case failed(String)
     case thermal(ThermalLevel)
+    /// What a camera with a tapped place sees is no longer what was tapped.
+    case sceneChanged
 }
 
 /// Receives everything on the queue the source was created with.
@@ -105,6 +107,8 @@ protocol FrameSource: AnyObject, Sendable {
     )
     /// Caps the running frame rate without reconfiguring the session; nil returns to the rate of the format.
     func capFrameRate(_ rate: Int?)
+    /// Brightness, focus and metering of each camera, on the running session. Kept across format changes.
+    func setExposures(_ exposures: [CameraPosition: CameraExposure])
 }
 
 extension FrameSource {
@@ -125,6 +129,8 @@ extension FrameSource {
     }
 
     func capFrameRate(_: Int?) {}
+
+    func setExposures(_: [CameraPosition: CameraExposure]) {}
 
     /// One camera shown twice has no pair to measure: its rows are the single rows of that camera.
     func sameTable(camera: CameraPosition) -> [CapabilityEntry] {

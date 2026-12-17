@@ -20,6 +20,11 @@ final class CaptureViewController: UIViewController {
     private let layoutButton = UIButton(type: .system)
     private let swapButton = UIButton(type: .system)
     private let sideControls = UIStackView()
+    private let exposureButton = UIButton(type: .system)
+    private let exposurePanel = ExposurePanel()
+    private let reticle = FocusReticle()
+    /// The running drag moves the sun beside the tapped place, not a picture.
+    private var setsExposure = false
     private var deniedView: UIView?
     private var sleepView: UIView?
     private var sleepTask: Task<Void, Never>?
@@ -41,6 +46,7 @@ final class CaptureViewController: UIViewController {
 
     private static let hintShownKey = "hint.gestures.shown"
     private static let sectionHintShownKey = "hint.section.shown"
+    private static let exposureHintShownKey = "hint.exposure.shown"
 
     init(engine: CaptureEngine) {
         self.engine = engine
@@ -196,6 +202,11 @@ final class CaptureViewController: UIViewController {
         ])
         buildPiPHandle()
         buildSectionControls()
+        reticle.isHidden = true
+        reticle.accessibilityIdentifier = "capture.focus"
+        // VoiceOver has the dial: a place in the picture cannot be found by ear.
+        reticle.isAccessibilityElement = AppEnvironment.isUITest
+        view.insertSubview(reticle, aboveSubview: previewView)
     }
 
     private func buildSectionControls() {
@@ -269,7 +280,7 @@ final class CaptureViewController: UIViewController {
         let above = frame.minY - 12 - half
         let below = frame.maxY + 12 + half
         let top = badgeContainer.frame.maxY + 12 + half
-        let bottom = sideControls.frame.minY - 12 - half
+        let bottom = (exposurePanel.isHidden ? sideControls : exposurePanel).frame.minY - 12 - half
         let wanted = frame.midY > previewView.frame.midY ? above : below
         sectionBar.center = CGPoint(x: previewView.frame.midX, y: max(top, min(wanted, bottom)))
     }
@@ -299,6 +310,7 @@ final class CaptureViewController: UIViewController {
         super.viewDidLayoutSubviews()
         layoutPiPHandle()
         layoutSectionControls()
+        layoutReticle()
     }
 
     /// The handle sits on the corner of the small picture that points to the middle of the canvas.
@@ -535,17 +547,78 @@ final class CaptureViewController: UIViewController {
             label: L10n.tr("capture.layout.title")
         )
         layoutButton.addTarget(self, action: #selector(layoutButtonTapped), for: .touchUpInside)
-        sideControls.axis = .vertical
+        buildExposureButton()
+        sideControls.axis = .horizontal
         sideControls.spacing = 12
         sideControls.alignment = .center
         sideControls.translatesAutoresizingMaskIntoConstraints = false
         sideControls.addArrangedSubview(layoutButton)
+        sideControls.addArrangedSubview(exposureButton)
         view.addSubview(sideControls)
+        exposurePanel.isHidden = true
+        exposurePanel.onChange = { [weak self] bias in
+            self?.engine.updateExposure { $0.setBias(bias) }
+            self?.updateExposureButton()
+        }
+        exposurePanel.onClose = { [weak self] in self?.showExposurePanel(false) }
+        exposurePanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(exposurePanel)
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
+            exposurePanel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            exposurePanel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            exposurePanel.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -12),
             sideControls.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
             sideControls.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -16),
         ])
+    }
+
+    private func buildExposureButton() {
+        func style(_ font: UIFont) -> UIConfigurationTextAttributesTransformer {
+            UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = font
+                return attributes
+            }
+        }
+        var configuration = UIButton.Configuration.glass()
+        configuration.subtitle = L10n.tr("capture.exposure.unit")
+        configuration.titleTextAttributesTransformer = style(.monospacedDigitSystemFont(ofSize: 14, weight: .semibold))
+        configuration.subtitleTextAttributesTransformer = style(.systemFont(ofSize: 9, weight: .medium))
+        configuration.titleAlignment = .center
+        configuration.titlePadding = 0
+        configuration.titleLineBreakMode = .byClipping
+        configuration.contentInsets = .zero
+        configuration.cornerStyle = .capsule
+        exposureButton.configuration = configuration
+        exposureButton.accessibilityIdentifier = "capture.exposure"
+        exposureButton.accessibilityLabel = L10n.tr("capture.exposure")
+        exposureButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        exposureButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        exposureButton.addTarget(self, action: #selector(openExposure), for: .touchUpInside)
+        updateExposureButton()
+    }
+
+    private func updateExposureButton() {
+        let bias = engine.exposure.bias
+        let text = ExposureText.stops(bias)
+        guard exposureButton.accessibilityValue != text else { return }
+        exposureButton.accessibilityValue = text
+        exposureButton.configuration?.title = text
+        exposureButton.configuration?.baseForegroundColor = bias == 0 ? .white : .systemYellow
+    }
+
+    @objc private func openExposure() {
+        showExposurePanel(true)
+    }
+
+    /// The panel takes the place of the buttons above the shutter; everything below stays in reach.
+    private func showExposurePanel(_ shows: Bool) {
+        exposurePanel.show(engine.exposure.bias)
+        exposurePanel.isHidden = !shows
+        sideControls.isHidden = shows
+        layoutSectionControls()
+        UIAccessibility.post(notification: .layoutChanged, argument: shows ? exposurePanel : exposureButton)
     }
 
     private func buildGestures() {
@@ -604,6 +677,8 @@ final class CaptureViewController: UIViewController {
         shutter.alpha = shutter.isEnabled ? 1 : 0.4
         photoButton.isEnabled = snapshot.isReady && !snapshot.isStarting
         layoutButton.isHidden = snapshot.mode != .dual
+        exposureButton.isEnabled = snapshot.isReady
+        updateExposureButton()
         // One camera at a time, shown once or twice: swapping changes the camera, not during a recording.
         let swapsPictures = snapshot.mode == .dual && snapshot.shownTwice == nil
         swapButton.isEnabled = swapsPictures || !snapshot.isRecording
@@ -624,6 +699,7 @@ final class CaptureViewController: UIViewController {
     private func updatePreviewValue() {
         layoutSectionControls()
         layoutPiPHandle()
+        layoutReticle()
         guard AppEnvironment.isUITest else {
             previewView.accessibilityValue = switch engine.layout.preset {
             case .pip: L10n.tr("capture.layout.pip")
@@ -928,7 +1004,107 @@ final class CaptureViewController: UIViewController {
         SettingsStore.shared.layout = layout.upright(snapshot.canvas)
     }
 
+    // MARK: Focus and exposure
+
+    /// Where the tapped place shows on the canvas, nil when no pane shows it.
+    private var spotPoint: LayoutPoint? {
+        guard snapshot.isReady, let spot = engine.exposure.spot, let aspect = sourceAspect(for: spot.camera)
+        else { return nil }
+        return engine.layout.spotPoint(
+            spot,
+            canvasAspect: snapshot.canvas.aspect,
+            sourceAspect: aspect,
+            mirrored: isMirrored(spot.camera),
+            turns: snapshot.orientation.turns(for: spot.camera)
+        )
+    }
+
+    private func layoutReticle() {
+        guard let point = spotPoint, let spot = engine.exposure.spot else {
+            reticle.isHidden = true
+            return
+        }
+        let mapping = mapping
+        let place = mapping.viewRect(canvas: LayoutRect(x: point.x, y: point.y, width: 0, height: 0))
+        let area = previewView.frame
+        let center = CGPoint(x: area.minX + place.x * area.width, y: area.minY + place.y * area.height)
+        // Upright like the picture when the phone is held sideways, the sun on the side that has room for it.
+        let turn = CGAffineTransform(rotationAngle: CGFloat(mapping.quarterTurns) * .pi / 2)
+        let sun = CGPoint(x: FocusReticle.sunOffset + 16, y: 0).applying(turn)
+        let hasRoom = area.contains(CGPoint(x: center.x + sun.x, y: center.y + sun.y))
+        reticle.isHidden = false
+        reticle.center = center
+        reticle.transform = turn
+        reticle.show(bias: spot.bias, sunOnLeft: !hasRoom)
+    }
+
+    private func focus(at point: LayoutPoint) {
+        guard let index = engine.layout.paneIndex(at: point) else { return }
+        let pane = engine.layout.panes[index]
+        guard let aspect = sourceAspect(for: pane.camera) else { return }
+        let place = pane.sensorPoint(
+            canvas: point,
+            canvasAspect: snapshot.canvas.aspect,
+            sourceAspect: aspect,
+            mirrored: isMirrored(pane.camera),
+            turns: snapshot.orientation.turns(for: pane.camera)
+        )
+        engine.updateExposure { $0.tap(pane.camera, at: place) }
+        layoutReticle()
+        reticle.appear()
+        guard !UserDefaults.standard.bool(forKey: Self.exposureHintShownKey), !AppEnvironment.isUITest else { return }
+        UserDefaults.standard.set(true, forKey: Self.exposureHintShownKey)
+        display(L10n.tr("capture.exposure.hint"), seconds: 6)
+    }
+
+    private func startsExposureDrag(_ recognizer: UIPanGestureRecognizer) -> Bool {
+        let size = previewView.bounds.size
+        guard !isChoosingSection, size.width > 0, size.height > 0,
+              let spot = spotPoint, let camera = engine.exposure.spot?.camera, let aspect = sourceAspect(for: camera)
+        else { return false }
+        let velocity = recognizer.velocity(in: previewView)
+        let direction = mapping.canvasDelta(view: LayoutPoint(
+            x: Double(velocity.x / size.width),
+            y: Double(velocity.y / size.height)
+        ))
+        let reach = mapping.canvasDelta(view: LayoutPoint(
+            x: FocusReticle.reach / Double(size.width),
+            y: FocusReticle.reach / Double(size.height)
+        ))
+        return engine.layout.dragSetsExposure(
+            startingAt: canvasPoint(recognizer),
+            moving: direction,
+            spot: spot,
+            reach: LayoutPoint(x: abs(reach.x), y: abs(reach.y)),
+            canvasAspect: snapshot.canvas.aspect,
+            sourceAspect: aspect
+        )
+    }
+
+    private func dragExposure(_ recognizer: UIPanGestureRecognizer) {
+        guard recognizer.state == .changed else { return }
+        let translation = recognizer.translation(in: previewView)
+        recognizer.setTranslation(.zero, in: previewView)
+        // Up as seen by whoever holds the phone, also sideways.
+        let up: CGFloat = switch mapping.quarterTurns {
+        case 1: translation.x
+        case 2: translation.y
+        case 3: -translation.x
+        default: -translation.y
+        }
+        engine.updateExposure { $0.adjustSpot(by: Double(up) / FocusReticle.pointsPerStop) }
+        layoutReticle()
+        reticle.wake()
+    }
+
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        if recognizer.state == .began {
+            setsExposure = startsExposureDrag(recognizer)
+        }
+        if setsExposure {
+            dragExposure(recognizer)
+            return
+        }
         guard snapshot.mode == .dual else { return }
         let layout = engine.layout
         switch recognizer.state {
@@ -1016,16 +1192,29 @@ final class CaptureViewController: UIViewController {
         }
     }
 
-    /// A tap on the small picture starts choosing its section, the next one anywhere ends it.
+    /// A tap on the small picture starts choosing its section, the next one anywhere ends it. A tap on any other
+    /// picture focuses there and measures the light.
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
-        guard snapshot.mode == .dual, snapshot.isReady else { return }
+        guard snapshot.isReady else { return }
+        let point = canvasPoint(recognizer)
         if isChoosingSection {
             setChoosingSection(false)
-        } else if let pip = engine.layout.pipIndex,
-                  engine.layout.panes[pip].frame.contains(canvasPoint(recognizer))
-        {
+        } else if let pip = engine.layout.pipIndex, engine.layout.panes[pip].frame.contains(point) {
             setChoosingSection(true)
+        } else if isOnCanvas(recognizer) {
+            focus(at: point)
         }
+    }
+
+    /// The bars around the picture belong to no camera.
+    private func isOnCanvas(_ recognizer: UIGestureRecognizer) -> Bool {
+        let location = recognizer.location(in: previewView)
+        let size = previewView.bounds.size
+        guard size.width > 0, size.height > 0 else { return false }
+        return mapping.displayRect.contains(LayoutPoint(
+            x: Double(location.x / size.width),
+            y: Double(location.y / size.height)
+        ))
     }
 
     @objc private func handleDoubleTap() {

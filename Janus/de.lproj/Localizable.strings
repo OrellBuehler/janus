@@ -172,3 +172,7 @@
 "editor.hint.section" = "Ziehe oder zoome, um den Ausschnitt des kleinen Bildes zu wählen. Tippe, um fertig zu sein.";
 "settings.deleteFromPhotos" = "Auch aus Fotos löschen";
 "settings.deleteFromPhotos.footer" = "Wenn du eine Aufnahme in Janus löschst, werden auch die Kopien gelöscht, die Janus in Fotos gespeichert hat. iOS fragt nach, bevor dort etwas gelöscht wird. Aufnahmen von vor dieser Einstellung sind nicht betroffen.";
+"capture.exposure" = "Belichtung";
+"capture.exposure.unit" = "EV";
+"capture.exposure.close" = "Belichtung schliessen";
+"capture.exposure.hint" = "Ziehe nach oben oder unten, um das Bild heller oder dunkler zu machen.";

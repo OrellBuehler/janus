@@ -15,7 +15,7 @@ python3 brand/build.py                                       # after changing th
 There is no Mac. Only `JanusKit` compiles locally. Push, then read the checks of `ios.yml`: `lint` and `core-tests` first, then `ios-build` (simulator and device SDK), then `ios-tests`. Failed tests upload `ios-test-results` (xcresult bundles).
 
 - Put every rule that needs no Apple framework into `JanusKit` and test it there. The app targets should only adapt AVFoundation, Metal and UIKit to it.
-- The pipeline classes (`CaptureEngine`, `Compositor`, recorders, frame sources) are `@unchecked Sendable` and confined to one serial queue. Do not add locks around queue-confined state; do not touch it from the main thread. What the main thread shares with the engine (layout, preview layer, snapshot) is behind the engine's lock.
+- The pipeline classes (`CaptureEngine`, `Compositor`, recorders, frame sources) are `@unchecked Sendable` and confined to one serial queue. Do not add locks around queue-confined state; do not touch it from the main thread. What the main thread shares with the engine (layout, exposure, preview layer, snapshot) is behind the engine's lock.
 - `CVPixelBuffer` and `CMSampleBuffer` are not `Sendable`: wrap them (`CameraFrame`, `AudioSample`, `Unchecked`) before they cross a closure.
 - Split expressions the compiler cannot type-check in time; that failure shows up only in CI.
 
@@ -31,6 +31,7 @@ The simulator has no camera, so `AppEnvironment.makeSource` gives the app `Synth
 - Formats that were tried are remembered (`KnownFormats`, stored per device and iOS version by `CapabilityCache`). A known format is applied in one configuration block without stopping the session; only a new one goes through the slow trial in `firstUsable`. Raise `CapabilityCache.scheme` when the way of measuring changes.
 - `suspend`/`resume` follow the app, `hold`/`release` a screen that covers the cameras; held cameras stay off when the app comes back.
 - A hot recording is never reconfigured: from `.serious` the engine only caps the frame rate live (`FrameSource.capFrameRate`), and the normal rate returns when nothing records and the heat is gone.
+- `ExposureControl` (behind the engine's lock) is the dial for all cameras plus one tapped place (`spot`, in sensor coordinates) with its own bias. The place ends with a scene change, other cameras or a pause of the cameras; the dial stays until the app ends. The source applies it on the running session and again after each format change.
 - One `LayoutState` (normalised 0 to 1) drives preview, composited recording, the sidecar and recomposition.
 - `.back` and `.front` in a layout are the first and second picture, not always the two cameras. With `SecondSource.same` one camera (`AppSettings.sameCamera`, `shownTwice` in the engine) fills both, and its clean recording is one file that the sidecar names twice.
 - Layouts are stored for an upright canvas (`LayoutState.upright`); when the canvas turns, the engine turns the small picture with it.
