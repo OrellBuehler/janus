@@ -354,11 +354,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
     }
 
-    /// Like the system camera: a tapped place holds until the scene changes, the dial stays.
+    /// Like the system camera: a tapped place holds until the scene changes, a locked one and the dial stay.
     private func sceneChanged() {
-        guard exposure.spot != nil, !isConfiguring, CACurrentMediaTime() > sceneHoldsUntil else { return }
+        guard exposure.spot?.isLocked == false, !isConfiguring, CACurrentMediaTime() > sceneHoldsUntil
+        else { return }
         Diagnostics.shared.log("exposure", "the scene changed")
-        updateExposure { $0.clearSpot() }
+        updateExposure { $0.sceneChanged() }
         publish()
     }
 
@@ -438,6 +439,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             previewPlan: previewPlan,
             photoPixelLimit: settings.photoResolution.pixelLimit
         )
+        let cameras = CameraSet(
+            mode: mode,
+            second: second,
+            shownTwice: shownTwice,
+            single: mode == .single ? camera : nil
+        )
+        if cameras != cameraSet {
+            // The tapped place belongs to the cameras before: the new ones must not start with it.
+            cameraSet = cameras
+            updateExposure { $0.clearSpot() }
+            source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
+        }
         latest = [:]
         let began = CACurrentMediaTime()
         source.apply(request) { applied in
@@ -456,16 +469,6 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
             self.cappedRate = nil
             self.appliedCeiling = ceiling
-            let cameras = CameraSet(
-                mode: mode,
-                second: second,
-                shownTwice: shownTwice,
-                single: mode == .single ? camera : nil
-            )
-            if cameras != self.cameraSet {
-                self.cameraSet = cameras
-                self.updateExposure { $0.clearSpot() }
-            }
             self.applyExposure()
             self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)

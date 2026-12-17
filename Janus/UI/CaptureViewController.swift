@@ -23,6 +23,8 @@ final class CaptureViewController: UIViewController {
     private let exposureButton = UIButton(type: .system)
     private let exposurePanel = ExposurePanel()
     private let reticle = FocusReticle()
+    private let lockButton = LockButton()
+    private var shownBias: Double?
     /// The running drag moves the sun beside the tapped place, not a picture.
     private var setsExposure = false
     private var deniedView: UIView?
@@ -175,7 +177,7 @@ final class CaptureViewController: UIViewController {
         previewView.isAccessibilityElement = true
         previewView.accessibilityIdentifier = "capture.preview"
         if !AppEnvironment.isUITest {
-            // VoiceOver cannot double-tap or long-press the preview: the same actions by name.
+            // VoiceOver cannot double-tap or hold the preview: the same actions by name.
             previewView.accessibilityLabel = L10n.tr("capture.preview")
             previewView.accessibilityCustomActions = [
                 UIAccessibilityCustomAction(name: L10n.tr("capture.swap")) { [weak self] _ in
@@ -190,6 +192,9 @@ final class CaptureViewController: UIViewController {
                     guard let self else { return false }
                     setChoosingSection(!isChoosingSection)
                     return true
+                },
+                UIAccessibilityCustomAction(name: L10n.tr("capture.exposure.lock")) { [weak self] _ in
+                    self?.lockMainPicture() ?? false
                 },
             ]
         }
@@ -400,8 +405,14 @@ final class CaptureViewController: UIViewController {
         timerLabel.accessibilityIdentifier = "capture.timer"
         timerLabel.accessibilityLabel = L10n.tr("capture.timer")
         timerLabel.accessibilityTraits = [.staticText, .updatesFrequently]
-        timerLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(timerLabel)
+        lockButton.isHidden = true
+        lockButton.addTarget(self, action: #selector(unlock), for: .touchUpInside)
+        let status = StatusStack(arrangedSubviews: [timerLabel, lockButton])
+        status.axis = .vertical
+        status.alignment = .center
+        status.spacing = 8
+        status.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(status)
 
         noticeLabel.font = .preferredFont(forTextStyle: .footnote)
         noticeLabel.adjustsFontForContentSizeCategory = true
@@ -425,11 +436,13 @@ final class CaptureViewController: UIViewController {
             badge.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -5),
             badge.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 10),
             badge.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -10),
-            timerLabel.topAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: 8),
-            timerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            status.topAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: 8),
+            status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            // The notice keeps its place when a recording starts.
+            status.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
             timerLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
             timerLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
-            noticeLabel.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 8),
+            noticeLabel.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 8),
             noticeLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             noticeLabel.widthAnchor.constraint(lessThanOrEqualTo: guide.widthAnchor, constant: -40),
         ])
@@ -601,8 +614,9 @@ final class CaptureViewController: UIViewController {
 
     private func updateExposureButton() {
         let bias = engine.exposure.bias
+        guard bias != shownBias else { return }
+        shownBias = bias
         let text = ExposureText.stops(bias)
-        guard exposureButton.accessibilityValue != text else { return }
         exposureButton.accessibilityValue = text
         exposureButton.configuration?.title = text
         exposureButton.configuration?.baseForegroundColor = bias == 0 ? .white : .systemYellow
@@ -618,7 +632,10 @@ final class CaptureViewController: UIViewController {
         exposurePanel.isHidden = !shows
         sideControls.isHidden = shows
         layoutSectionControls()
-        UIAccessibility.post(notification: .layoutChanged, argument: shows ? exposurePanel : exposureButton)
+        UIAccessibility.post(
+            notification: .layoutChanged,
+            argument: shows ? exposurePanel.focusElement : exposureButton
+        )
     }
 
     private func buildGestures() {
@@ -630,6 +647,7 @@ final class CaptureViewController: UIViewController {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         tap.require(toFail: doubleTap)
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
+        longPress.delegate = self
         for recognizer in [pan, pinch, tap, doubleTap, longPress] {
             previewView.addGestureRecognizer(recognizer)
         }
@@ -1020,6 +1038,10 @@ final class CaptureViewController: UIViewController {
     }
 
     private func layoutReticle() {
+        let isLocked = engine.exposure.spot?.isLocked == true
+        if lockButton.isHidden == isLocked {
+            lockButton.isHidden = !isLocked
+        }
         guard let point = spotPoint, let spot = engine.exposure.spot else {
             reticle.isHidden = true
             return
@@ -1038,10 +1060,11 @@ final class CaptureViewController: UIViewController {
         reticle.show(bias: spot.bias, sunOnLeft: !hasRoom)
     }
 
-    private func focus(at point: LayoutPoint) {
-        guard let index = engine.layout.paneIndex(at: point) else { return }
+    @discardableResult
+    private func focus(at point: LayoutPoint, locks: Bool = false) -> Bool {
+        guard let index = engine.layout.paneIndex(at: point) else { return false }
         let pane = engine.layout.panes[index]
-        guard let aspect = sourceAspect(for: pane.camera) else { return }
+        guard let aspect = sourceAspect(for: pane.camera) else { return false }
         let place = pane.sensorPoint(
             canvas: point,
             canvasAspect: snapshot.canvas.aspect,
@@ -1049,12 +1072,37 @@ final class CaptureViewController: UIViewController {
             mirrored: isMirrored(pane.camera),
             turns: snapshot.orientation.turns(for: pane.camera)
         )
-        engine.updateExposure { $0.tap(pane.camera, at: place) }
+        engine.updateExposure { $0.tap(pane.camera, at: place, locks: locks) }
         layoutReticle()
+        if locks {
+            reticle.lock()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            UIAccessibility.post(notification: .announcement, argument: lockButton.accessibilityLabel)
+            return true
+        }
         reticle.appear()
-        guard !UserDefaults.standard.bool(forKey: Self.exposureHintShownKey), !AppEnvironment.isUITest else { return }
+        // A notice that is on the screen counts more: the hint waits for the next tap.
+        guard noticeLabel.alpha == 0, !UserDefaults.standard.bool(forKey: Self.exposureHintShownKey),
+              !AppEnvironment.isUITest
+        else { return true }
         UserDefaults.standard.set(true, forKey: Self.exposureHintShownKey)
         display(L10n.tr("capture.exposure.hint"), seconds: 6)
+        return true
+    }
+
+    @objc private func unlock() {
+        engine.updateExposure { $0.clearSpot() }
+        layoutReticle()
+    }
+
+    /// For VoiceOver: a place cannot be found by ear, so it is the middle of the large picture.
+    private func lockMainPicture() -> Bool {
+        let layout = engine.layout
+        guard snapshot.isReady, let index = layout.panes.indices.first(where: { $0 != layout.pipIndex })
+        else { return false }
+        let frame = layout.panes[index].frame
+        let middle = LayoutPoint(x: frame.x + frame.width / 2, y: frame.y + frame.height / 2)
+        return focus(at: middle, locks: true)
     }
 
     private func startsExposureDrag(_ recognizer: UIPanGestureRecognizer) -> Bool {
@@ -1082,6 +1130,11 @@ final class CaptureViewController: UIViewController {
     }
 
     private func dragExposure(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began: reticle.stayBright()
+        case .ended, .cancelled, .failed: reticle.wake()
+        default: break
+        }
         guard recognizer.state == .changed else { return }
         let translation = recognizer.translation(in: previewView)
         recognizer.setTranslation(.zero, in: previewView)
@@ -1094,7 +1147,6 @@ final class CaptureViewController: UIViewController {
         }
         engine.updateExposure { $0.adjustSpot(by: Double(up) / FocusReticle.pointsPerStop) }
         layoutReticle()
-        reticle.wake()
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -1228,9 +1280,10 @@ final class CaptureViewController: UIViewController {
         }
     }
 
+    /// Locks focus and exposure at the place.
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began else { return }
-        presentLayouts()
+        focus(at: canvasPoint(recognizer), locks: true)
     }
 
     private func presentLayouts() {
@@ -1270,6 +1323,16 @@ final class CaptureViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
         sheet.popoverPresentationController?.sourceView = previewView
         present(sheet, animated: true)
+    }
+}
+
+extension CaptureViewController: UIGestureRecognizerDelegate {
+    /// The small picture has no place to lock: a finger that rests on it can still move it.
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard recognizer is UILongPressGestureRecognizer else { return true }
+        guard snapshot.isReady, !isChoosingSection, isOnCanvas(recognizer) else { return false }
+        guard let pip = engine.layout.pipIndex else { return true }
+        return !engine.layout.panes[pip].frame.contains(canvasPoint(recognizer))
     }
 }
 
@@ -1326,6 +1389,47 @@ final class TouchObserver: UIGestureRecognizer {
         super.touchesBegan(touches, with: event)
         touched()
         state = .failed
+    }
+}
+
+/// Takes only the touches its buttons want; the others belong to the picture below.
+final class StatusStack: UIStackView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        arrangedSubviews.contains { view in
+            !view.isHidden && view.isUserInteractionEnabled && view.point(inside: convert(point, to: view), with: event)
+        }
+    }
+}
+
+/// Says that focus and exposure are locked; a tap gives them back to the camera. Easier to hit than it looks.
+final class LockButton: UIButton {
+    init() {
+        super.init(frame: .zero)
+        var configuration = UIButton.Configuration.filled()
+        configuration.title = L10n.tr("capture.exposure.locked")
+        configuration.baseBackgroundColor = .systemYellow
+        configuration.baseForegroundColor = .black
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
+        configuration.background.cornerRadius = 6
+        configuration.cornerStyle = .fixed
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = .systemFont(ofSize: 13, weight: .semibold)
+            return attributes
+        }
+        self.configuration = configuration
+        accessibilityIdentifier = "capture.exposure.locked"
+        accessibilityLabel = L10n.tr("capture.exposure.locked.label")
+        accessibilityHint = L10n.tr("capture.exposure.locked.hint")
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -10, dy: -10).contains(point)
     }
 }
 

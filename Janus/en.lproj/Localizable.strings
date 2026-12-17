@@ -98,7 +98,7 @@
 "capture.timer" = "Recording time";
 "notice.photo.failed" = "The photo could not be saved.";
 "library.delete.title" = "Delete recording?";
-"capture.hint" = "Drag the small picture. Tap it to choose which part it shows. Double-tap to swap cameras. Touch and hold for layouts.";
+"capture.hint" = "Drag the small picture. Tap it to choose which part it shows. Double-tap to swap cameras. Tap the large picture to focus, touch and hold to lock.";
 "settings.mode.dual" = "Two pictures";
 "settings.mode.single" = "One picture";
 "settings.mode.footer" = "One picture records a single camera on its own, at higher resolutions and frame rates. Two pictures combine two cameras, or one camera shown twice.";
@@ -176,4 +176,8 @@
 "capture.exposure" = "Exposure";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Close exposure";
-"capture.exposure.hint" = "Drag up or down to make the picture brighter or darker.";
+"capture.exposure.hint" = "Drag up or down to make the picture brighter or darker. Touch and hold to lock focus and exposure.";
+"capture.exposure.lock" = "Lock focus and exposure";
+"capture.exposure.locked" = "AE/AF LOCK";
+"capture.exposure.locked.label" = "Focus and exposure locked";
+"capture.exposure.locked.hint" = "Unlocks focus and exposure.";

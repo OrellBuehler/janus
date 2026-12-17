@@ -64,7 +64,7 @@ final class CaptureFlowTests: XCTestCase {
         preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).doubleTap()
         XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|front") })
 
-        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).press(forDuration: 1.0)
+        app.buttons["capture.layoutButton"].tap()
         let sideBySide = app.buttons["Side by side"].firstMatch
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
         sideBySide.tap()
@@ -214,6 +214,26 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertEqual(preview.value as? String, layout)
         // The dial is another value.
         XCTAssertEqual(app.buttons["capture.exposure"].value as? String, "0.0")
+    }
+
+    func testHoldingLocksFocusAndExposureUntilTheLabelIsTapped() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let layout = preview.value as? String
+        let locked = app.buttons["capture.exposure.locked"]
+        let reticle = app.descendants(matching: .any)["capture.focus"].firstMatch
+        XCTAssertFalse(locked.exists)
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45)).press(forDuration: 1.0)
+        XCTAssertTrue(locked.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(reticle) { $0 == "0.0" })
+        // Holding once opened the layouts.
+        XCTAssertFalse(app.buttons["Side by side"].exists)
+        XCTAssertEqual(preview.value as? String, layout)
+        locked.tap()
+        XCTAssertTrue(locked.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(reticle.exists)
     }
 
     func testTheDialSetsTheExposureWithTheShutterInReach() {

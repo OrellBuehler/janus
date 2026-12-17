@@ -69,6 +69,88 @@ struct ExposureControlTests {
     }
 }
 
+struct ExposureLockTests {
+    @Test func aLockedPlaceOutlivesTheSceneButNotTheNextTap() {
+        var control = ExposureControl()
+        control.tap(.back, at: .center)
+        control.sceneChanged()
+        #expect(control.spot == nil)
+
+        control.tap(.back, at: .center, locks: true)
+        control.sceneChanged()
+        #expect(control.spot?.isLocked == true)
+        #expect(control.cameras(shownTwice: false)[.back]?.isLocked == true)
+        #expect(control.cameras(shownTwice: false)[.front] == .auto)
+
+        control.tap(.front, at: .center)
+        #expect(control.spot?.isLocked == false)
+        #expect(control.cameras(shownTwice: false)[.back] == .auto)
+    }
+
+    @Test func aLockedPlaceStillGetsBrighter() {
+        var control = ExposureControl()
+        control.setBias(1)
+        control.tap(.back, at: .center, locks: true)
+        control.adjustSpot(by: 0.5)
+        #expect(control.cameras(shownTwice: false)[.back]?.bias == 1.5)
+        #expect(control.spot?.isLocked == true)
+    }
+
+    @Test func aDragReachesTheCameraInSmallSteps() {
+        var control = ExposureControl()
+        control.tap(.back, at: .center)
+        control.adjustSpot(by: 0.01)
+        #expect(control.cameras(shownTwice: false)[.back]?.bias == 0)
+        control.adjustSpot(by: 0.02)
+        #expect(isClose(control.cameras(shownTwice: false)[.back]?.bias ?? 0, 0.05))
+    }
+
+    private let locked = LockedExposure(duration: 1.0 / 50, iso: 400, bias: 0)
+    private let wide = LockedExposure.Limits(duration: 0.0001 ... 1.0 / 24, iso: 50 ... 3200)
+
+    @Test func theSameFormatKeepsShutterAndSensitivity() {
+        let settings = locked.settings(bias: 0, within: wide)
+        #expect(isClose(settings.duration, 1.0 / 50))
+        #expect(isClose(settings.iso, 400))
+    }
+
+    @Test func aFasterFormatTradesTimeForSensitivity() {
+        let fast = LockedExposure.Limits(duration: 0.0001 ... 1.0 / 100, iso: 50 ... 3200)
+        let settings = locked.settings(bias: 0, within: fast)
+        #expect(isClose(settings.duration, 1.0 / 100))
+        #expect(isClose(settings.iso, 800))
+        // The way back is the same as before.
+        #expect(isClose(locked.settings(bias: 0, within: wide).iso, 400))
+    }
+
+    @Test func aNewBrightnessCountsFromTheLockedOne() {
+        let brighter = LockedExposure(duration: 1.0 / 50, iso: 400, bias: 1).settings(bias: 2, within: wide)
+        #expect(isClose(brighter.duration, 1.0 / 50))
+        #expect(isClose(brighter.iso, 800))
+        let darker = locked.settings(bias: -1, within: wide)
+        #expect(isClose(darker.iso, 200))
+    }
+
+    @Test func theShutterHelpsWhereTheSensitivityEnds() {
+        let short = LockedExposure.Limits(duration: 0.0001 ... 1.0 / 24, iso: 200 ... 800)
+        let darker = locked.settings(bias: -2, within: short)
+        #expect(isClose(darker.iso, 200))
+        #expect(isClose(darker.duration, 1.0 / 100))
+        let brighter = LockedExposure(duration: 1.0 / 100, iso: 800, bias: 0).settings(bias: 1, within: short)
+        #expect(isClose(brighter.iso, 800))
+        #expect(isClose(brighter.duration, 1.0 / 50))
+    }
+
+    @Test func nothingLeavesTheLimits() {
+        for bias in stride(from: -4.0, through: 4, by: 0.5) {
+            let limits = LockedExposure.Limits(duration: 0.001 ... 1.0 / 60, iso: 50 ... 1000)
+            let settings = locked.settings(bias: bias, within: limits)
+            #expect(limits.duration.contains(settings.duration))
+            #expect(limits.iso.contains(settings.iso))
+        }
+    }
+}
+
 struct SensorPointTests {
     private func pane(zoom: Double = 1, center: LayoutPoint = .center) -> Pane {
         Pane(camera: .back, frame: .full, cropZoom: zoom, cropCenter: center)
