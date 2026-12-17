@@ -173,6 +173,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var videoQuality: VideoQuality
     /// The camera that is shown twice with `SecondSource.same`.
     public var sameCamera: CameraPosition
+    /// Deleting a recording in the library also deletes the copies it saved to Photos.
+    public var deleteFromPhotos: Bool
 
     public init(
         dual: CaptureSettings = .auto,
@@ -188,7 +190,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         photoSaveMode: SaveMode? = nil,
         pipStyle: PiPStyle = PiPStyle(),
         videoQuality: VideoQuality = .standard,
-        sameCamera: CameraPosition = .back
+        sameCamera: CameraPosition = .back,
+        deleteFromPhotos: Bool = false
     ) {
         self.dual = dual
         self.single = single
@@ -204,11 +207,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.pipStyle = pipStyle
         self.videoQuality = videoQuality
         self.sameCamera = sameCamera
+        self.deleteFromPhotos = deleteFromPhotos
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
-        case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera
+        case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera, deleteFromPhotos
     }
 
     public init(from decoder: Decoder) throws {
@@ -227,6 +231,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         pipStyle = (try? container.decodeIfPresent(PiPStyle.self, forKey: .pipStyle)) ?? PiPStyle()
         videoQuality = (try? container.decodeIfPresent(VideoQuality.self, forKey: .videoQuality)) ?? .standard
         sameCamera = (try? container.decodeIfPresent(CameraPosition.self, forKey: .sameCamera)) ?? .back
+        deleteFromPhotos = (try? container.decodeIfPresent(Bool.self, forKey: .deleteFromPhotos)) ?? false
     }
 
     public var showsOneCameraTwice: Bool {

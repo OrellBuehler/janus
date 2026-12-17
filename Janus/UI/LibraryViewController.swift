@@ -5,7 +5,8 @@ import UIKit
 
 final class LibraryViewController: UITableViewController {
     private static let cellIdentifier = "library.cell"
-    private static let thumbnailPoints: CGFloat = 56
+    /// Room for the picture of a recording: a standing one fills the height, a lying one the width.
+    private static let thumbnailSize = CGSize(width: 84, height: 112)
 
     private var items: [LibraryItem] = []
     private var thumbnails: [String: UIImage] = [:]
@@ -69,11 +70,16 @@ final class LibraryViewController: UITableViewController {
 
     private func reload() {
         items = Library.shared.items()
-        let names: Set<String> = Set(items.map(\.name))
-        thumbnails = thumbnails.filter { names.contains($0.key) }
+        let keys: Set<String> = Set(items.map(thumbnailKey))
+        thumbnails = thumbnails.filter { keys.contains($0.key) }
         unavailable.removeAll()
         tableView.backgroundView = items.isEmpty ? emptyLabel : nil
         tableView.reloadData()
+    }
+
+    /// A recording kept as files gets a new picture with each edit.
+    private func thumbnailKey(_ item: LibraryItem) -> String {
+        "\(item.name)|\(item.revision?.timeIntervalSinceReferenceDate ?? 0)"
     }
 
     override func tableView(_: UITableView, numberOfRowsInSection _: Int) -> Int {
@@ -89,12 +95,13 @@ final class LibraryViewController: UITableViewController {
         var content = UIListContentConfiguration.subtitleCell()
         content.text = item.name
         content.secondaryText = subtitle(for: item)
-        let side = LibraryViewController.thumbnailPoints
-        let size = CGSize(width: side, height: side)
+        content.secondaryTextProperties.numberOfLines = 2
+        let size = LibraryViewController.thumbnailSize
         content.imageProperties.maximumSize = size
         content.imageProperties.reservedLayoutSize = size
-        content.imageProperties.cornerRadius = 6
-        if let thumbnail = thumbnails[item.name] {
+        content.imageProperties.cornerRadius = 8
+        content.imageToTextPadding = 14
+        if let thumbnail = thumbnails[thumbnailKey(item)] {
             content.image = thumbnail
         } else {
             let symbol = item.kind == .photo ? "photo" : "video"
@@ -104,14 +111,28 @@ final class LibraryViewController: UITableViewController {
         }
         cell.contentConfiguration = content
         cell.accessibilityIdentifier = "library.row.\(item.name)"
+        cell.accessoryView = shareButton(for: item)
         return cell
+    }
+
+    private func shareButton(for item: LibraryItem) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: "square.and.arrow.up")
+        let button = UIButton(configuration: configuration)
+        button.accessibilityIdentifier = "library.share.\(item.name)"
+        button.accessibilityLabel = L10n.tr("library.share")
+        button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        button.addAction(UIAction { [weak self, weak button] _ in
+            guard let self else { return }
+            share(item, from: button ?? tableView)
+        }, for: .touchUpInside)
+        return button
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         guard items.indices.contains(indexPath.row) else { return }
-        let anchor: UIView = tableView.cellForRow(at: indexPath) ?? tableView
-        presentActions(for: items[indexPath.row], from: anchor)
+        open(items[indexPath.row])
     }
 
     override func tableView(
@@ -130,10 +151,38 @@ final class LibraryViewController: UITableViewController {
         return UISwipeActionsConfiguration(actions: [action])
     }
 
+    override func tableView(
+        _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point _: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard items.indices.contains(indexPath.row) else { return nil }
+        let item = items[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let openTitle = L10n.tr(item.isTwoFile ? "library.edit" : "library.play")
+            let open = UIAction(title: openTitle, image: UIImage(systemName: "play")) { _ in
+                self?.open(item)
+            }
+            let share = UIAction(title: L10n.tr("library.share"), image: UIImage(systemName: "square.and.arrow.up")) {
+                _ in
+                guard let self else { return }
+                self.share(item, from: tableView.cellForRow(at: indexPath) ?? tableView)
+            }
+            let delete = UIAction(
+                title: L10n.tr("library.delete"),
+                image: UIImage(systemName: "trash"),
+                attributes: .destructive
+            ) { _ in
+                self?.confirmDelete(item)
+            }
+            return UIMenu(children: [open, share, delete])
+        }
+    }
+
     private func subtitle(for item: LibraryItem) -> String {
         let date = dateFormatter.string(from: item.date)
         let kind: String = if item.kind == .photo {
-            L10n.tr("library.kind.photo")
+            L10n.tr(item.isTwoFile ? "library.kind.photo.two" : "library.kind.photo")
         } else if item.isCleanFile {
             L10n.tr("library.kind.video.clean")
         } else if item.isTwoFile {
@@ -141,73 +190,50 @@ final class LibraryViewController: UITableViewController {
         } else {
             L10n.tr("library.kind.video")
         }
-        if FileManager.default.fileExists(atPath: item.exportURL.path) {
+        if item.isExported {
             return L10n.format("library.subtitle.exported", date, kind, L10n.tr("library.exported"))
         }
         return L10n.format("library.subtitle", date, kind)
     }
 
     private func loadThumbnail(for item: LibraryItem) {
-        let name = item.name
-        guard thumbnails[name] == nil, !loading.contains(name), !unavailable.contains(name) else { return }
-        guard let file = item.primaryFile else { return }
-        loading.insert(name)
-        let isPhoto = item.kind == .photo
+        let key = thumbnailKey(item)
+        guard thumbnails[key] == nil, !loading.contains(key), !unavailable.contains(key) else { return }
+        loading.insert(key)
         Task { @MainActor [weak self] in
-            let image = await LibraryThumbnailLoader.thumbnail(isPhoto: isPhoto, url: file)
-            self?.thumbnailLoaded(image, name: name)
+            let image = await LibraryThumbnailLoader.thumbnail(for: item)
+            self?.thumbnailLoaded(image, key: key)
         }
     }
 
-    private func thumbnailLoaded(_ image: UIImage?, name: String) {
-        loading.remove(name)
-        guard let row = items.firstIndex(where: { $0.name == name }) else { return }
+    private func thumbnailLoaded(_ image: UIImage?, key: String) {
+        loading.remove(key)
+        guard let row = items.firstIndex(where: { thumbnailKey($0) == key }) else { return }
         guard let image else {
-            unavailable.insert(name)
+            unavailable.insert(key)
             return
         }
-        thumbnails[name] = image
+        thumbnails[key] = image
         tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
     }
 
-    private func presentActions(for item: LibraryItem, from anchor: UIView) {
-        let sheet = UIAlertController(title: item.name, message: nil, preferredStyle: .actionSheet)
-        sheet.view.accessibilityIdentifier = "library.actions"
-        let backOnly = item.kind == .video && item.isTwoFile
-            && !FileManager.default.fileExists(atPath: item.exportURL.path)
-        let partKey = item.isCleanFile ? "library.play.clean" : "library.play.back"
-        let playTitle = L10n.tr(backOnly ? partKey : "library.play")
-        sheet.addAction(UIAlertAction(title: playTitle, style: .default) { [weak self] _ in
-            self?.play(item)
-        })
-        sheet.addAction(UIAlertAction(title: L10n.tr("library.share"), style: .default) { [weak self] _ in
-            self?.share(item, from: anchor)
-        })
-        if item.kind == .video, item.isTwoFile {
-            sheet.addAction(UIAlertAction(title: L10n.tr("library.export"), style: .default) { [weak self] _ in
-                self?.openExport(item)
-            })
+    /// A recording kept as files opens in the editor, a photo in a viewer, a video in the player.
+    private func open(_ item: LibraryItem) {
+        if item.isTwoFile {
+            navigationController?.pushViewController(EditorViewController(item: item), animated: true)
+            return
         }
-        sheet.addAction(UIAlertAction(title: L10n.tr("library.delete"), style: .destructive) { [weak self] _ in
-            self?.confirmDelete(item)
-        })
-        sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
-        sheet.popoverPresentationController?.sourceView = anchor
-        sheet.popoverPresentationController?.sourceRect = anchor.bounds
-        present(sheet, animated: true)
-    }
-
-    private func play(_ item: LibraryItem) {
+        guard let file = item.primaryFile else { return }
         if item.kind == .photo {
-            guard let file = item.primaryFile else { return }
-            let photo = LibraryPhotoViewController(name: item.name, url: file)
+            let photo = LibraryPhotoViewController(item: item, url: file)
+            photo.onDelete = { [weak self] in
+                self?.navigationController?.popViewController(animated: true)
+                self?.delete(item)
+            }
             navigationController?.pushViewController(photo, animated: true)
             return
         }
-        let exported = FileManager.default.fileExists(atPath: item.exportURL.path)
-        let candidate: URL? = exported ? item.exportURL : item.primaryFile
-        guard let url = candidate else { return }
-        let player = AVPlayer(url: url)
+        let player = AVPlayer(url: file)
         let controller = AVPlayerViewController()
         controller.player = player
         present(controller, animated: true)
@@ -215,10 +241,15 @@ final class LibraryViewController: UITableViewController {
     }
 
     private func share(_ item: LibraryItem, from anchor: UIView) {
+        present(LibraryViewController.shareSheet(for: item, from: anchor), animated: true)
+    }
+
+    /// The files of a recording, its export and its sidecar.
+    static func shareSheet(for item: LibraryItem, from anchor: UIView) -> UIActivityViewController {
         var urls: [URL] = item.files
         let export = item.exportURL
         let alreadyListed = urls.contains { $0.path == export.path }
-        if FileManager.default.fileExists(atPath: export.path), !alreadyListed {
+        if item.isExported, !alreadyListed {
             urls.append(export)
         }
         if let sidecar = item.sidecar {
@@ -227,29 +258,33 @@ final class LibraryViewController: UITableViewController {
         let controller = UIActivityViewController(activityItems: urls, applicationActivities: nil)
         controller.popoverPresentationController?.sourceView = anchor
         controller.popoverPresentationController?.sourceRect = anchor.bounds
-        present(controller, animated: true)
-    }
-
-    private func openExport(_ item: LibraryItem) {
-        navigationController?.pushViewController(ExportViewController(item: item), animated: true)
+        return controller
     }
 
     private func confirmDelete(_ item: LibraryItem) {
+        let alert = LibraryViewController.deleteAlert { [weak self] in
+            self?.delete(item)
+        }
+        present(alert, animated: true)
+    }
+
+    static func deleteAlert(_ delete: @escaping () -> Void) -> UIAlertController {
+        let fromPhotos = Library.deletesFromPhotos
         let alert = UIAlertController(
             title: L10n.tr("library.delete.title"),
-            message: L10n.tr("library.delete.message"),
+            message: L10n.tr(fromPhotos ? "library.delete.message.photos" : "library.delete.message"),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: L10n.tr("library.delete"), style: .destructive) { [weak self] _ in
-            self?.delete(item)
+        alert.addAction(UIAlertAction(title: L10n.tr("library.delete"), style: .destructive) { _ in
+            delete()
         })
         alert.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
-        present(alert, animated: true)
+        return alert
     }
 
     private func delete(_ item: LibraryItem) {
         Library.shared.delete(item)
-        thumbnails[item.name] = nil
+        thumbnails[thumbnailKey(item)] = nil
         guard let row = items.firstIndex(of: item) else { return }
         items.remove(at: row)
         tableView.deleteRows(at: [IndexPath(row: row, section: 0)], with: .automatic)
@@ -258,13 +293,35 @@ final class LibraryViewController: UITableViewController {
 }
 
 private enum LibraryThumbnailLoader {
-    static let side: CGFloat = 160
+    static let side = 360
 
-    static func thumbnail(isPhoto: Bool, url: URL) async -> UIImage? {
-        if isPhoto {
-            return await photo(url: url)
+    static func thumbnail(for item: LibraryItem) async -> UIImage? {
+        if let url = item.sidecar, let image = await composed(item: item, sidecarURL: url) {
+            return image
         }
-        return await video(url: url)
+        guard let file = item.primaryFile else { return nil }
+        if item.kind == .photo {
+            return await photo(url: file)
+        }
+        return await video(url: file)
+    }
+
+    /// A recording kept as files shows as it is composed, with the layout of the editor.
+    private static func composed(item: LibraryItem, sidecarURL: URL) async -> UIImage? {
+        guard let data = try? Data(contentsOf: sidecarURL), let sidecar = try? Sidecar.decode(data) else { return nil }
+        let pictures: SourcePictures = if item.kind == .photo {
+            await Task.detached(priority: .utility) {
+                SourcePictures.photos(sidecar: sidecar, directory: item.directory, maxPixels: side * 2)
+            }.value
+        } else {
+            await SourcePictures.videoFrames(sidecar: sidecar, directory: item.directory, seconds: 0.3, maxPixels: side)
+        }
+        let layout = sidecar.timeline.layout(at: item.kind == .photo ? 0 : 0.3)
+        let width = sidecar.canvas.isPortrait ? side * 3 / 4 : side
+        let image = await Task.detached(priority: .utility) {
+            Unchecked(pictures.composed(layout: layout, sidecar: sidecar, width: width))
+        }.value
+        return image.value.map { UIImage(cgImage: $0) }
     }
 
     static func video(url: URL) async -> UIImage? {
@@ -300,13 +357,16 @@ private enum LibraryThumbnailLoader {
 }
 
 private final class LibraryPhotoViewController: UIViewController {
+    var onDelete: (() -> Void)?
+    private let item: LibraryItem
     private let url: URL
     private let imageView = UIImageView()
 
-    init(name: String, url: URL) {
+    init(item: LibraryItem, url: URL) {
+        self.item = item
         self.url = url
         super.init(nibName: nil, bundle: nil)
-        title = name
+        title = item.name
     }
 
     @available(*, unavailable)
@@ -328,10 +388,35 @@ private final class LibraryPhotoViewController: UIViewController {
             imageView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
         ])
+        let share = UIBarButtonItem(
+            image: UIImage(systemName: "square.and.arrow.up"),
+            style: .plain,
+            target: self,
+            action: #selector(shareTapped)
+        )
+        share.accessibilityLabel = L10n.tr("library.share")
+        share.accessibilityIdentifier = "photo.share"
+        let delete = UIBarButtonItem(
+            image: UIImage(systemName: "trash"),
+            style: .plain,
+            target: self,
+            action: #selector(deleteTapped)
+        )
+        delete.accessibilityLabel = L10n.tr("library.delete")
+        delete.accessibilityIdentifier = "photo.delete"
+        navigationItem.rightBarButtonItems = [share, delete]
         let file = url
         Task { @MainActor [weak self] in
             let image = await LibraryThumbnailLoader.full(url: file)
             self?.imageView.image = image
         }
+    }
+
+    @objc private func shareTapped() {
+        present(LibraryViewController.shareSheet(for: item, from: view), animated: true)
+    }
+
+    @objc private func deleteTapped() {
+        present(LibraryViewController.deleteAlert { [weak self] in self?.onDelete?() }, animated: true)
     }
 }

@@ -880,7 +880,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 return
             }
             library.notify()
-            Library.saveToPhotos(result.videos, kind: .video) { saved in
+            Library.saveToPhotos(result.videos, kind: .video, directory: result.directory) { saved in
                 if stopped == nil {
                     self.publish(notice: .saved(inPhotos: saved))
                 }
@@ -1059,7 +1059,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
             library.notify()
-            Library.saveToPhotos(written, kind: .photo) { saved in
+            Library.saveToPhotos(written, kind: .photo, directory: folder.url) { saved in
                 self.publish(notice: .photoSaved(inPhotos: saved))
             }
         }

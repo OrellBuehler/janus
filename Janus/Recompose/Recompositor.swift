@@ -5,6 +5,22 @@ enum LayoutChoice: Hashable {
     case recorded
     case preset(LayoutPreset, primary: CameraPosition)
     case custom(LayoutState)
+    case timeline(LayoutTimeline)
+}
+
+extension RenderRequest {
+    /// A frame of a recording kept as files: the editor shows it and the export writes it with the same request.
+    init(
+        layout: LayoutState,
+        buffers: [CameraPosition: CVPixelBuffer],
+        sidecar: Sidecar,
+        turns: [CameraPosition: Int]
+    ) {
+        self.init(layout: layout, buffers: buffers)
+        mirrorFront = sidecar.mirrorFront
+        mirrorBack = sidecar.mirrorBack ?? false
+        self.turns = turns
+    }
 }
 
 enum RecompositorError: Error {
@@ -111,14 +127,15 @@ enum Recompositor {
         let writer = try VideoWriter(url: output, format: format, audio: audioOutput != nil, realTime: realTime)
         let began = Date()
 
-        let fixedLayout: LayoutState? = switch choice {
-        case .recorded: nil
-        case let .preset(preset, primary): LayoutState.preset(
+        let timeline: LayoutTimeline = switch choice {
+        case .recorded: sidecar.recordedTimeline
+        case let .preset(preset, primary): LayoutTimeline(.preset(
                 preset,
                 primary: primary,
                 canvasAspect: sidecar.canvas.aspect
-            )
-        case let .custom(layout): layout
+            ))
+        case let .custom(layout): LayoutTimeline(layout)
+        case let .timeline(edited): edited
         }
         var frames = 0
         do {
@@ -153,14 +170,12 @@ enum Recompositor {
                 } else if let front, let frontBuffer = CMSampleBufferGetImageBuffer(front) {
                     buffers[.front] = frontBuffer
                 }
-                let layout = fixedLayout ?? sidecar.layout(at: time.seconds) ?? .preset(
-                    .pip,
-                    canvasAspect: sidecar.canvas.aspect
+                var request = RenderRequest(
+                    layout: timeline.layout(at: time.seconds),
+                    buffers: buffers,
+                    sidecar: sidecar,
+                    turns: turns
                 )
-                var request = RenderRequest(layout: layout, buffers: buffers)
-                request.mirrorFront = sidecar.mirrorFront
-                request.mirrorBack = sidecar.mirrorBack ?? false
-                request.turns = turns
                 request.output = target
                 compositor.render(request, wait: true)
                 guard writer.appendBlocking(target, at: time) else {

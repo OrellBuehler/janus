@@ -1,4 +1,5 @@
 import JanusKit
+import Photos
 import UIKit
 
 final class SettingsViewController: UITableViewController {
@@ -16,6 +17,7 @@ final class SettingsViewController: UITableViewController {
         case photoSaveMode
         case layout
         case mirror
+        case deleteFromPhotos
         case pipRoundness
         case pipFeather
         case diagnostics
@@ -139,10 +141,11 @@ final class SettingsViewController: UITableViewController {
         if isLocked(.mirror) {
             savingFooter.append(L10n.tr("settings.mirror.locked"))
         }
+        savingFooter.append(L10n.tr("settings.deleteFromPhotos.footer"))
         result.append(Group(
             header: L10n.tr("settings.section.saving"),
             footer: savingFooter.joined(separator: "\n\n"),
-            rows: [.saveMode, .layout, .mirror]
+            rows: [.saveMode, .layout, .mirror, .deleteFromPhotos]
         ))
         if activeMode == .dual {
             result.append(Group(
@@ -189,14 +192,14 @@ final class SettingsViewController: UITableViewController {
         case .mirror:
             activeMode == .dual && !settings.secondSource.isMirrored
                 && !(showsOneCameraTwice && settings.sameCamera == .front)
-        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather:
+        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather, .deleteFromPhotos:
             false
         }
     }
 
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
-        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather:
+        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics,
              .photoSize, .photoSaveMode:
@@ -221,6 +224,7 @@ final class SettingsViewController: UITableViewController {
         case .photoSaveMode: L10n.tr("settings.saveMode")
         case .layout: L10n.tr("settings.layout")
         case .mirror: L10n.tr("settings.mirror")
+        case .deleteFromPhotos: L10n.tr("settings.deleteFromPhotos")
         case .pipRoundness: L10n.tr("settings.pipRoundness")
         case .pipFeather: L10n.tr("settings.pipFeather")
         case .diagnostics: L10n.tr("settings.diagnostics")
@@ -243,6 +247,7 @@ final class SettingsViewController: UITableViewController {
         case .photoSaveMode: "settings.photoSaveMode"
         case .layout: "settings.layout"
         case .mirror: "settings.mirror"
+        case .deleteFromPhotos: "settings.deleteFromPhotos"
         case .pipRoundness: "settings.pipRoundness"
         case .pipFeather: "settings.pipFeather"
         case .diagnostics: "settings.diagnostics"
@@ -268,7 +273,7 @@ final class SettingsViewController: UITableViewController {
         case .layout: return label(current.defaultLayout)
         case .videoQuality: return qualityText(current.videoQuality)
         case .version: return versionText
-        case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather: return nil
+        case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos: return nil
         }
     }
 
@@ -490,7 +495,7 @@ final class SettingsViewController: UITableViewController {
                     change: { $0.defaultLayout = value }
                 ))
             }
-        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .pipRoundness, .pipFeather:
+        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos:
             break
         }
         return result
@@ -671,6 +676,43 @@ final class SettingsViewController: UITableViewController {
         SettingsStore.shared.update { $0.lowPowerPreview = value }
     }
 
+    /// Deleting needs full access to the photo library: asked for when the setting is turned on, which goes off
+    /// again without it.
+    @objc private func deleteFromPhotosChanged(_ sender: UISwitch) {
+        let value = sender.isOn
+        SettingsStore.shared.update { $0.deleteFromPhotos = value }
+        guard value, AppEnvironment.savesToPhotos else { return }
+        Task { [weak self] in
+            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard status != .authorized, status != .limited else { return }
+            SettingsStore.shared.update { $0.deleteFromPhotos = false }
+            self?.showPhotosDenied()
+        }
+    }
+
+    private func showPhotosDenied() {
+        let alert = UIAlertController(
+            title: L10n.tr("settings.deleteFromPhotos"),
+            message: L10n.tr("permission.photos.denied"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: L10n.tr("permission.openSettings"), style: .default) { _ in
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url)
+        })
+        present(alert, animated: true)
+    }
+
+    private func makeDeleteFromPhotosSwitch() -> UISwitch {
+        let toggle = UISwitch()
+        toggle.isOn = settings.deleteFromPhotos
+        toggle.accessibilityIdentifier = identifier(.deleteFromPhotos)
+        toggle.accessibilityLabel = rowTitle(.deleteFromPhotos)
+        toggle.addTarget(self, action: #selector(deleteFromPhotosChanged(_:)), for: .valueChanged)
+        return toggle
+    }
+
     private func makeLowPowerSwitch() -> UISwitch {
         let toggle = UISwitch()
         toggle.isOn = settings.lowPowerPreview
@@ -743,6 +785,8 @@ final class SettingsViewController: UITableViewController {
             let toggle = makeLowPowerSwitch()
             toggle.isEnabled = !locked
             cell.accessoryView = toggle
+        case .deleteFromPhotos:
+            cell.accessoryView = makeDeleteFromPhotosSwitch()
         case .videoQuality:
             let slider = makeQualitySlider()
             slider.isEnabled = !locked
@@ -771,7 +815,7 @@ final class SettingsViewController: UITableViewController {
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
              .photoSaveMode:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
-        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather:
+        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos:
             break
         }
     }

@@ -29,13 +29,43 @@ enum PhotoComposer {
             Canvas(width: Int(image.extent.width.rounded()), height: Int(image.extent.height.rounded()))
         }
         let size = StillCanvas.canvas(layout: layout, aspect: canvas.aspect, sources: sizes)
+        var result = image(
+            sources: images,
+            layout: layout,
+            canvasAspect: canvas.aspect,
+            size: size,
+            mirrorFront: mirrorFront,
+            mirrorBack: mirrorBack
+        )
+        // The photo carries the lens and exposure of the main picture, not of whichever pane was drawn last.
+        let main = properties[layout.primary] ?? properties.values.first ?? [:]
+        result = result.settingProperties(metadata(from: main, width: size.width, height: size.height))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
+        let sources = images.map { "\($0.key.rawValue) \(Int($0.value.extent.width))x\(Int($0.value.extent.height))" }
+        Diagnostics.shared.log(
+            "photo",
+            "composed \(size.width)x\(size.height) from \(sources.sorted().joined(separator: ", "))"
+        )
+        return context.heifRepresentation(of: result, format: .RGBA8, colorSpace: colorSpace, options: [:])
+    }
+
+    /// The layout drawn with `sources` (upright, their extent starting at zero) at `size`: the composed photo, and
+    /// the editor's preview of it at a smaller size.
+    static func image(
+        sources images: [CameraPosition: CIImage],
+        layout: LayoutState,
+        canvasAspect: Double,
+        size: Canvas,
+        mirrorFront: Bool,
+        mirrorBack: Bool
+    ) -> CIImage {
         let width = Double(size.width)
         let height = Double(size.height)
         var result = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
         for pane in layout.sortedPanes {
             guard let source = images[pane.camera] else { continue }
             let extent = source.extent
-            let rect = pane.sourceRect(canvasAspect: canvas.aspect, sourceAspect: extent.width / extent.height)
+            let rect = pane.sourceRect(canvasAspect: canvasAspect, sourceAspect: extent.width / extent.height)
             // Layout and crop coordinates run from the top left, Core Image from the bottom left.
             let crop = CGRect(
                 x: rect.x * extent.width,
@@ -81,17 +111,13 @@ enum PhotoComposer {
             }
             result = image.composited(over: result)
         }
-        result = result.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
-        // The photo carries the lens and exposure of the main picture, not of whichever pane was drawn last.
-        let main = properties[layout.primary] ?? properties.values.first ?? [:]
-        result = result.settingProperties(metadata(from: main, width: size.width, height: size.height))
+        return result.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// A composed image for the screen, in the color space of the saved photo.
+    static func picture(of image: CIImage) -> CGImage? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
-        let sources = images.map { "\($0.key.rawValue) \(Int($0.value.extent.width))x\(Int($0.value.extent.height))" }
-        Diagnostics.shared.log(
-            "photo",
-            "composed \(size.width)x\(size.height) from \(sources.sorted().joined(separator: ", "))"
-        )
-        return context.heifRepresentation(of: result, format: .RGBA8, colorSpace: colorSpace, options: [:])
+        return context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: colorSpace)
     }
 
     /// The metadata of a source photo for the composed one: upright, with the size of the result.

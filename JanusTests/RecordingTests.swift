@@ -261,6 +261,67 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
     }
 
+    func testAnEditedTimelineIsExported() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory)
+        let sidecarURL = try XCTUnwrap(result.sidecar)
+        let split = LayoutState.preset(.sideBySide, primary: .back, canvasAspect: canvas.aspect)
+        var swapped = split
+        swapped.swap()
+        var timeline = LayoutTimeline(split)
+        timeline.record(swapped, at: 0.5, after: 0.5, frameDuration: 1.0 / 30)
+        let exported = try await Recompositor.export(
+            sidecarURL: sidecarURL,
+            choice: .timeline(timeline),
+            output: directory.appendingPathComponent("edited.mov")
+        )
+        let pictures = try await frames(of: exported, count: 60)
+        let first = try XCTUnwrap(pictures.first)
+        let last = try XCTUnwrap(pictures.last)
+        try assertColor(TestBuffers.color(in: first, x: 0.25, y: 0.5), .backColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .frontColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: last, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
+        try assertColor(TestBuffers.color(in: last, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+    }
+
+    /// The editor gets the pictures of both files for each frame of the player, as the export pairs them.
+    func testTheEditorGetsBothPicturesOfEachFrame() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(result.sidecar)))
+        let composition = try await EditorComposition.make(sidecar: sidecar, directory: directory)
+        XCTAssertEqual(composition.turns[.back], 1)
+        XCTAssertEqual(composition.turns[.front], 1)
+        XCTAssertEqual(try XCTUnwrap(composition.aspects[.back]), 180.0 / 320.0, accuracy: 0.001)
+        // A real-time writer drops frames while a slow encoder warms up.
+        XCTAssertGreaterThan(composition.duration, 0.1)
+
+        let tracks = try await composition.asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 2)
+        let reader = try AVAssetReader(asset: composition.asset)
+        let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
+        ])
+        output.videoComposition = composition.videoComposition
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        let tap = try XCTUnwrap(output.customVideoCompositor as? EditorFrameTap)
+        tap.frames = composition.frames
+        var paired = 0
+        while let sample = output.copyNextSampleBuffer() {
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard let frame = composition.frames.frame(at: time), abs(frame.time - time) < 0.001 else { continue }
+            let front = try XCTUnwrap(frame.front)
+            try assertColor(TestBuffers.color(in: frame.back, x: 0.5, y: 0.5), .backColor, accuracy: 0.08)
+            try assertColor(TestBuffers.color(in: front, x: 0.5, y: 0.5), .frontColor, accuracy: 0.08)
+            paired += 1
+        }
+        XCTAssertEqual(reader.status, .completed)
+        XCTAssertGreaterThanOrEqual(paired, 3)
+    }
+
     private func frames(of url: URL, count: Int) async throws -> [CVPixelBuffer] {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)

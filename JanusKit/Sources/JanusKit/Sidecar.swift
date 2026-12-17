@@ -38,6 +38,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var secondSource: SecondSource?
     public var files: SidecarFiles
     public var layoutEvents: [LayoutEvent]
+    /// The layouts as changed in the editor; the recorded ones stay in `layoutEvents`.
+    public var editedEvents: [LayoutEvent]?
 
     public init(
         canvas: Canvas,
@@ -47,7 +49,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
         mirrorBack: Bool? = nil,
         secondSource: SecondSource? = nil,
         files: SidecarFiles,
-        layoutEvents: [LayoutEvent]
+        layoutEvents: [LayoutEvent],
+        editedEvents: [LayoutEvent]? = nil
     ) {
         version = Sidecar.currentVersion
         self.canvas = canvas
@@ -58,10 +61,12 @@ public struct Sidecar: Codable, Hashable, Sendable {
         self.secondSource = secondSource
         self.files = files
         self.layoutEvents = layoutEvents
+        self.editedEvents = editedEvents
     }
 
     enum CodingKeys: String, CodingKey {
         case version, canvas, dynamicRange, frameRate, mirrorFront, mirrorBack, secondSource, files, layoutEvents
+        case editedEvents
     }
 
     public init(from decoder: Decoder) throws {
@@ -82,6 +87,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         secondSource = try? container.decodeIfPresent(SecondSource.self, forKey: .secondSource)
         files = try container.decode(SidecarFiles.self, forKey: .files)
         layoutEvents = try container.decode([LayoutEvent].self, forKey: .layoutEvents)
+        editedEvents = try? container.decodeIfPresent([LayoutEvent].self, forKey: .editedEvents)
     }
 
     public func encoded() throws -> Data {
@@ -94,13 +100,14 @@ public struct Sidecar: Codable, Hashable, Sendable {
         try JSONDecoder().decode(Sidecar.self, from: data)
     }
 
-    public func layout(at time: Double) -> LayoutState? {
-        var current = layoutEvents.first?.layout
-        for event in layoutEvents {
-            if event.time > time { break }
-            current = event.layout
-        }
-        return current
+    /// The layouts as recorded.
+    public var recordedTimeline: LayoutTimeline {
+        LayoutTimeline(events: layoutEvents, fallback: .preset(.pip, canvasAspect: canvas.aspect))
+    }
+
+    /// The layouts as last edited, or as recorded.
+    public var timeline: LayoutTimeline {
+        editedEvents.map { LayoutTimeline(events: $0, fallback: recordedTimeline.layout(at: 0)) } ?? recordedTimeline
     }
 }
 

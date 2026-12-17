@@ -241,36 +241,31 @@ struct SidecarLookupTests {
         let sideBySide = sidecar.layoutEvents[1].layout
         let topBottom = sidecar.layoutEvents[2].layout
 
-        #expect(sidecar.layout(at: 0) == pip)
-        #expect(sidecar.layout(at: 1.49) == pip)
-        #expect(sidecar.layout(at: 1.5) == sideBySide)
-        #expect(sidecar.layout(at: 3) == sideBySide)
-        #expect(sidecar.layout(at: 4.25) == topBottom)
-        #expect(sidecar.layout(at: 1000) == topBottom)
+        #expect(sidecar.timeline.layout(at: 0) == pip)
+        #expect(sidecar.timeline.layout(at: 1.49) == pip)
+        #expect(sidecar.timeline.layout(at: 1.5) == sideBySide)
+        #expect(sidecar.timeline.layout(at: 3) == sideBySide)
+        #expect(sidecar.timeline.layout(at: 4.25) == topBottom)
+        #expect(sidecar.timeline.layout(at: 1000) == topBottom)
     }
 
     @Test func timesBeforeTheFirstEventUseTheFirstLayout() {
         let sidecar = sidecar()
-        #expect(sidecar.layout(at: -1) == sidecar.layoutEvents[0].layout)
-    }
-
-    @Test func noEventsMeansNoLayout() {
-        #expect(makeSidecar(events: []).layout(at: 0) == nil)
-        #expect(makeSidecar(events: []).layout(at: 12) == nil)
+        #expect(sidecar.timeline.layout(at: -1) == sidecar.layoutEvents[0].layout)
     }
 
     @Test func singleEventCoversEverything() {
         let layout = LayoutState.preset(.topBottom)
         let sidecar = makeSidecar(events: [LayoutEvent(time: 0, layout: layout)])
-        #expect(sidecar.layout(at: 0) == layout)
-        #expect(sidecar.layout(at: 600) == layout)
+        #expect(sidecar.timeline.layout(at: 0) == layout)
+        #expect(sidecar.timeline.layout(at: 600) == layout)
     }
 
     @Test func lookupSurvivesTheRoundTrip() throws {
         let original = sidecar()
         let decoded = try Sidecar.decode(original.encoded())
         for time in stride(from: 0.0, through: 6.0, by: 0.25) {
-            #expect(decoded.layout(at: time) == original.layout(at: time), "t=\(time)")
+            #expect(decoded.timeline.layout(at: time) == original.timeline.layout(at: time), "t=\(time)")
         }
     }
 }
@@ -429,9 +424,9 @@ struct LayoutEventLogTests {
         log.record(topBottom, at: 2.0)
         let sidecar = makeSidecar(events: log.events)
         let decoded = try Sidecar.decode(sidecar.encoded())
-        #expect(decoded.layout(at: 0.5) == pip)
-        #expect(decoded.layout(at: 1.5) == sideBySide)
-        #expect(decoded.layout(at: 2.5) == topBottom)
+        #expect(decoded.timeline.layout(at: 0.5) == pip)
+        #expect(decoded.timeline.layout(at: 1.5) == sideBySide)
+        #expect(decoded.timeline.layout(at: 2.5) == topBottom)
     }
 }
 
