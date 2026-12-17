@@ -4,7 +4,13 @@ import Foundation
 import JanusKit
 
 enum SyntheticPattern {
-    static func fill(_ buffer: CVPixelBuffer, camera: CameraPosition, frame: Int, second: SecondSource = .front) {
+    static func fill(
+        _ buffer: CVPixelBuffer,
+        camera: CameraPosition,
+        frame: Int,
+        second: SecondSource = .front,
+        gain: Double = 1
+    ) {
         guard let range = PixelBuffers.range(of: buffer) else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
@@ -43,7 +49,7 @@ enum SyntheticPattern {
         for x in 0 ..< width {
             let shade = 0.35 + 0.65 * Double(x) / Double(max(width - 1, 1))
             let inBar = abs(x - bar) < max(width / 40, 2)
-            let scale = inBar ? 1.0 : shade
+            let scale = inBar ? 1.0 : min(shade * gain, 1)
             let encoded = coding.encode(red: tint.red * scale, green: tint.green * scale, blue: tint.blue * scale)
             lumaRow[x] = code(encoded.luma)
             if x % 2 == 0, x / 2 < width / 2 {
@@ -107,6 +113,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var baseRate = 30
     /// Queue only; tests read it through the queue.
     private(set) var currentFrameRate = 30
+    private(set) var exposures: [CameraPosition: CameraExposure] = [:]
     var isRunning: Bool {
         timer != nil
     }
@@ -229,6 +236,10 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         }
     }
 
+    func setExposures(_ exposures: [CameraPosition: CameraExposure]) {
+        queue.async { self.exposures = exposures }
+    }
+
     func setPortrait(_ portrait: Bool) {
         queue.async {
             self.portrait = portrait
@@ -254,7 +265,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             let height = portrait ? longSide : shortSide
             guard let buffer = PixelBuffers.make(width: width, height: height, range: active.pair.range)
             else { continue }
-            SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second)
+            let gain = pow(2, exposures[camera]?.bias ?? 0)
+            SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second, gain: gain)
             sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
         }
     }

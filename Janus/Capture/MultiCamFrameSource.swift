@@ -84,6 +84,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var appliedKey: FormatKey?
     /// Frames of the old format can still arrive right after a switch on the running session: behind `stateLock`.
     private var settling: Settling?
+    /// What each camera should run, and whether the session queue has yet to look at it: behind `stateLock`.
+    private var wantedExposures: [CameraPosition: CameraExposure] = [:]
+    private var exposuresPending = false
+    /// Session queue only, by device: what was set last, forgotten with each format change; the tap the camera
+    /// has focused for; and the devices that had a place of their own and need their defaults back after it.
+    private var appliedExposures: [String: CameraExposure] = [:]
+    private var focusedTaps: [String: Int] = [:]
+    private var meteredDevices: Set<String> = []
     private var audioOutput: AVCaptureAudioDataOutput?
     private var audioConnection: AVCaptureConnection?
     /// Session queue only.
@@ -362,6 +370,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             queue.async { self?.sink?.receive(.failed(text)) }
         })
         for device in sessionDevices {
+            observers.append(center.addObserver(
+                forName: AVCaptureDevice.subjectAreaDidChangeNotification,
+                object: device,
+                queue: nil
+            ) { [weak self] _ in
+                queue.async { self?.sink?.receive(.sceneChanged) }
+            })
             let options: NSKeyValueObservingOptions = [.initial, .new]
             pressureObservers.append(device.observe(\.systemPressureState, options: options) { [weak self] device, _ in
                 guard let self else { return }
@@ -404,6 +419,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 device.activeColorSpace = colorSpace
             }
             device.unlockForConfiguration()
+            appliedExposures[device.uniqueID] = nil
             let pixelFormat = PixelBuffers.pixelFormat(for: pair.range)
             if let output = outputs[camera], output.availableVideoPixelFormatTypes.contains(pixelFormat) {
                 output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
@@ -583,6 +599,87 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 device.unlockForConfiguration()
             }
             Diagnostics.shared.log("thermal", "frame rate \(target) fps")
+        }
+    }
+
+    // MARK: Exposure
+
+    /// A drag asks for a new value with every movement: the session queue takes the latest.
+    func setExposures(_ exposures: [CameraPosition: CameraExposure]) {
+        let isWaiting = stateLock.withLock {
+            let isWaiting = exposuresPending
+            wantedExposures = exposures
+            exposuresPending = true
+            return isWaiting
+        }
+        guard !isWaiting else { return }
+        sessionQueue.async { self.applyExposures() }
+    }
+
+    private func applyExposures() {
+        let wanted = stateLock.withLock {
+            exposuresPending = false
+            return wantedExposures
+        }
+        for (camera, input) in inputs {
+            let device = input.device
+            let exposure = wanted[camera] ?? .auto
+            let last = appliedExposures[device.uniqueID]
+            guard exposure != last else { continue }
+            guard (try? device.lockForConfiguration()) != nil else {
+                Diagnostics.shared.log("exposure", "\(device.localizedName) is locked")
+                continue
+            }
+            if last == nil || exposure.point != last?.point || exposure.tap != last?.tap {
+                meter(device, for: exposure)
+            }
+            let lowest = device.minExposureTargetBias
+            let highest = device.maxExposureTargetBias
+            let bias = max(lowest, min(Float(exposure.bias), highest))
+            if device.exposureTargetBias != bias {
+                device.setExposureTargetBias(bias, completionHandler: nil)
+            }
+            device.unlockForConfiguration()
+            appliedExposures[device.uniqueID] = exposure
+        }
+    }
+
+    /// Focus and metering at the tapped place, or back to what the camera does on its own. The device is locked.
+    private func meter(_ device: AVCaptureDevice, for exposure: CameraExposure) {
+        let id = device.uniqueID
+        guard exposure.point != nil || meteredDevices.contains(id) else { return }
+        let point = exposure.point.map { CGPoint(x: $0.x, y: $0.y) } ?? CGPoint(x: 0.5, y: 0.5)
+        // A format change in between, as at the start of a recording, must not make the camera hunt again.
+        let isFocused = exposure.point != nil && focusedTaps[id] == exposure.tap && device.focusMode == .locked
+        let focus: AVCaptureDevice.FocusMode = exposure.point == nil ? .continuousAutoFocus : .autoFocus
+        if !isFocused, device.isFocusPointOfInterestSupported, device.isFocusModeSupported(focus) {
+            device.focusPointOfInterest = point
+            device.focusMode = focus
+        }
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            // A face elsewhere in the picture would win against the tapped place.
+            if exposure.point == nil {
+                device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = true
+            } else {
+                device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
+                device.isFaceDrivenAutoExposureEnabled = false
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = point
+            }
+            device.exposureMode = .continuousAutoExposure
+        }
+        device.isSubjectAreaChangeMonitoringEnabled = exposure.point != nil
+        if exposure.point == nil {
+            meteredDevices.remove(id)
+            focusedTaps[id] = nil
+            Diagnostics.shared.log("exposure", "\(device.localizedName) automatic")
+        } else {
+            meteredDevices.insert(id)
+            focusedTaps[id] = exposure.tap
+            let place = String(format: "%.2f %.2f", point.x, point.y)
+            let focusText = device.isFocusPointOfInterestSupported ? (isFocused ? "kept" : "new") : "fixed"
+            Diagnostics.shared.log("exposure", "\(device.localizedName) at \(place), focus \(focusText)")
         }
     }
 
@@ -878,6 +975,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             else { return }
             if let switched = self.applyKnown(request, on: session) {
                 result = switched
+                self.applyExposures()
                 if !session.isRunning {
                     session.startRunning()
                 }
@@ -905,6 +1003,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             result = AppliedFormat(target: target, running: running)
             Diagnostics.shared.log("photo", self.photoOutputs.isEmpty ? "no photo outputs" : "photo outputs on")
             self.logState()
+            self.applyExposures()
             session.startRunning()
         }
     }

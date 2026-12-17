@@ -193,6 +193,45 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(preview) { _ in !top.exists })
     }
 
+    func testATapFocusesAndADragChangesTheBrightnessThere() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        XCTAssertTrue(waitForValue(preview) { $0.hasPrefix("pip|back") })
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let layout = preview.value as? String
+        let reticle = app.descendants(matching: .any)["capture.focus"].firstMatch
+        XCTAssertFalse(reticle.exists)
+        let place = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45))
+        place.tap()
+        XCTAssertTrue(waitForValue(reticle) { $0 == "0.0" })
+        place.press(
+            forDuration: 0.1,
+            thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.1
+        )
+        XCTAssertTrue(waitForValue(reticle) { $0.hasPrefix("+") })
+        XCTAssertEqual(preview.value as? String, layout)
+        // The dial is another value.
+        XCTAssertEqual(app.buttons["capture.exposure"].value as? String, "0.0")
+    }
+
+    func testTheDialSetsTheExposureWithTheShutterInReach() {
+        let app = launch()
+        let button = app.buttons["capture.exposure"]
+        XCTAssertTrue(waitForValue(button) { $0 == "0.0" && button.isEnabled })
+        button.tap()
+        let dial = app.descendants(matching: .any)["capture.exposure.dial"].firstMatch
+        XCTAssertTrue(dial.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["capture.shutter"].isHittable)
+        dial.swipeLeft()
+        XCTAssertTrue(waitForValue(dial) { $0.hasPrefix("+") })
+        let value = dial.value as? String
+        app.buttons["capture.exposure.close"].tap()
+        XCTAssertTrue(waitForValue(button) { $0 == value && button.isHittable })
+        XCTAssertFalse(dial.exists)
+    }
+
     func testIdleCamerasPauseAndATapWakesThem() {
         let app = launch(["-sleepDelay", "6"])
         let shutter = app.buttons["capture.shutter"]

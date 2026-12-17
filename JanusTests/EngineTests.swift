@@ -430,6 +430,57 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: photo.files[1]), delivered[.front])
     }
 
+    private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        return engine.queue.sync { source.exposures }
+    }
+
+    func testTheDialReachesBothCamerasAndATapOnlyItsOwnUntilTheSceneChanges() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.updateExposure { $0.setBias(1) }
+        let dial = CameraExposure(bias: 1)
+        XCTAssertTrue(wait(engine) { _ in (try? exposures(engine)) == [.back: dial, .front: dial] })
+
+        let place = LayoutPoint(x: 0.3, y: 0.6)
+        engine.updateExposure {
+            $0.tap(.back, at: place)
+            $0.adjustSpot(by: -0.5)
+        }
+        XCTAssertTrue(wait(engine) { _ in (try? exposures(engine)[.back]?.point) == place })
+        XCTAssertEqual(try exposures(engine)[.back]?.bias, 0.5)
+        XCTAssertEqual(try exposures(engine)[.front], dial)
+
+        // The change of the brightness itself is no new scene.
+        engine.queue.async { engine.receive(.sceneChanged) }
+        engine.queue.sync {}
+        XCTAssertNotNil(engine.exposure.spot)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        engine.queue.async { engine.receive(.sceneChanged) }
+        XCTAssertTrue(wait(engine) { _ in engine.exposure.spot == nil })
+        XCTAssertTrue(wait(engine) { _ in (try? exposures(engine)) == [.back: dial, .front: dial] })
+    }
+
+    func testATappedPlaceSurvivesANewFormatButNotOtherCameras() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.updateExposure {
+            $0.setBias(-1)
+            $0.tap(.front, at: .center)
+        }
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(engine.exposure.spot?.camera, .front)
+        XCTAssertEqual(try exposures(engine)[.front]?.point, .center)
+        store.update { $0.mode = .single }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.mode == .single })
+        XCTAssertNil(engine.exposure.spot)
+        XCTAssertEqual(engine.exposure.bias, -1)
+    }
+
     func testAHotRecordingLowersTheFrameRateAndKeepsItLow() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, _) = try makeEngine {

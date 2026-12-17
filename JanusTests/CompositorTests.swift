@@ -115,6 +115,69 @@ final class CompositorTests: XCTestCase {
         try assertColor(TestBuffers.color(in: both, x: 0.2, y: 0.5), .frontColor)
     }
 
+    /// A tap has to reach the place of the sensor's picture that the shader draws under the finger.
+    func testATappedPlaceIsWhereTheShaderTakesThePictureFrom() throws {
+        var layout = LayoutState.single(.back)
+        layout.panes[0].frame = LayoutRect(x: 0.1, y: 0.2, width: 0.7, height: 0.6)
+        layout.panes[0].cropZoom = 1.3
+        layout.panes[0].cropCenter = LayoutPoint(x: 0.45, y: 0.55)
+        for stacked in [false, true] {
+            let buffer = try TestBuffers.halves(
+                width: 320,
+                height: 180,
+                range: .sdr,
+                left: .backColor,
+                right: .frontColor,
+                stacked: stacked
+            )
+            for turns in 0 ..< 4 {
+                for mirrored in [false, true] {
+                    let output = try render(
+                        layout,
+                        range: .sdr,
+                        buffers: [.back: buffer],
+                        turns: [.back: turns],
+                        mirrorBack: mirrored
+                    )
+                    try checkPlaces(layout.panes[0], in: output, stacked: stacked, mirrored: mirrored, turns: turns)
+                }
+            }
+        }
+    }
+
+    private func checkPlaces(
+        _ pane: Pane,
+        in output: CVPixelBuffer,
+        stacked: Bool,
+        mirrored: Bool,
+        turns: Int
+    ) throws {
+        var seen: Set<Bool> = []
+        for step in 0 ..< 25 {
+            let point = LayoutPoint(
+                x: pane.frame.x + pane.frame.width * (0.1 + 0.2 * Double(step % 5)),
+                y: pane.frame.y + pane.frame.height * (0.1 + 0.2 * Double(step / 5))
+            )
+            let place = pane.sensorPoint(
+                canvas: point,
+                canvasAspect: canvas.aspect,
+                sourceAspect: turns % 2 == 0 ? 320.0 / 180 : 180.0 / 320,
+                mirrored: mirrored,
+                turns: turns
+            )
+            let across = stacked ? place.y : place.x
+            // The edge between the colours is blurred by the scaling.
+            guard abs(across - 0.5) > 0.04 else { continue }
+            let isFirst = across < 0.5
+            seen.insert(isFirst)
+            try assertColor(
+                TestBuffers.color(in: output, x: point.x, y: point.y),
+                isFirst ? .backColor : .frontColor
+            )
+        }
+        XCTAssertEqual(seen.count, 2)
+    }
+
     func testMissingCameraLeavesItsPaneBlack() throws {
         let buffers = try [CameraPosition.back: TestBuffers.solid(
             width: 320,

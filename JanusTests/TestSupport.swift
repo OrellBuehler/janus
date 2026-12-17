@@ -22,8 +22,15 @@ enum TestBuffers {
         return buffer
     }
 
-    /// Left half one colour, right half another.
-    static func halves(width: Int, height: Int, range: DynamicRange, left: RGB, right: RGB) throws -> CVPixelBuffer {
+    /// Left half one colour, right half another; `stacked` puts the left one on top instead.
+    static func halves(
+        width: Int,
+        height: Int,
+        range: DynamicRange,
+        left: RGB,
+        right: RGB,
+        stacked: Bool = false
+    ) throws -> CVPixelBuffer {
         let buffer = try XCTUnwrap(PixelBuffers.make(width: width, height: height, range: range))
         let coding = ColorCoding(range: range)
         CVPixelBufferLockBaseAddress(buffer, [])
@@ -32,9 +39,11 @@ enum TestBuffers {
             let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, plane))
             let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
             let planeWidth = CVPixelBufferGetWidthOfPlane(buffer, plane)
-            for row in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, plane) {
+            let planeHeight = CVPixelBufferGetHeightOfPlane(buffer, plane)
+            for row in 0 ..< planeHeight {
                 for x in 0 ..< planeWidth {
-                    let color = x < planeWidth / 2 ? left : right
+                    let isFirst = stacked ? row < planeHeight / 2 : x < planeWidth / 2
+                    let color = isFirst ? left : right
                     let encoded = coding.encode(red: color.red, green: color.green, blue: color.blue)
                     let samples = plane == 0 ? [encoded.luma] : [encoded.cb, encoded.cr]
                     for (offset, sample) in samples.enumerated() {

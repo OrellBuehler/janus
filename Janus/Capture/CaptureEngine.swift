@@ -51,8 +51,16 @@ struct EngineSnapshot {
     var noticeID = 0
 }
 
+/// The cameras behind the pictures: a tapped place belongs to one of them.
+private struct CameraSet: Equatable {
+    var mode: CaptureMode
+    var second: SecondSource
+    var shownTwice: CameraPosition?
+    var single: CameraPosition?
+}
+
 /// Owns the pipeline: frames in, composited preview out, recorders in between. Everything except the few
-/// lock-protected values (layout, preview layer, snapshot) is confined to `queue`.
+/// lock-protected values (layout, exposure, preview layer, snapshot) is confined to `queue`.
 final class CaptureEngine: FrameSink, @unchecked Sendable {
     let queue: DispatchQueue
     let source: FrameSource
@@ -63,6 +71,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private static let imageContext = CIContext()
 
     private var sharedLayout: LayoutState
+    private var sharedExposure = ExposureControl()
     private var previewLayer: CAMetalLayer?
     private var sharedSnapshot = EngineSnapshot()
     private var listener: (@MainActor @Sendable (EngineSnapshot) -> Void)?
@@ -92,6 +101,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var photoViaOutputs = false
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
+    private var cameraSet: CameraSet?
+    /// A change of the exposure or of the format looks like a new scene to the camera: until then it is none.
+    private var sceneHoldsUntil: CFTimeInterval = 0
     private var isSuspended = false
     /// A screen that does not show the cameras is open: they stay off, also when the app comes back.
     private var isHeld = false
@@ -143,6 +155,21 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     var layout: LayoutState {
         get { lock.withLock { sharedLayout } }
         set { lock.withLock { sharedLayout = newValue } }
+    }
+
+    var exposure: ExposureControl {
+        lock.withLock { sharedExposure }
+    }
+
+    func updateExposure(_ change: (inout ExposureControl) -> Void) {
+        let changed = lock.withLock {
+            let old = sharedExposure
+            change(&sharedExposure)
+            return sharedExposure != old
+        }
+        if changed {
+            queue.async { self.applyExposure() }
+        }
     }
 
     var snapshot: EngineSnapshot {
@@ -251,6 +278,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func resumeNow() {
         guard isSuspended, !isHeld, !stoppedForHeat else { return }
         isSuspended = false
+        updateExposure { $0.clearSpot() }
         restarts = RestartBudget()
         configure()
     }
@@ -317,6 +345,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.configure()
             }
         }
+    }
+
+    // MARK: Exposure
+
+    private func applyExposure() {
+        sceneHoldsUntil = CACurrentMediaTime() + 1
+        source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
+    }
+
+    /// Like the system camera: a tapped place holds until the scene changes, the dial stays.
+    private func sceneChanged() {
+        guard exposure.spot != nil, !isConfiguring, CACurrentMediaTime() > sceneHoldsUntil else { return }
+        updateExposure { $0.clearSpot() }
+        publish()
     }
 
     // MARK: Configuration
@@ -413,6 +455,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
             self.cappedRate = nil
             self.appliedCeiling = ceiling
+            let cameras = CameraSet(
+                mode: mode,
+                second: second,
+                shownTwice: shownTwice,
+                single: mode == .single ? camera : nil
+            )
+            if cameras != self.cameraSet {
+                self.cameraSet = cameras
+                self.updateExposure { $0.clearSpot() }
+            }
+            self.applyExposure()
             self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)
             if let entry {
@@ -608,6 +661,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         case let .thermal(level):
             thermalChanged(level)
+        case .sceneChanged:
+            sceneChanged()
         }
     }
 
