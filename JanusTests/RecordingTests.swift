@@ -269,8 +269,11 @@ final class RecordingTests: XCTestCase {
         let split = LayoutState.preset(.sideBySide, primary: .back, canvasAspect: canvas.aspect)
         var swapped = split
         swapped.swap()
+        // A real-time writer drops frames while a slow encoder warms up: the middle of what was recorded.
+        let duration = try await videoSize(result.videos[0]).duration
+        XCTAssertGreaterThan(duration, 0.1)
         var timeline = LayoutTimeline(split)
-        timeline.record(swapped, at: 0.5, after: 0.5, frameDuration: 1.0 / 30)
+        timeline.record(swapped, at: duration / 2, after: duration / 2, frameDuration: 1.0 / 30)
         let exported = try await Recompositor.export(
             sidecarURL: sidecarURL,
             choice: .timeline(timeline),
