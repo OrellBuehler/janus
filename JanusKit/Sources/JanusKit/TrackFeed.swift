@@ -1,5 +1,6 @@
-/// What an offline writer gets next. It wants the pictures and the sound side by side and holds one track back until
-/// the other has caught up: whoever waits for that track alone while the other still has samples waits forever.
+/// What an offline writer gets next. It collects seconds of sound before it takes more pictures and holds one track
+/// back until it has enough of the other: whoever waits for that track alone, or hands out the sound only up to the
+/// last picture, waits forever.
 public enum TrackFeed {
     public struct Track: Hashable, Sendable {
         /// When the next sample of the track starts, in seconds; nil when there is none left.

@@ -192,7 +192,7 @@ final class VideoWriter: @unchecked Sendable {
         sound.add(from: (time - startTime).seconds, duration: CMSampleBufferGetDuration(sample).seconds)
     }
 
-    /// No more pictures: an offline writer stops holding the sound back for them.
+    /// No more pictures: an offline writer stops waiting for them.
     func finishPictures() {
         guard !picturesFinished else { return }
         picturesFinished = true
@@ -201,7 +201,7 @@ final class VideoWriter: @unchecked Sendable {
         }
     }
 
-    /// No more sound: an offline writer stops holding the pictures back for it.
+    /// No more sound: an offline writer stops waiting for it.
     func finishAudio() {
         guard !audioFinished else { return }
         audioFinished = true

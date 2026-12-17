@@ -92,7 +92,7 @@ enum Recompositor {
         let frontReader = try sidecar.files.isOneFile ? nil : AVAssetReader(asset: frontAsset)
         let backOutput = try videoOutput(backTrack, reader: backReader)
         let frontOutput = try frontReader.map { try videoOutput(frontTrack, reader: $0) }
-        // The sound has a reader of its own: how far it is read does not depend on the pictures.
+        // The sound has a reader of its own: the writer takes it seconds ahead of the pictures.
         let audioReader = try audioTrack.map { _ in try AVAssetReader(asset: backAsset) }
         var audioOutput: AVAssetReaderTrackOutput?
         if let audioTrack, let audioReader {
@@ -163,19 +163,10 @@ enum Recompositor {
                 }
                 return nil
             }
-            /// The same for the sound: a gap comes as a sample that holds nothing.
-            func nextSound() -> CMSampleBuffer? {
-                while let sample = audioOutput?.copyNextSampleBuffer() {
-                    if CMSampleBufferGetNumSamples(sample) > 0 {
-                        return sample
-                    }
-                }
-                return nil
-            }
             var picture = nextPicture(backOutput)
             var front = nextPicture(frontOutput)
             var nextFront = nextPicture(frontOutput)
-            var sound = nextSound()
+            var sound = audioOutput?.copyNextSampleBuffer()
             guard let first = picture else {
                 throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "no pictures")
             }
@@ -210,7 +201,7 @@ enum Recompositor {
                     if let sound {
                         writer.append(audio: sound)
                     }
-                    sound = nextSound()
+                    sound = audioOutput?.copyNextSampleBuffer()
                 case .picture:
                     guard let back = picture else { continue }
                     picture = nextPicture(backOutput)

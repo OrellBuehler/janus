@@ -237,14 +237,14 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
     }
 
-    /// The microphone can start after the cameras: the export has to keep both tracks going and the sound in place.
+    /// The microphone can start after the cameras: the sound has to stay in its place.
     func testSoundThatStartsLateIsExportedAtItsPlace() async throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let directory = try temporaryDirectory()
         let result = try recordTwoFiles(directory, soundFrom: 15)
         XCTAssertEqual(result.errors, [])
         XCTAssertNotNil(result.sound)
-        let recordedStart = try await soundStart(of: result.videos[0])
+        let recordedStart = try await firstTone(in: result.videos[0])
         let recorded = try XCTUnwrap(recordedStart)
         XCTAssertEqual(recorded, 0.5, accuracy: 0.1)
         let exported = try await Recompositor.export(
@@ -252,24 +252,38 @@ final class RecordingTests: XCTestCase {
             choice: .recorded,
             output: directory.appendingPathComponent("sound.mov")
         )
-        let exportedStart = try await soundStart(of: exported)
+        let exportedStart = try await firstTone(in: exported)
         XCTAssertEqual(try XCTUnwrap(exportedStart), recorded, accuracy: 0.1)
         let source = try await frames(of: result.videos[0], count: 60)
         let pictures = try await frames(of: exported, count: 60)
         XCTAssertEqual(pictures.count, source.count)
     }
 
-    private func soundStart(of url: URL) async throws -> Double? {
+    /// When the sound can be heard: the reader fills the time before it with silence.
+    private func firstTone(in url: URL) async throws -> Double? {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         let track = try XCTUnwrap(tracks.first)
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ])
         reader.add(output)
         XCTAssertTrue(reader.startReading())
         while let sample = output.copyNextSampleBuffer() {
-            if CMSampleBufferGetNumSamples(sample) > 0 {
-                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            let count = CMSampleBufferGetNumSamples(sample)
+            guard count > 0, let block = CMSampleBufferGetDataBuffer(sample) else { continue }
+            var samples = [Int16](repeating: 0, count: count)
+            let size = count * MemoryLayout<Int16>.size
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &samples)
+            if let first = samples.firstIndex(where: { abs(Int($0)) > 2000 }) {
+                return CMSampleBufferGetPresentationTimeStamp(sample).seconds + Double(first) / 48000
             }
         }
         return nil

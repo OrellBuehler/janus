@@ -3,18 +3,20 @@ import Testing
 
 /// Holds a track back while it is too far ahead of the other one, as an offline writer does.
 private struct HoldingWriter {
-    var lead = 1.0
+    /// How far the pictures may be ahead of the sound; negative when the sound has to be ahead.
+    var pictureLead = 1.0
+    var soundLead = 1.0
     private(set) var pictures: [Double] = []
     private(set) var sound: [Double] = []
     var picturesFinished = false
     var soundFinished = false
 
     var takesPicture: Bool {
-        soundFinished || (pictures.last ?? 0) - (sound.last ?? 0) < lead
+        soundFinished || (pictures.last ?? 0) - (sound.last ?? 0) < pictureLead
     }
 
     var takesSound: Bool {
-        picturesFinished || (sound.last ?? 0) - (pictures.last ?? 0) < lead
+        picturesFinished || (sound.last ?? 0) - (pictures.last ?? 0) < soundLead
     }
 
     mutating func append(picture time: Double) {
@@ -34,8 +36,12 @@ struct TrackFeedTests {
     }
 
     /// Nil when the writer waits for one side and the feed for the other.
-    private func export(_ pictures: [Double], _ sound: [Double]) -> HoldingWriter? {
-        var writer = HoldingWriter()
+    private func export(
+        _ pictures: [Double],
+        _ sound: [Double],
+        to writer: HoldingWriter
+    ) -> HoldingWriter? {
+        var writer = writer
         var nextPicture = 0
         var nextSound = 0
         for _ in 0 ..< 10000 {
@@ -69,9 +75,12 @@ struct TrackFeedTests {
 
     private func expectComplete(_ sound: [Double], pictures: [Double]? = nil) {
         let pictures = pictures ?? self.pictures
-        let writer = export(pictures, sound)
-        #expect(writer?.pictures == pictures)
-        #expect(writer?.sound == sound)
+        // The second one takes pictures only with five seconds of sound in hand: AVAssetWriter was seen to want that.
+        for writer in [HoldingWriter(), HoldingWriter(pictureLead: -5, soundLead: 8)] {
+            let result = export(pictures, sound, to: writer)
+            #expect(result?.pictures == pictures)
+            #expect(result?.sound == sound)
+        }
     }
 
     @Test func soundAsLongAsThePictures() {
