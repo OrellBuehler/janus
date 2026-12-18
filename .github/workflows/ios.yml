@@ -94,6 +94,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             ARCHS=arm64
 
+      # An app that claims the iPad needs iPad screenshots in App Store Connect.
+      - name: Check that the app is iPhone only
+        run: |
+          family=$(xcodebuild -showBuildSettings -project Janus.xcodeproj -target Janus -configuration Release \
+            | awk '$1 == "TARGETED_DEVICE_FAMILY" { print $3 }')
+          echo "TARGETED_DEVICE_FAMILY = $family"
+          test "$family" = 1
+
   # The simulator has no camera: the app runs on its synthetic frame source
   # there, so everything behind the capture session is tested here.
   ios-tests:
