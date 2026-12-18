@@ -1,14 +1,17 @@
 name: Store Screenshots
 
-# Builds the Debug app for the simulator and captures the App Store
-# screenshots in English and German from the synthetic camera. Run it by hand
-# and download the `store-screenshots` artifact.
+# Takes the App Store screenshots in English and German on a Pro Max simulator, with the photos of store/demo in
+# front of the cameras, and puts them into captioned images. Run it by hand and download the artifacts:
+# `store-images` goes to App Store Connect, `store-screenshots` holds the bare screens.
 on:
   workflow_dispatch:
+  # Also when the screenshots themselves change, so a broken one shows up on the pull request.
   pull_request:
     paths:
       - .github/workflows/store-screenshots.yml
-      - scripts/ios/store-screenshots.sh
+      - store/**
+      - JanusUITests/StoreScreenshots.swift
+      - Janus/Capture/DemoPictures.swift
 
 concurrency:
   group: store-screenshots-${{ github.ref }}
@@ -20,7 +23,7 @@ permissions:
 jobs:
   screenshots:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -48,25 +51,41 @@ jobs:
           fi
           echo "DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
 
-      - name: Build app
+      - name: Build the app and the UI tests
         run: |
-          xcodebuild build \
+          xcodebuild build-for-testing \
             -project Janus.xcodeproj \
             -scheme Janus \
             -destination "id=$DEVICE_ID" \
             -configuration Debug \
-            -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             ARCHS=arm64
 
-      - name: Boot simulator and install app
+      - name: Boot the simulator
+        timeout-minutes: 15
         run: |
           xcrun simctl boot "$DEVICE_ID"
           xcrun simctl bootstatus "$DEVICE_ID" -b
-          xcrun simctl install "$DEVICE_ID" build/DerivedData/Build/Products/Debug-iphonesimulator/Janus.app
+          xcrun simctl status_bar "$DEVICE_ID" override \
+            --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
 
-      - name: Capture screenshots
-        run: scripts/ios/store-screenshots.sh "$DEVICE_ID" "$RUNNER_TEMP/store-screenshots"
+      # xcodebuild hands TEST_RUNNER_ variables to the test without the prefix.
+      - name: Take the screenshots
+        env:
+          TEST_RUNNER_SCREENSHOTS_DIR: ${{ runner.temp }}/store-screenshots
+          TEST_RUNNER_DEMO_DIR: ${{ github.workspace }}/store/demo
+        run: |
+          xcodebuild test-without-building \
+            -project Janus.xcodeproj \
+            -scheme Janus \
+            -destination "id=$DEVICE_ID" \
+            -configuration Debug \
+            -parallel-testing-enabled NO \
+            -only-testing:JanusUITests/StoreScreenshots \
+            -resultBundlePath StoreScreenshots.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64
 
       - name: Upload screenshots
         if: always()
@@ -74,5 +93,42 @@ jobs:
         with:
           name: store-screenshots
           path: ${{ runner.temp }}/store-screenshots
-          retention-days: 14
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: store-screenshots-results
+          path: StoreScreenshots.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
+
+  images:
+    needs: screenshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download the screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: store-screenshots
+          path: ${{ runner.temp }}/store-screenshots
+
+      - name: Make the captioned images
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 store/captions.py "$RUNNER_TEMP/store-screenshots" "$RUNNER_TEMP/store-images"
+
+      - name: Upload images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: store-images
+          path: ${{ runner.temp }}/store-images
+          retention-days: 90
           if-no-files-found: error

@@ -911,17 +911,6 @@ final class CaptureViewController: UIViewController {
         })
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard !openedLaunchScreen else { return }
-        openedLaunchScreen = true
-        if AppEnvironment.value(after: "-screen") == "settings" {
-            openSettings()
-        }
-    }
-
-    private var openedLaunchScreen = false
-
     @objc private func openSettings() {
         let navigation = UINavigationController(rootViewController: SettingsViewController(engine: engine))
         present(navigation, animated: true)

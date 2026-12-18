@@ -295,6 +295,16 @@ final class LibraryViewController: UITableViewController {
 private enum LibraryThumbnailLoader {
     static let side = 360
 
+    /// Pictures are decoded one at a time on a queue of their own: a decoder that waits for other threads must not
+    /// hold the threads of Swift concurrency (a software HEVC decoder hung the whole pool that way).
+    private static let queue = DispatchQueue(label: "ch.orellbuehler.janus.thumbnails", qos: .utility)
+
+    private static func decode<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
     static func thumbnail(for item: LibraryItem) async -> UIImage? {
         if let url = item.sidecar, let image = await composed(item: item, sidecarURL: url) {
             return image
@@ -310,17 +320,17 @@ private enum LibraryThumbnailLoader {
     private static func composed(item: LibraryItem, sidecarURL: URL) async -> UIImage? {
         guard let data = try? Data(contentsOf: sidecarURL), let sidecar = try? Sidecar.decode(data) else { return nil }
         let pictures: SourcePictures = if item.kind == .photo {
-            await Task.detached(priority: .utility) {
+            await decode {
                 SourcePictures.photos(sidecar: sidecar, directory: item.directory, maxPixels: side * 2)
-            }.value
+            }
         } else {
             await SourcePictures.videoFrames(sidecar: sidecar, directory: item.directory, seconds: 0.3, maxPixels: side)
         }
         let layout = sidecar.timeline.layout(at: item.kind == .photo ? 0 : 0.3)
         let width = sidecar.canvas.isPortrait ? side * 3 / 4 : side
-        let image = await Task.detached(priority: .utility) {
+        let image = await decode {
             Unchecked(pictures.composed(layout: layout, sidecar: sidecar, width: width))
-        }.value
+        }
         return image.value.map { UIImage(cgImage: $0) }
     }
 
@@ -339,11 +349,10 @@ private enum LibraryThumbnailLoader {
     static func photo(url: URL) async -> UIImage? {
         let path = url.path
         let size = CGSize(width: side, height: side)
-        let task = Task.detached(priority: .utility) { () -> UIImage? in
+        return await decode { () -> UIImage? in
             guard let image = UIImage(contentsOfFile: path) else { return nil }
             return image.preparingThumbnail(of: size)
         }
-        return await task.value
     }
 
     static func full(url: URL) async -> UIImage? {
