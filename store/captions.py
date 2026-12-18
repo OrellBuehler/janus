@@ -78,16 +78,18 @@ def background(scene):
     return Image.blend(vivid.resize(SIZE, Image.BICUBIC), Image.new("RGB", SIZE, NIGHT), 0.6)
 
 
-def phone(shot):
-    width, height = SCREEN_WIDTH, round(SCREEN_WIDTH * shot.height / shot.width)
-    body = Image.new("RGB", (width + 2 * BEZEL, height + 2 * BEZEL), "#3A3F4A")
-    inner = (body.width - 6, body.height - 6)
-    body.paste(Image.new("RGB", inner, "#050608"), (3, 3), rounded(inner, SCREEN_RADIUS + BEZEL - 3))
-    body.paste(shot.resize((width, height), Image.LANCZOS), (BEZEL, BEZEL), rounded((width, height), SCREEN_RADIUS))
+def phone(shot, width=SCREEN_WIDTH):
+    k = width / SCREEN_WIDTH
+    bezel, radius, rim = round(BEZEL * k), round(SCREEN_RADIUS * k), max(2, round(3 * k))
+    height = round(width * shot.height / shot.width)
+    body = Image.new("RGB", (width + 2 * bezel, height + 2 * bezel), "#3A3F4A")
+    inner = (body.width - 2 * rim, body.height - 2 * rim)
+    body.paste(Image.new("RGB", inner, "#050608"), (rim, rim), rounded(inner, radius + bezel - rim))
+    body.paste(shot.resize((width, height), Image.LANCZOS), (bezel, bezel), rounded((width, height), radius))
     island = (round(width * 0.285), round(width * 0.084))
-    x, y = (body.width - island[0]) // 2, BEZEL + round(width * 0.032)
+    x, y = (body.width - island[0]) // 2, bezel + round(width * 0.032)
     ImageDraw.Draw(body).rounded_rectangle((x, y, x + island[0], y + island[1]), island[1] / 2, fill="#000000")
-    return body, rounded(body.size, SCREEN_RADIUS + BEZEL)
+    return body, rounded(body.size, radius + bezel)
 
 
 def slide(shot, scene, headline, subline):

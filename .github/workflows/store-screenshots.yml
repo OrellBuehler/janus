@@ -124,6 +124,7 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow
           python3 store/captions.py "$RUNNER_TEMP/store-screenshots" "$RUNNER_TEMP/store-images"
+          python3 store/artwork.py "$RUNNER_TEMP/store-screenshots" "$RUNNER_TEMP/store-images"
 
       - name: Upload images
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
