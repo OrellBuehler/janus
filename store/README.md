@@ -16,6 +16,16 @@ gh run download <run id> -n store-screenshots -D store-screenshots    # the bare
 python3 store/captions.py store-screenshots store-images
 ```
 
+## Header and search results
+
+The product page has two more images, under **Header and Search Results** in App Store Connect: the header (3840 x 1646) and the search results image (3840 x 2560). `artwork.py` draws both for each language from the same screenshots: mark and name, the headline of the first screenshot and three phones on Paper. The workflow puts them into `store-images` next to the screenshots, as `<language>/header.png` and `search.png`; without a simulator:
+
+```bash
+python3 store/artwork.py store-screenshots store-images
+```
+
+Every device crops them differently. What matters stays in the safe area that all of them show: 1646 x 661 in the middle of the header, 2168 x 1030 in the middle of the search results image. The text stands in it, and so does the top half of the large phone.
+
 ## Demo photos
 
 Each folder in `demo/` is a scene: `back.jpg` is what the back camera sees, `front.jpg` what the front camera sees, both upright in 1080 x 1920. To show other pictures, replace the files. Side by side and stacked layouts show only the middle, so the subject belongs there.
