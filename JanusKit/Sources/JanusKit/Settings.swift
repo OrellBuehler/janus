@@ -192,6 +192,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var level: Bool
     public var volumeButtons: VolumeButtonAction
     public var selfTimer: SelfTimer
+    public var sound: SoundSource
 
     public init(
         dual: CaptureSettings = .auto,
@@ -212,7 +213,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         grid: Bool = false,
         level: Bool = false,
         volumeButtons: VolumeButtonAction = .video,
-        selfTimer: SelfTimer = .off
+        selfTimer: SelfTimer = .off,
+        sound: SoundSource = .everything
     ) {
         self.dual = dual
         self.single = single
@@ -233,12 +235,13 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.level = level
         self.volumeButtons = volumeButtons
         self.selfTimer = selfTimer
+        self.sound = sound
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
         case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera, deleteFromPhotos
-        case grid, level, volumeButtons, selfTimer
+        case grid, level, volumeButtons, selfTimer, sound
     }
 
     public init(from decoder: Decoder) throws {
@@ -262,6 +265,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         level = (try? container.decodeIfPresent(Bool.self, forKey: .level)) ?? false
         volumeButtons = (try? container.decodeIfPresent(VolumeButtonAction.self, forKey: .volumeButtons)) ?? .video
         selfTimer = (try? container.decodeIfPresent(SelfTimer.self, forKey: .selfTimer)) ?? .off
+        sound = (try? container.decodeIfPresent(SoundSource.self, forKey: .sound)) ?? .everything
     }
 
     public var showsOneCameraTwice: Bool {

@@ -89,6 +89,7 @@ struct AppSettingsTests {
         #expect(!settings.level)
         #expect(settings.volumeButtons == .video)
         #expect(settings.selfTimer == .off)
+        #expect(settings.sound == .everything)
     }
 
     @Test func captureSettingsAreKeptPerMode() {
@@ -193,6 +194,29 @@ struct VideoQualityTests {
         #expect(try decode() == .standard)
         object["videoQuality"] = nil
         #expect(try decode() == .standard)
+    }
+}
+
+struct SoundSourceTests {
+    @Test func rawValuesAreStable() {
+        #expect(SoundSource.allCases.map(\.rawValue) == ["everything", "frontAndBack"])
+        #expect(SoundMix.allCases.map(\.rawValue) == ["follow", "front", "back", "both"])
+    }
+
+    @Test func missingOrUnknownStoredValuesMeanEverything() throws {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings(sound: .frontAndBack)))
+                as? [String: Any]
+        )
+        func decode() throws -> SoundSource {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            return try JSONDecoder().decode(AppSettings.self, from: data).sound
+        }
+        #expect(try decode() == .frontAndBack)
+        object["sound"] = "surround"
+        #expect(try decode() == .everything)
+        object["sound"] = nil
+        #expect(try decode() == .everything)
     }
 }
 

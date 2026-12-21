@@ -465,6 +465,53 @@ struct SidecarSecondSourceTests {
     }
 }
 
+struct SidecarSoundTests {
+    private func sidecar(sound: SoundSource?, mix: SoundMix? = nil, oneFile: Bool = false) -> Sidecar {
+        let back = "REC_0001_back.mov"
+        return Sidecar(
+            canvas: Canvas(width: 1080, height: 1920),
+            dynamicRange: .sdr,
+            frameRate: 30,
+            files: SidecarFiles(back: back, front: oneFile ? back : "REC_0001_front.mov"),
+            layoutEvents: [],
+            sound: sound,
+            soundMix: mix
+        )
+    }
+
+    @Test func olderRecordingsHaveOneSound() throws {
+        let old = try decodeSidecar(sidecarJSON())
+        #expect(old.sound == nil)
+        #expect(old.soundMix == nil)
+        #expect(!old.hasSideSounds)
+        let root = try jsonObject(makeSidecar().encoded())
+        #expect(root["sound"] == nil)
+        #expect(root["soundMix"] == nil)
+    }
+
+    @Test func eachSideIsInItsOwnFile() throws {
+        let both = sidecar(sound: .frontAndBack, mix: .front)
+        let decoded = try Sidecar.decode(both.encoded())
+        #expect(decoded == both)
+        #expect(decoded.hasSideSounds)
+        #expect(decoded.soundFile(of: .back) == "REC_0001_back.mov")
+        #expect(decoded.soundFile(of: .front) == "REC_0001_front.mov")
+        #expect(!sidecar(sound: .everything).hasSideSounds)
+        #expect(!sidecar(sound: .frontAndBack, oneFile: true).hasSideSounds)
+        #expect(Sidecar.currentVersion == 1)
+    }
+
+    @Test func unknownSoundValuesAreIgnored() throws {
+        let json = sidecarJSON().replacingOccurrences(
+            of: "\"files\"",
+            with: "\"sound\": \"surround\", \"soundMix\": \"loudest\", \"files\""
+        )
+        let decoded = try decodeSidecar(json)
+        #expect(decoded.sound == nil)
+        #expect(decoded.soundMix == nil)
+    }
+}
+
 struct OneFileSidecarTests {
     @Test func oneCameraShownTwiceIsOneFileAndCanBeMirroredTwice() throws {
         let sidecar = Sidecar(
