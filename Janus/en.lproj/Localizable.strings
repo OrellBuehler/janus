@@ -158,6 +158,11 @@
 "editor.reset" = "Original";
 "editor.reset.message" = "Back to the layout as it was recorded? Your changes are lost.";
 "editor.reset.confirm" = "Use the recorded layout";
+"editor.sound" = "Sound";
+"editor.sound.follow" = "Follows the large picture";
+"editor.sound.front" = "Front";
+"editor.sound.back" = "Back";
+"editor.sound.both" = "Both equally";
 "editor.export.video" = "Export video";
 "editor.export.photo" = "Export photo";
 "editor.exporting" = "Exporting…";

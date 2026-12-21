@@ -9,6 +9,7 @@ final class EditorViewController: UIViewController {
     private let item: LibraryItem
     private var sidecar: Sidecar?
     private var timeline = LayoutTimeline(.preset(.pip))
+    private var soundMix = SoundMix.follow
     private var video: EditorVideo?
     private var photo: EditorPhoto?
 
@@ -26,6 +27,7 @@ final class EditorViewController: UIViewController {
     private let swapButton = UIButton(type: .system)
     private let everywhereButton = UIButton(type: .system)
     private let resetButton = UIButton(type: .system)
+    private let soundButton = UIButton(type: .system)
     private let hintLabel = UILabel()
     private let exportButton = UIButton(configuration: .filled())
     private let progressView = UIProgressView(progressViewStyle: .default)
@@ -59,6 +61,7 @@ final class EditorViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         if let sidecar {
             timeline = sidecar.timeline
+            soundMix = sidecar.soundMix ?? .follow
         }
     }
 
@@ -69,6 +72,11 @@ final class EditorViewController: UIViewController {
 
     private var isVideo: Bool {
         item.kind == .video
+    }
+
+    /// A video with front and back sound, which the editor can choose between.
+    private var hasSideSounds: Bool {
+        isVideo && sidecar?.hasSideSounds == true
     }
 
     private var canvas: Canvas {
@@ -250,6 +258,10 @@ final class EditorViewController: UIViewController {
             timeline.changeTimes.map { video.duration > 0 ? $0 / video.duration : 0 }
         } ?? []
         everywhereButton.isEnabled = !timeline.isSingle
+        if hasSideSounds {
+            video?.setSound(SoundCurve(timeline: timeline, mix: soundMix))
+            soundButton.accessibilityValue = L10n.tr("editor.sound.\(soundMix.rawValue)")
+        }
         resetButton.isEnabled = sidecar.map { timeline != $0.recordedTimeline } ?? false
         clearStatus()
         updateHint()
@@ -267,8 +279,10 @@ final class EditorViewController: UIViewController {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(save), object: nil)
         guard var sidecar, let url = item.sidecar else { return }
         let edited: [LayoutEvent]? = timeline == sidecar.recordedTimeline ? nil : timeline.events
-        guard edited != sidecar.editedEvents else { return }
+        let mix: SoundMix? = hasSideSounds && soundMix != .follow ? soundMix : nil
+        guard edited != sidecar.editedEvents || mix != sidecar.soundMix else { return }
         sidecar.editedEvents = edited
+        sidecar.soundMix = mix
         do {
             try sidecar.encoded().write(to: url, options: .atomic)
             self.sidecar = sidecar
@@ -344,6 +358,26 @@ final class EditorViewController: UIViewController {
         }
         reset.accessibilityIdentifier = "editor.reset.confirm"
         return UIMenu(title: L10n.tr("editor.reset.message"), children: [reset])
+    }
+
+    private func soundMenu() -> UIMenu {
+        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.soundMenuItems() ?? [])
+        }])
+    }
+
+    private func soundMenuItems() -> [UIMenuElement] {
+        SoundMix.allCases.map { mix in
+            let action = UIAction(title: L10n.tr("editor.sound.\(mix.rawValue)")) { [weak self] _ in
+                guard let self else { return }
+                soundMix = mix
+                refresh()
+                scheduleSave()
+            }
+            action.accessibilityIdentifier = "editor.sound.\(mix.rawValue)"
+            action.state = soundMix == mix ? .on : .off
+            return action
+        }
     }
 
     private func setChoosingSection(_ choosing: Bool) {
@@ -765,6 +799,9 @@ final class EditorViewController: UIViewController {
             return attributes
         }
         configuration.cornerStyle = .large
+        // Five tools in a row leave each little room.
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 2)
+        configuration.titleLineBreakMode = .byTruncatingTail
         button.configuration = configuration
         button.accessibilityIdentifier = identifier
     }
@@ -854,6 +891,16 @@ final class EditorViewController: UIViewController {
         )
         resetButton.showsMenuAsPrimaryAction = true
         resetButton.menu = resetMenu()
+        configureTool(
+            soundButton,
+            symbol: "speaker.wave.2",
+            title: L10n.tr("editor.sound"),
+            identifier: "editor.sound"
+        )
+        soundButton.accessibilityLabel = L10n.tr("editor.sound")
+        soundButton.showsMenuAsPrimaryAction = true
+        soundButton.menu = soundMenu()
+        soundButton.isHidden = !hasSideSounds
 
         hintLabel.font = .preferredFont(forTextStyle: .footnote)
         hintLabel.adjustsFontForContentSizeCategory = true
@@ -893,7 +940,9 @@ final class EditorViewController: UIViewController {
     }
 
     private func buildLayout() {
-        let tools = UIStackView(arrangedSubviews: [layoutButton, swapButton, everywhereButton, resetButton])
+        let tools = UIStackView(arrangedSubviews: [
+            layoutButton, swapButton, everywhereButton, soundButton, resetButton,
+        ])
         tools.axis = .horizontal
         tools.distribution = .fillEqually
         tools.spacing = 8

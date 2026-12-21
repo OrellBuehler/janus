@@ -158,6 +158,11 @@
 "editor.reset" = "Original";
 "editor.reset.message" = "Zurück zum Layout der Aufnahme? Deine Änderungen gehen verloren.";
 "editor.reset.confirm" = "Layout der Aufnahme verwenden";
+"editor.sound" = "Ton";
+"editor.sound.follow" = "Folgt dem grossen Bild";
+"editor.sound.front" = "Vorne";
+"editor.sound.back" = "Hinten";
+"editor.sound.both" = "Beide gleich";
 "editor.export.video" = "Video exportieren";
 "editor.export.photo" = "Foto exportieren";
 "editor.exporting" = "Exportiere…";
