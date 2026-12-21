@@ -59,13 +59,21 @@ enum Recompositor {
         ]
         var tracks: [CameraPosition: AVAssetTrack] = [:]
         var turns: [CameraPosition: Int] = [:]
+        // The aspects of the upright pictures.
+        var aspects: [CameraPosition: Double] = [:]
         for (camera, asset) in assets {
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                 throw RecompositorError.missingTrack
             }
             tracks[camera] = track
             turns[camera] = try await Recompositor.turns(from: track.load(.preferredTransform))
+            let size = try await track.load(.naturalSize)
+            if size.width > 0, size.height > 0 {
+                let isTurned = turns[camera, default: 0] % 2 != 0
+                aspects[camera] = Double(isTurned ? size.height / size.width : size.width / size.height)
+            }
         }
+        let faces = FacePaths(sidecar)
         guard
             let backAsset = assets[.back], let frontAsset = assets[.front],
             let backTrack = tracks[.back], let frontTrack = tracks[.front]
@@ -219,7 +227,11 @@ enum Recompositor {
                         buffers[.front] = frontBuffer
                     }
                     var request = RenderRequest(
-                        layout: timeline.layout(at: time.seconds),
+                        layout: faces.resolve(
+                            timeline.layout(at: time.seconds),
+                            at: time.seconds,
+                            canvasAspect: sidecar.canvas.aspect
+                        ) { aspects[$0] },
                         buffers: buffers,
                         sidecar: sidecar,
                         turns: turns

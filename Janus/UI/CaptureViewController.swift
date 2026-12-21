@@ -209,7 +209,9 @@ final class CaptureViewController: UIViewController {
         previewView.translatesAutoresizingMaskIntoConstraints = false
         previewView.isAccessibilityElement = true
         previewView.accessibilityIdentifier = "capture.preview"
-        if !AppEnvironment.isUITest {
+        if AppEnvironment.isUITest {
+            previewView.valueProvider = { [weak self] in self?.layoutValue ?? "" }
+        } else {
             // VoiceOver cannot double-tap or hold the preview: the same actions by name.
             previewView.accessibilityLabel = L10n.tr("capture.preview")
             previewView.accessibilityCustomActions = [
@@ -255,6 +257,7 @@ final class CaptureViewController: UIViewController {
         view.insertSubview(sectionOutline, aboveSubview: previewView)
         sectionBar.isHidden = true
         sectionBar.onSelect = { [weak self] position in self?.showSection(position) }
+        sectionBar.onFollow = { [weak self] in self?.update { $0.setFollowsFace(!$0.followsFace) } }
         sectionBar.onDone = { [weak self] in self?.setChoosingSection(false) }
         view.insertSubview(sectionBar, aboveSubview: sectionOutline)
     }
@@ -275,7 +278,9 @@ final class CaptureViewController: UIViewController {
         guard let aspect = sourceAspect(for: camera) else { return }
         let canvasAspect = snapshot.canvas.aspect
         let mirrored = isMirrored(camera)
+        let shown = shownLayout
         update {
+            $0.takeSection(paneAt: index, from: shown)
             $0.setCropSection(
                 position,
                 paneAt: index,
@@ -286,9 +291,17 @@ final class CaptureViewController: UIViewController {
         }
     }
 
+    /// The layout as the preview draws it: with the section of a picture that follows a face.
+    private var shownLayout: LayoutState {
+        let layout = engine.layout
+        guard let index = layout.followingPane, let aspect = sourceAspect(for: layout.panes[index].camera)
+        else { return layout }
+        return layout.following(engine.faceAim, canvasAspect: snapshot.canvas.aspect, sourceAspect: aspect)
+    }
+
     /// The outline lies on the small picture, the buttons beside it on the side with more room.
     private func layoutSectionControls() {
-        let layout = engine.layout
+        let layout = shownLayout
         guard isChoosingSection, snapshot.mode == .dual, let index = layout.pipIndex else {
             isChoosingSection = false
             sectionOutline.isHidden = true
@@ -313,7 +326,7 @@ final class CaptureViewController: UIViewController {
             pane.cropAxis(canvasAspect: snapshot.canvas.aspect, sourceAspect: aspect)
         }
         sectionBar.isHidden = false
-        sectionBar.show(axis: axis, quarterTurns: mapping.quarterTurns)
+        sectionBar.show(axis: axis, quarterTurns: mapping.quarterTurns, follows: layout.followsFace)
         let half = SectionBar.size.height / 2
         let above = frame.minY - 12 - half
         let below = frame.maxY + 12 + half
@@ -1113,15 +1126,17 @@ final class CaptureViewController: UIViewController {
         layoutPiPHandle()
         layoutReticle()
         layoutGrid()
-        guard AppEnvironment.isUITest else {
-            previewView.accessibilityValue = switch engine.layout.preset {
-            case .pip: L10n.tr("capture.layout.pip")
-            case .sideBySide: L10n.tr("capture.layout.sideBySide")
-            case .topBottom: L10n.tr("capture.layout.topBottom")
-            }
-            return
+        guard !AppEnvironment.isUITest else { return }
+        previewView.accessibilityValue = switch engine.layout.preset {
+        case .pip: L10n.tr("capture.layout.pip")
+        case .sideBySide: L10n.tr("capture.layout.sideBySide")
+        case .topBottom: L10n.tr("capture.layout.topBottom")
         }
-        let layout = engine.layout
+    }
+
+    /// What UI tests read from the preview: every picture as it is drawn.
+    private var layoutValue: String {
+        let layout = shownLayout
         let frames = layout.panes.map { pane in
             String(
                 format: "%@:%.3f,%.3f,%.3f,%.3f,%.2f,%.3f,%.3f",
@@ -1135,8 +1150,7 @@ final class CaptureViewController: UIViewController {
                 pane.cropCenter.y
             )
         }
-        previewView.accessibilityValue = ([layout.preset.rawValue, layout.primary.rawValue] + frames)
-            .joined(separator: "|")
+        return ([layout.preset.rawValue, layout.primary.rawValue] + frames).joined(separator: "|")
     }
 
     private func show(_ notice: EngineNotice) {
@@ -1574,7 +1588,12 @@ final class CaptureViewController: UIViewController {
             ))
             let point = canvasPoint(recognizer)
             let canvasAspect = snapshot.canvas.aspect
+            let shown = shownLayout
             update { layout in
+                // A section dragged by hand starts from where the face had it.
+                if case let .crop(index) = drag {
+                    layout.takeSection(paneAt: index, from: shown)
+                }
                 layout.apply(
                     drag,
                     delta: delta,
@@ -1702,10 +1721,11 @@ final class CaptureViewController: UIViewController {
         ]
         let aspect = snapshot.canvas.aspect
         let style = SettingsStore.shared.settings.pipStyle
+        let followsFace = SettingsStore.shared.settings.followFace
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
                 self?.setChoosingLayout(false)
-                self?.update { $0.choose(preset, style: style, canvasAspect: aspect) }
+                self?.update { $0.choose(preset, style: style, followsFace: followsFace, canvasAspect: aspect) }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
             sheet.addAction(action)
@@ -1719,7 +1739,15 @@ final class CaptureViewController: UIViewController {
         for (key, identifier, shape) in shapes {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
                 self?.setChoosingLayout(false)
-                self?.update { $0.choosePiPShape(shape, style: style, canvasAspect: aspect, insets: insets) }
+                self?.update {
+                    $0.choosePiPShape(
+                        shape,
+                        style: style,
+                        followsFace: followsFace,
+                        canvasAspect: aspect,
+                        insets: insets
+                    )
+                }
             }
             action.accessibilityIdentifier = identifier
             sheet.addAction(action)

@@ -13,6 +13,13 @@ final class PreviewView: UIView {
     }
 
     private var range: DynamicRange?
+    /// Asked for on each read, for UI tests: a picture that follows a face moves without anything else changing.
+    var valueProvider: (() -> String)?
+
+    override var accessibilityValue: String? {
+        get { valueProvider?() ?? super.accessibilityValue }
+        set { super.accessibilityValue = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

@@ -1,5 +1,7 @@
 "app.name" = "Janus";
 "common.cancel" = "Cancel";
+"common.on" = "On";
+"common.off" = "Off";
 "capture.library" = "Library";
 "capture.photo" = "Take photo";
 "capture.record" = "Record";
@@ -140,6 +142,7 @@
 "capture.section.left" = "Show the left side";
 "capture.section.right" = "Show the right side";
 "capture.section.done" = "Done";
+"capture.section.face" = "Follow the face";
 "settings.saveMode.clean" = "Video without small picture";
 "settings.saving.footer.same" = "The video without the small picture keeps the full camera image, so you can add the small picture later in the Library.";
 "library.kind.video.clean" = "Video, without small picture";
@@ -168,6 +171,9 @@
 "editor.exporting" = "Exporting…";
 "editor.exported" = "Exported";
 "editor.failed" = "The export failed. Please try again.";
+"editor.face.analysing" = "Looking for faces… %ld %%";
+"editor.face.none" = "No face found.";
+"editor.face.failed" = "Looking for faces did not work.";
 "editor.hint.video" = "Drag, pinch or tap the small picture, also while it plays.";
 "editor.hint.marks" = "A change applies from one mark to the next.";
 "editor.hint.playing" = "Your changes are recorded while the video plays.";

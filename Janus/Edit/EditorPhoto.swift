@@ -27,6 +27,11 @@ final class EditorPhoto {
         pictures.aspect(of: camera)
     }
 
+    /// The upright picture of a camera, once loaded.
+    func picture(of camera: CameraPosition) -> CIImage? {
+        pictures.images[camera]
+    }
+
     func load(maxPixels: Int) async {
         let sidecar = sidecar
         let directory = directory

@@ -1,5 +1,7 @@
 "app.name" = "Janus";
 "common.cancel" = "Abbrechen";
+"common.on" = "Ein";
+"common.off" = "Aus";
 "capture.library" = "Bibliothek";
 "capture.photo" = "Foto aufnehmen";
 "capture.record" = "Aufnahme starten";
@@ -140,6 +142,7 @@
 "capture.section.left" = "Linke Seite zeigen";
 "capture.section.right" = "Rechte Seite zeigen";
 "capture.section.done" = "Fertig";
+"capture.section.face" = "Gesicht folgen";
 "settings.saveMode.clean" = "Video ohne kleines Bild";
 "settings.saving.footer.same" = "Das Video ohne kleines Bild behält das ganze Kamerabild, damit du das kleine Bild später in der Bibliothek hinzufügen kannst.";
 "library.kind.video.clean" = "Video, ohne kleines Bild";
@@ -168,6 +171,9 @@
 "editor.exporting" = "Exportiere…";
 "editor.exported" = "Exportiert";
 "editor.failed" = "Der Export ist fehlgeschlagen. Versuche es noch einmal.";
+"editor.face.analysing" = "Gesichter werden gesucht… %ld %%";
+"editor.face.none" = "Kein Gesicht gefunden.";
+"editor.face.failed" = "Die Gesichtssuche hat nicht geklappt.";
 "editor.hint.video" = "Bild ziehen, zoomen oder antippen, auch beim Abspielen.";
 "editor.hint.marks" = "Eine Änderung gilt von einer Marke bis zur nächsten.";
 "editor.hint.playing" = "Deine Änderungen werden beim Abspielen aufgezeichnet.";

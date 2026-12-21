@@ -1,15 +1,18 @@
 import JanusKit
 import UIKit
 
-/// The buttons shown while choosing what the small picture shows: its ends, its middle, and done.
+/// The buttons shown while choosing what the small picture shows: its ends, its middle, following the face in it,
+/// and done.
 final class SectionBar: UIView {
-    static let size = CGSize(width: 4 * 44 + 3 * 10, height: 44)
+    static let size = CGSize(width: 5 * 44 + 4 * 10, height: 44)
 
     var onSelect: ((Double) -> Void)?
+    var onFollow: (() -> Void)?
     var onDone: (() -> Void)?
 
     private let stack = UIStackView()
     private var sections: [UIButton] = []
+    private var follow: UIButton?
     private var axis: CropAxis?
 
     override init(frame: CGRect) {
@@ -27,12 +30,17 @@ final class SectionBar: UIView {
             button.addAction(UIAction { [weak self] _ in self?.onSelect?(position) }, for: .touchUpInside)
             sections.append(button)
         }
+        let follow = makeButton(identifier: "capture.section.face")
+        follow.configuration?.image = Self.image("face.dashed")
+        follow.accessibilityLabel = L10n.tr("capture.section.face")
+        follow.addAction(UIAction { [weak self] _ in self?.onFollow?() }, for: .touchUpInside)
+        self.follow = follow
         let done = makeButton(identifier: "capture.section.done")
         done.configuration?.image = Self.image("checkmark")
         done.configuration?.baseForegroundColor = .systemYellow
         done.accessibilityLabel = L10n.tr("capture.section.done")
         done.addAction(UIAction { [weak self] _ in self?.onDone?() }, for: .touchUpInside)
-        show(axis: .vertical, quarterTurns: 0)
+        show(axis: .vertical, quarterTurns: 0, follows: false)
     }
 
     @available(*, unavailable)
@@ -42,7 +50,9 @@ final class SectionBar: UIView {
 
     /// Without an axis the picture shows everything and there is no section to jump to. The symbols turn with the
     /// canvas, like the picture on the screen.
-    func show(axis: CropAxis?, quarterTurns: Int) {
+    func show(axis: CropAxis?, quarterTurns: Int, follows: Bool) {
+        follow?.configuration?.baseForegroundColor = follows ? .systemYellow : .white
+        follow?.accessibilityValue = L10n.tr(follows ? "common.on" : "common.off")
         if axis != self.axis {
             self.axis = axis
             let symbols: [(String, String)] = axis == .horizontal
