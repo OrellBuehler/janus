@@ -114,6 +114,12 @@ public enum SecondSource: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// What a press of a volume button, Camera Control or the Action button does.
+public enum VolumeButtonAction: String, Codable, CaseIterable, Sendable {
+    case video
+    case photo
+}
+
 public struct CaptureSettings: Codable, Hashable, Sendable {
     public var resolution: ResolutionSetting
     public var frameRate: FrameRateSetting
@@ -175,6 +181,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var sameCamera: CameraPosition
     /// Deleting a recording in the library also deletes the copies it saved to Photos.
     public var deleteFromPhotos: Bool
+    /// Lines of thirds and a level over the preview; neither shows in what is recorded.
+    public var grid: Bool
+    public var level: Bool
+    public var volumeButtons: VolumeButtonAction
+    public var selfTimer: SelfTimer
 
     public init(
         dual: CaptureSettings = .auto,
@@ -191,7 +202,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
         pipStyle: PiPStyle = PiPStyle(),
         videoQuality: VideoQuality = .standard,
         sameCamera: CameraPosition = .back,
-        deleteFromPhotos: Bool = false
+        deleteFromPhotos: Bool = false,
+        grid: Bool = false,
+        level: Bool = false,
+        volumeButtons: VolumeButtonAction = .video,
+        selfTimer: SelfTimer = .off
     ) {
         self.dual = dual
         self.single = single
@@ -208,11 +223,16 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.videoQuality = videoQuality
         self.sameCamera = sameCamera
         self.deleteFromPhotos = deleteFromPhotos
+        self.grid = grid
+        self.level = level
+        self.volumeButtons = volumeButtons
+        self.selfTimer = selfTimer
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
         case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera, deleteFromPhotos
+        case grid, level, volumeButtons, selfTimer
     }
 
     public init(from decoder: Decoder) throws {
@@ -232,6 +252,10 @@ public struct AppSettings: Codable, Hashable, Sendable {
         videoQuality = (try? container.decodeIfPresent(VideoQuality.self, forKey: .videoQuality)) ?? .standard
         sameCamera = (try? container.decodeIfPresent(CameraPosition.self, forKey: .sameCamera)) ?? .back
         deleteFromPhotos = (try? container.decodeIfPresent(Bool.self, forKey: .deleteFromPhotos)) ?? false
+        grid = (try? container.decodeIfPresent(Bool.self, forKey: .grid)) ?? false
+        level = (try? container.decodeIfPresent(Bool.self, forKey: .level)) ?? false
+        volumeButtons = (try? container.decodeIfPresent(VolumeButtonAction.self, forKey: .volumeButtons)) ?? .video
+        selfTimer = (try? container.decodeIfPresent(SelfTimer.self, forKey: .selfTimer)) ?? .off
     }
 
     public var showsOneCameraTwice: Bool {

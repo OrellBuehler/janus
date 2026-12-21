@@ -85,6 +85,10 @@ struct AppSettingsTests {
         #expect(settings.defaultLayout == .pip)
         #expect(settings.mirrorFront)
         #expect(!settings.deleteFromPhotos)
+        #expect(!settings.grid)
+        #expect(!settings.level)
+        #expect(settings.volumeButtons == .video)
+        #expect(settings.selfTimer == .off)
     }
 
     @Test func captureSettingsAreKeptPerMode() {
@@ -116,6 +120,38 @@ struct AppSettingsTests {
         settings.single = CaptureSettings(resolution: .uhd4k)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
         #expect(decoded == settings)
+    }
+}
+
+struct ViewfinderSettingsTests {
+    @Test func rawValuesAreStable() {
+        #expect(VolumeButtonAction.allCases.map(\.rawValue) == ["video", "photo"])
+        #expect(SelfTimer.allCases.map(\.rawValue) == [0, 3, 10])
+    }
+
+    @Test func roundTripsThroughJSON() throws {
+        let settings = AppSettings(grid: true, level: true, volumeButtons: .photo, selfTimer: .ten)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded == settings)
+    }
+
+    @Test func settingsStoredBeforeThemAndUnknownValuesMeanTheDefaults() throws {
+        let stored = AppSettings(grid: true, level: true, volumeButtons: .photo, selfTimer: .three)
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(stored)) as? [String: Any]
+        )
+        func decode() throws -> AppSettings {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            return try JSONDecoder().decode(AppSettings.self, from: data)
+        }
+        object["volumeButtons"] = "zoom"
+        object["selfTimer"] = 5
+        #expect(try decode().volumeButtons == .video)
+        #expect(try decode().selfTimer == .off)
+        for key in ["grid", "level", "volumeButtons", "selfTimer"] {
+            object[key] = nil
+        }
+        #expect(try decode() == AppSettings())
     }
 }
 
