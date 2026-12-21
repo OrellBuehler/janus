@@ -269,7 +269,8 @@ struct EditorComposition: @unchecked Sendable {
             aspects[.front] = aspects[.back]
         }
         // With one sound both files carry it: the back file's is played.
-        for (side, asset) in [(CameraPosition.back, backAsset), (.front, frontAsset)] {
+        let sources: [(CameraPosition, AVURLAsset?)] = [(.back, backAsset), (.front, frontAsset)]
+        for (side, asset) in sources {
             guard let asset, side == .back || sidecar.hasSideSounds,
                   let audio = try await asset.loadTracks(withMediaType: .audio).first,
                   let track = try await insert(audio, into: composition, type: .audio)
@@ -315,7 +316,7 @@ struct EditorComposition: @unchecked Sendable {
     static func audioMix(_ curve: SoundCurve, tracks: [CameraPosition: CMPersistentTrackID]) -> AVAudioMix {
         let rate = CMTimeScale(SoundBlock.sampleRate)
         let mix = AVMutableAudioMix()
-        mix.inputParameters = tracks.map { side, track in
+        mix.inputParameters = tracks.map { side, track -> AVAudioMixInputParameters in
             let parameters = AVMutableAudioMixInputParameters()
             parameters.trackID = track
             parameters.setVolume(Float(curve.initial[side]), at: .zero)

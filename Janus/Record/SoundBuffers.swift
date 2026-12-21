@@ -95,7 +95,7 @@ enum SoundBuffers {
                 CMBlockBufferReplaceDataBytes(with: $0, blockBuffer: data, offsetIntoDestination: 0, dataLength: size)
             }
         }
-        guard copied == kCMBlockBufferNoErr else { return nil }
+        guard copied == noErr else { return nil }
         var buffer: CMSampleBuffer?
         CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault,

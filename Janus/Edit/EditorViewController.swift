@@ -367,7 +367,7 @@ final class EditorViewController: UIViewController {
     }
 
     private func soundMenuItems() -> [UIMenuElement] {
-        SoundMix.allCases.map { mix in
+        SoundMix.allCases.map { mix -> UIMenuElement in
             let action = UIAction(title: L10n.tr("editor.sound.\(mix.rawValue)")) { [weak self] _ in
                 guard let self else { return }
                 soundMix = mix

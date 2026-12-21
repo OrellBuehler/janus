@@ -473,7 +473,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// those the sound stays all around.
     private func wireAudio(_ session: AVCaptureSession, split: Bool) {
         guard let input = microphoneInput else { return }
-        let split = split && stateLock.withLock { sidePorts }
+        let split = split && hasSideSounds
         guard split != isAudioSplit || audioPaths.isEmpty else { return }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
