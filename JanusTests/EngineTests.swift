@@ -385,6 +385,86 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in isRunning() })
     }
 
+    func testTheTorchBelongsToTheBackCameraAndGoesOffWithEveryPause() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.torch == .off })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(engine.snapshot.torch, .on)
+
+        engine.hold()
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+        engine.release()
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        engine.suspend()
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+        engine.resume()
+
+        store.update {
+            $0.mode = .single
+            $0.singleCamera = .front
+        }
+        XCTAssertTrue(wait(engine) { $0.torch == .absent })
+        engine.setTorch(true)
+        engine.queue.sync {}
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(engine.snapshot.torch, .absent)
+    }
+
+    func testAHotPhoneTakesTheTorchAway() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        source.setTorchAvailable(false)
+        XCTAssertTrue(wait(engine) { $0.torch == .unavailable })
+        source.setTorchAvailable(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+    }
+
+    func testTheTorchStaysThroughTheFormatSwitchesOfARecording() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        record(engine)
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(engine.snapshot.torch, .on)
+    }
+
+    func testAPreparedRecordingRunsTheFullFormatAheadAndGivesItBack() throws {
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == Rung(.hd720, 30) })
+        engine.prepareRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == nil })
+        XCTAssertFalse(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+        engine.cancelPreparedRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+
+        // Taken back before the switch is done.
+        engine.prepareRecording()
+        engine.cancelPreparedRecording()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+    }
+
     private func photoSize(_ url: URL) throws -> CGSize {
         let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
         return image.extent.size

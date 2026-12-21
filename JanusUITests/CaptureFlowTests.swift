@@ -103,6 +103,77 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(preview) { $0.contains("front:0.040,") })
     }
 
+    func testTheTorchGoesOnAndOffAlsoWhileRecording() {
+        let app = launch(["-resolution", "hd720"])
+        let torch = app.buttons["capture.torch"]
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(torch) { $0 == "off" })
+        torch.tap()
+        XCTAssertTrue(waitForValue(torch) { $0 == "on" })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        XCTAssertEqual(torch.value as? String, "on")
+        torch.tap()
+        XCTAssertTrue(waitForValue(torch) { $0 == "off" })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+    }
+
+    func testTheSelfTimerCountsDownAndATapCancelsIt() {
+        let app = launch(["-resolution", "hd720"])
+        let timer = app.buttons["capture.selfTimer"]
+        let shutter = app.buttons["capture.shutter"]
+        let countdown = app.buttons["capture.countdown"]
+        XCTAssertTrue(waitForValue(timer) { $0 == "off" })
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isEnabled })
+
+        // Long enough that the tap which cancels cannot come too late.
+        timer.tap()
+        app.buttons["10 s"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(timer) { $0 == "10" })
+        shutter.tap()
+        XCTAssertTrue(countdown.waitForExistence(timeout: 5))
+        countdown.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" && !countdown.exists })
+
+        timer.tap()
+        app.buttons["3 s"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(timer) { $0 == "3" })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter, timeout: 30) { $0 == "recording" })
+        // Stopping is never delayed.
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        XCTAssertFalse(countdown.exists)
+
+        let photo = app.buttons["capture.photo"]
+        XCTAssertTrue(waitForValue(shutter) { _ in photo.isEnabled })
+        photo.tap()
+        let notice = app.descendants(matching: .any)["capture.notice"].firstMatch
+        XCTAssertTrue(waitForLabel(notice, timeout: 30) { $0.contains("Photo saved") })
+    }
+
+    func testGridAndLevelShowWhenSwitchedOn() {
+        let app = launch(["-gravity", "0,-1,0"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let grid = app.descendants(matching: .any)["capture.grid"].firstMatch
+        let level = app.descendants(matching: .any)["capture.level"].firstMatch
+        XCTAssertFalse(grid.exists)
+        XCTAssertFalse(level.exists)
+        app.buttons["capture.settings"].tap()
+        let table = app.tables["settings.table"]
+        for identifier in ["settings.grid", "settings.level"] {
+            let toggle = app.switches[identifier].firstMatch
+            for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
+                table.swipeUp()
+            }
+            toggle.tap()
+        }
+        app.buttons["settings.done"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(level) { $0 == "level" })
+    }
+
     private struct SecondPane {
         var width: Double
         var height: Double
