@@ -32,6 +32,9 @@ The simulator has no camera, so `AppEnvironment.makeSource` gives the app `Synth
 - `suspend`/`resume` follow the app, `hold`/`release` a screen that covers the cameras; held cameras stay off when the app comes back.
 - A hot recording is never reconfigured: from `.serious` the engine only caps the frame rate live (`FrameSource.capFrameRate`), and the normal rate returns when nothing records and the heat is gone.
 - `ExposureControl` (behind the engine's lock) is the dial for all cameras plus one tapped place (`spot`, in sensor coordinates) with its own bias. The place ends with a scene change (not when it is locked), other cameras or a pause of the cameras; the dial stays until the app ends. The source applies it on the running session and again after each format change. A locked camera runs on shutter and ISO set by hand (`LockedExposure` works them out for the limits of each format), because the bias has no effect there and a locked mode does not carry over to another format.
+- The torch belongs to the back camera, not to the session: the source puts it out with `stop` and when that camera leaves the session, and sets it again after each format change.
+- Every shot goes through `CaptureViewController.press` (shutter, photo button, hardware buttons), so the self-timer holds for all of them.
+- iOS mutes haptics while the microphone is live: the capture screen allows them only outside a recording, so that none ends up in the sound.
 - One `LayoutState` (normalised 0 to 1) drives preview, composited recording, the sidecar and recomposition.
 - `.back` and `.front` in a layout are the first and second picture, not always the two cameras. With `SecondSource.same` one camera (`AppSettings.sameCamera`, `shownTwice` in the engine) fills both, and its clean recording is one file that the sidecar names twice.
 - Layouts are stored for an upright canvas (`LayoutState.upright`); when the canvas turns, the engine turns the small picture with it.

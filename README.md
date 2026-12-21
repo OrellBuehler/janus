@@ -18,6 +18,8 @@ Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 2
 - Video quality in five steps, from about 15 to 50 Mbit/s for 4K 30 in SDR.
 - Heat and battery: a lighter preview format while nothing records (a recording switches to the selected format first), cameras that pause after two minutes without a touch and while the library is open, and a hot recording that lowers its frame rate instead of stopping.
 - Single-camera mode for formats that dual capture cannot reach.
+- A torch button for the light beside the back camera, also during a recording, and a self-timer of 3 or 10 seconds before videos and photos.
+- The volume buttons and Camera Control start and stop a recording or take a photo. A grid of thirds and a level can be switched on over the preview; neither shows in what is recorded.
 - The small picture has a resize handle on its corner, shape shortcuts (vertical, square, horizontal), and a configurable look: corner rounding from a rectangle to a circle and a soft, fading edge.
 - Dual photos from one photo output per camera, composed in the layout on screen or saved as two files, independent of the video save mode, in a selectable size (largest, up to 12, 8 or 2 MP).
 
