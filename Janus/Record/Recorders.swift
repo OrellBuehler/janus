@@ -9,7 +9,7 @@ struct RecordingResult {
     var errors: [String]
     var droppedFrames: Int
     var frameCounts: [Int]
-    /// Where the sound lies in the file, for the diagnostics.
+    /// Where the sound lies in the file and how loud each side was, for the diagnostics.
     var sound: String?
 }
 
@@ -25,6 +25,7 @@ struct RecordingSetup {
     var driver: CameraPosition
     var second = SecondSource.front
     var quality = VideoQuality.standard
+    var sound = SoundSource.everything
 }
 
 /// Both recorders are driven from the pipeline queue only.
@@ -70,6 +71,9 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     private var startTime: CMTime?
     private var startFailure: String?
     private(set) var droppedFrames = 0
+    private var sides = SideSounds()
+    /// Set once the files get their own side each; the sidecar says so.
+    private var hasSideSounds = false
 
     var failure: String? {
         startFailure ?? writers.values.compactMap(\.error).first
@@ -109,9 +113,17 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     }
 
     func append(_ audio: AudioSample) {
-        for writer in writers.values {
-            writer.append(audio: audio.buffer)
+        guard let side = audio.side else {
+            for writer in writers.values {
+                writer.append(audio: audio.buffer)
+            }
+            return
         }
+        hasSideSounds = true
+        // Before the start the writer takes nothing: a hole must not be filled from there.
+        guard isStarted, let writer = writers[side], let buffer = sides.buffer(for: audio.buffer, side: side)
+        else { return }
+        writer.append(audio: buffer)
     }
 
     func record(_ layout: LayoutState, at time: CMTime) {
@@ -138,8 +150,11 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let counts = ordered.map(\.1.frameCount)
         var errors = ordered.compactMap(\.1.error)
-        // Both files carry the same sound; the export takes it from the first.
-        let sound = ordered.first?.1.soundSummary
+        // With one sound both files carry it; the export takes it from the first.
+        let tracks = hasSideSounds ? ordered : Array(ordered.prefix(1))
+        let summaries = tracks.compactMap(\.1.soundSummary) + [sides.summary].compactMap(\.self)
+        let sound = summaries.isEmpty ? nil : summaries.joined(separator: ", ")
+        let source: SoundSource? = hasSideSounds ? .frontAndBack : nil
         let names = ordered.map { "\(setup.name)_\($0.0.rawValue).mov" }
         // One camera shown twice has one file for both pictures.
         let hasBoth = names.count == 2 || (names.count == 1 && setup.second == .same)
@@ -155,7 +170,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
                     mirrorBack: setup.mirrorBack ? true : nil,
                     secondSource: setup.second,
                     files: SidecarFiles(back: back, front: front),
-                    layoutEvents: events
+                    layoutEvents: events,
+                    sound: source
                 )
                 let url = setup.directory.appendingPathComponent("\(setup.name).json")
                 do {
@@ -190,6 +206,9 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     private var isFinishing = false
     private var isFinished = false
     private var pendingFinish: (() -> Void)?
+    /// Front and back sound on their way into the one track; nil with the sound from all around.
+    private var mixdown: SoundMixdown?
+    private var levels = SoundLevels(back: 1, front: SoundLevels.lowered)
 
     var failure: String? {
         startFailure ?? writer.error
@@ -219,10 +238,29 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     func append(_: CameraFrame) {}
 
     func append(_ audio: AudioSample) {
-        writer.append(audio: audio.buffer)
+        guard let side = audio.side else {
+            writer.append(audio: audio.buffer)
+            return
+        }
+        // Before the start there is nothing to mix into, as for the writer itself.
+        guard mixdown != nil else { return }
+        if mixdown?.add(audio.buffer, side: side) == true {
+            write(mixdown?.drain())
+        } else if side == .back {
+            writer.append(audio: audio.buffer)
+        }
     }
 
-    func record(_: LayoutState, at _: CMTime) {}
+    func record(_ layout: LayoutState, at time: CMTime) {
+        levels = SoundLevels(.follow, layout: layout)
+        mixdown?.change(to: levels, at: time)
+    }
+
+    private func write(_ sound: CMSampleBuffer?) {
+        if let sound {
+            writer.append(audio: sound)
+        }
+    }
 
     /// A buffer to render the frame for `time` into, or nil when the encoder is behind and the frame is dropped.
     func outputBuffer(at time: CMTime) -> CVPixelBuffer? {
@@ -232,6 +270,9 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
             } catch {
                 startFailure = String(describing: error)
                 return nil
+            }
+            if setup.sound == .frontAndBack {
+                mixdown = SoundMixdown(curve: SoundCurve(levels), start: time)
             }
         }
         guard writer.isReady, inFlight < maxInFlight, let buffer = pool.next() else {
@@ -287,7 +328,10 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let count = writer.frameCount
         let writerError = writer.error
-        let sound = writer.soundSummary
+        // What still waits for the other side belongs in the file.
+        write(mixdown?.finish())
+        let summaries = [writer.soundSummary, mixdown?.summary].compactMap(\.self)
+        let sound = summaries.isEmpty ? nil : summaries.joined(separator: ", ")
         writer.finish { result in
             queue.async {
                 var errors = [writerError].compactMap(\.self)

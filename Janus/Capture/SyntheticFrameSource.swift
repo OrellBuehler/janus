@@ -99,13 +99,32 @@ private extension Double {
     }
 }
 
+/// One tone for each way the microphone can listen, so that a file tells which of them it got.
+enum SyntheticSound {
+    static let amplitude: Float = 0.3
+
+    static func frequency(of side: CameraPosition?) -> Double {
+        switch side {
+        case .back: 440
+        case .front: 1000
+        case nil: 660
+        }
+    }
+
+    static func tone(of side: CameraPosition?, _ range: Range<Int>) -> [Float] {
+        let step = 2 * Double.pi * frequency(of: side) / SoundBlock.sampleRate
+        return range.map { amplitude * Float(sin(Double($0) * step)) }
+    }
+}
+
 /// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests. The store
 /// screenshots give it photos to show. Like a camera it delivers landscape buffers, turned upright by a quarter turn
 /// while the phone is upright.
 final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     weak var sink: FrameSink?
     let isMultiCamSupported = true
-    let hasAudio = false
+    /// Sound only when asked for: tones stand in for the microphone.
+    let hasAudio: Bool
 
     private let queue: DispatchQueue
     private var timer: DispatchSourceTimer?
@@ -132,13 +151,21 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     private var frame = 0
+    /// Queue only: the sound that is asked for and where it continues.
+    private var sound: SoundSource?
+    private var soundPosition: Int?
     private let demo: DemoPictures?
     private let longSide: Int
     private let shortSide: Int
 
-    init(queue: DispatchQueue, demo: DemoPictures? = nil) {
+    var hasSideSounds: Bool {
+        hasAudio
+    }
+
+    init(queue: DispatchQueue, demo: DemoPictures? = nil, audio: Bool = false) {
         self.queue = queue
         self.demo = demo
+        hasAudio = audio
         longSide = demo == nil ? 640 : DemoPictures.longSide
         shortSide = demo == nil ? 360 : DemoPictures.shortSide
     }
@@ -283,6 +310,13 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         sink?.receive(.torch(state))
     }
 
+    func setAudio(_ sound: SoundSource?) {
+        queue.async {
+            self.sound = self.hasAudio ? sound : nil
+            self.soundPosition = nil
+        }
+    }
+
     func setPortrait(_ portrait: Bool) {
         queue.async {
             self.portrait = portrait
@@ -303,6 +337,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         guard let request, let active, let sink else { return }
         frame += 1
         let time = CMClockGetTime(CMClockGetHostTimeClock())
+        playSound(until: time, into: sink)
         let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
         for camera in cameras {
             let width = longSide
@@ -326,6 +361,25 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             let gain = pow(2, bias)
             SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second, gain: gain)
             sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
+        }
+    }
+
+    /// In the small blocks a microphone delivers, front and back in turn.
+    private func playSound(until time: CMTime, into sink: FrameSink) {
+        guard let sound else { return }
+        let now = SoundBlock.position(at: time.seconds)
+        var from = soundPosition ?? now
+        soundPosition = now
+        let sides: [CameraPosition?] = sound == .frontAndBack ? [.back, .front] : [nil]
+        while from < now {
+            let range = from ..< min(from + 1024, now)
+            for side in sides {
+                let block = SoundBlock(start: from, samples: SyntheticSound.tone(of: side, range))
+                if let buffer = SoundBuffers.make(block) {
+                    sink.receive(AudioSample(buffer: buffer, side: side))
+                }
+            }
+            from = range.upperBound
         }
     }
 }

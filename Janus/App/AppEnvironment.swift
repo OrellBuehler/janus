@@ -47,7 +47,7 @@ enum AppEnvironment {
     static func makeSource(queue: DispatchQueue) -> FrameSource {
         if usesSyntheticCamera {
             let demo = value(after: "-demo").flatMap { DemoPictures(directory: URL(fileURLWithPath: $0)) }
-            return SyntheticFrameSource(queue: queue, demo: demo)
+            return SyntheticFrameSource(queue: queue, demo: demo, audio: value(after: "-sound") != nil)
         }
         return MultiCamFrameSource(outputQueue: queue)
     }
@@ -80,6 +80,9 @@ enum AppEnvironment {
         }
         if let raw = value(after: "-second"), let second = SecondSource(rawValue: raw) {
             settings.secondSource = second
+        }
+        if let raw = value(after: "-sound"), let sound = SoundSource(rawValue: raw) {
+            settings.sound = sound
         }
         SettingsStore.shared.settings = settings
     }

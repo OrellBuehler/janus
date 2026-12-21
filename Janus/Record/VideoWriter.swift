@@ -118,12 +118,15 @@ final class VideoWriter: @unchecked Sendable {
         guard writer.canAdd(videoInput) else { throw VideoWriterError.cannotAddInput }
         writer.add(videoInput)
         if audio {
-            let settings: [String: Any] = [
+            var settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48000,
                 AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 96000,
+                AVEncoderBitRateKey: 128_000,
             ]
+            if !writer.canApply(outputSettings: settings, forMediaType: .audio) {
+                settings[AVEncoderBitRateKey] = 96000
+            }
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
             input.expectsMediaDataInRealTime = realTime
             if writer.canAdd(input) {

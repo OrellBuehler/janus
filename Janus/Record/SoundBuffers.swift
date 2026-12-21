@@ -1,0 +1,199 @@
+@preconcurrency import AVFoundation
+import JanusKit
+
+/// Capture and reader buffers as one channel of floats at the rate of the mix, and back.
+enum SoundBuffers {
+    struct Content {
+        var samples: [Float]
+        var position: Int
+        var format: PCMFormat
+    }
+
+    /// Nil for a buffer without sound or in a layout this cannot read.
+    static func read(_ buffer: CMSampleBuffer) -> Content? {
+        let time = CMSampleBufferGetPresentationTimeStamp(buffer)
+        guard
+            time.isNumeric,
+            let description = CMSampleBufferGetFormatDescription(buffer),
+            let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+            let format = format(of: stream)
+        else { return nil }
+        let mono = try? buffer.withAudioBufferList { list, _ in
+            let planes = list.map { UnsafeRawBufferPointer(start: $0.mData, count: Int($0.mDataByteSize)) }
+            return PCMSamples.mono(planes, format: format)
+        }
+        guard let mono, !mono.isEmpty else { return nil }
+        return Content(
+            samples: PCMSamples.resample(mono, from: format.sampleRate, to: SoundBlock.sampleRate),
+            position: SoundBlock.position(at: time.seconds),
+            format: format
+        )
+    }
+
+    private static func format(of stream: AudioStreamBasicDescription) -> PCMFormat? {
+        let flags = stream.mFormatFlags
+        guard
+            stream.mFormatID == kAudioFormatLinearPCM,
+            flags & (kAudioFormatFlagIsBigEndian | kLinearPCMFormatFlagsSampleFractionMask) == 0
+        else { return nil }
+        let isFloat = flags & kAudioFormatFlagIsFloat != 0
+        let sample: PCMFormat.Sample? = switch (isFloat, stream.mBitsPerChannel) {
+        case (true, 32): .float32
+        case (false, 16): .int16
+        case (false, 32): .int32
+        default: nil
+        }
+        guard let sample else { return nil }
+        return PCMFormat(
+            sample: sample,
+            channels: Int(stream.mChannelsPerFrame),
+            isInterleaved: flags & kAudioFormatFlagIsNonInterleaved == 0,
+            sampleRate: stream.mSampleRate
+        )
+    }
+
+    /// Mono float sound at the rate of the mix.
+    static func make(_ block: SoundBlock) -> CMSampleBuffer? {
+        var stream = AudioStreamBasicDescription(
+            mSampleRate: SoundBlock.sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &stream,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &format
+        )
+        let size = block.samples.count * MemoryLayout<Float>.size
+        var data: CMBlockBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: size,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: size,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &data
+        )
+        guard let format, let data, size > 0 else { return nil }
+        let copied = block.samples.withUnsafeBytes { bytes in
+            bytes.baseAddress.map {
+                CMBlockBufferReplaceDataBytes(with: $0, blockBuffer: data, offsetIntoDestination: 0, dataLength: size)
+            }
+        }
+        guard copied == kCMBlockBufferNoErr else { return nil }
+        var buffer: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: data,
+            formatDescription: format,
+            sampleCount: block.samples.count,
+            presentationTimeStamp: CMTime(
+                value: CMTimeValue(block.start),
+                timescale: CMTimeScale(SoundBlock.sampleRate)
+            ),
+            packetDescriptions: nil,
+            sampleBufferOut: &buffer
+        )
+        return buffer
+    }
+}
+
+/// What each side delivered, for the diagnostics: its format once, and at the end how loud it was and how often it
+/// was not there.
+private struct SoundSideLog {
+    private var formats: [CameraPosition: PCMFormat] = [:]
+
+    mutating func note(_ format: PCMFormat, side: CameraPosition) {
+        guard formats[side] != format else { return }
+        formats[side] = format
+        Diagnostics.shared.log("sound", "\(side.rawValue) buffers \(format.label)")
+    }
+
+    func summary(_ stats: (CameraPosition) -> SoundStats?) -> String? {
+        guard !formats.isEmpty else { return nil }
+        let sides = CameraPosition.allCases.map { side in
+            "\(side.rawValue) \(stats(side)?.summary ?? "no sound")"
+        }
+        return sides.joined(separator: "; ")
+    }
+}
+
+/// Both sides of the sound as the one track of a composited file or of an export.
+struct SoundMixdown {
+    private var mixer: SoundMixer
+    private var log = SoundSideLog()
+
+    /// Nothing before `start` is heard.
+    init(curve: SoundCurve, start: CMTime, wait: Double = 0.1) {
+        let rate = CMTimeScale(SoundBlock.sampleRate)
+        let origin = CMTimeConvertScale(start, timescale: rate, method: .roundAwayFromZero)
+        mixer = SoundMixer(curve: curve, origin: Int(origin.value), wait: wait)
+    }
+
+    mutating func change(to levels: SoundLevels, at time: CMTime) {
+        mixer.change(to: levels, at: time.seconds)
+    }
+
+    /// False when the buffer cannot be read.
+    @discardableResult
+    mutating func add(_ buffer: CMSampleBuffer, side: CameraPosition) -> Bool {
+        guard CMSampleBufferGetNumSamples(buffer) > 0 else { return true }
+        guard let content = SoundBuffers.read(buffer) else { return false }
+        log.note(content.format, side: side)
+        mixer.add(content.samples, at: content.position, side: side)
+        return true
+    }
+
+    mutating func close(_ side: CameraPosition) {
+        mixer.close(side)
+    }
+
+    mutating func drain() -> CMSampleBuffer? {
+        mixer.drain().flatMap(SoundBuffers.make)
+    }
+
+    mutating func finish() -> CMSampleBuffer? {
+        mixer.finish().flatMap(SoundBuffers.make)
+    }
+
+    /// Nil when neither side delivered anything.
+    var summary: String? {
+        log.summary { mixer.stats(of: $0) }
+    }
+}
+
+/// Front and back sound as each goes into its own file.
+struct SideSounds {
+    private var streams: [CameraPosition: SoundStream] = [:]
+    private var log = SoundSideLog()
+
+    /// The buffer to write for a side: without holes, or the captured one itself when it cannot be read.
+    mutating func buffer(for captured: CMSampleBuffer, side: CameraPosition) -> CMSampleBuffer? {
+        guard CMSampleBufferGetNumSamples(captured) > 0 else { return nil }
+        guard let content = SoundBuffers.read(captured) else { return captured }
+        log.note(content.format, side: side)
+        var stream = streams[side] ?? SoundStream()
+        let block = stream.add(content.samples, at: content.position)
+        streams[side] = stream
+        return block.flatMap(SoundBuffers.make)
+    }
+
+    var summary: String? {
+        log.summary { streams[$0]?.stats }
+    }
+}

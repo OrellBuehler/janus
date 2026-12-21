@@ -337,7 +337,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
-                || new.photoResolution != old.photoResolution
+                || new.photoResolution != old.photoResolution || new.sound != old.sound
                 || (new.showsOneCameraTwice && new.sameCamera != old.sameCamera)
                 || (self.mode == .dual && (new.saveMode != old.saveMode || layoutChanged))
             if new.singleCamera != old.singleCamera || new.sameCamera != old.sameCamera {
@@ -451,7 +451,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             second: second,
             plan: candidates,
             previewPlan: previewPlan,
-            photoPixelLimit: settings.photoResolution.pixelLimit
+            photoPixelLimit: settings.photoResolution.pixelLimit,
+            sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source
         )
         let cameras = CameraSet(
             mode: mode,
@@ -900,6 +901,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             publish(notice: .lowStorage)
             return
         }
+        let sound = SoundPlan(
+            setting: settings.sound,
+            mode: mode,
+            second: second,
+            hasSidePorts: settings.sound == .frontAndBack && source.hasSideSounds
+        )
         do {
             let folder = try library.newDirectory(kind: .video)
             let setup = RecordingSetup(
@@ -913,10 +920,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorBack: mirrorBack,
                 driver: driver,
                 second: second,
-                quality: settings.videoQuality
+                quality: settings.videoQuality,
+                sound: sound.source
             )
             if setup.audio {
-                source.setAudioEnabled(true)
+                source.setAudio(setup.sound)
+                let reason = sound.fallback.map { ", front and back not possible: \($0)" } ?? ""
+                Diagnostics.shared.log("sound", "records \(sound.source.rawValue)\(reason)")
             }
             if composited {
                 recorder = try CompositedRecorder(setup: setup)
@@ -939,7 +949,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 publish(notice: .thermalFrameRateLowered)
             }
         } catch {
-            source.setAudioEnabled(false)
+            source.setAudio(nil)
             Diagnostics.shared.log("record", "cannot start: \(error)")
             publish(notice: .failed(String(describing: error)))
         }
@@ -951,7 +961,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         self.recorder = nil
-        source.setAudioEnabled(false)
+        source.setAudio(nil)
         let library = library
         recorder.finish(queue: queue) { result in
             Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)

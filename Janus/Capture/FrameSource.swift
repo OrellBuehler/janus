@@ -11,6 +11,8 @@ struct CameraFrame: @unchecked Sendable {
 
 struct AudioSample: @unchecked Sendable {
     let buffer: CMSampleBuffer
+    /// The way the microphone faces for front and back sound; nil for the sound from all around.
+    var side: CameraPosition?
 }
 
 struct SourceOrientation: Hashable {
@@ -78,12 +80,16 @@ struct SourceRequest {
     var previewPlan: (@Sendable (Candidate) -> [Candidate])?
     /// The most pixels a photo may have; none asks for the largest the format offers.
     var photoPixelLimit: Int? = PhotoResolution.mp12.pixelLimit
+    /// The sound a recording will ask for: the session is wired for it beforehand.
+    var sound = SoundSource.everything
 }
 
 protocol FrameSource: AnyObject, Sendable {
     var sink: FrameSink? { get set }
     var isMultiCamSupported: Bool { get }
     var hasAudio: Bool { get }
+    /// True while the running session can record the front and the back sound apart.
+    var hasSideSounds: Bool { get }
     func formats(for camera: CameraPosition) -> [FormatDescriptor]
     /// The formats of the device behind the second picture: the front camera, a back lens, or the back camera again.
     func secondFormats(_ second: SecondSource) -> [FormatDescriptor]
@@ -95,8 +101,8 @@ protocol FrameSource: AnyObject, Sendable {
     /// Drops what `apply` remembers about formats, so the next one measures them again.
     func forgetFormats()
     func stop(completion: (@Sendable () -> Void)?)
-    /// Audio is only delivered while enabled: the engine switches it on for a recording.
-    func setAudioEnabled(_ enabled: Bool)
+    /// Audio is only delivered while a sound is asked for: the engine asks for a recording, nil switches it off.
+    func setAudio(_ sound: SoundSource?)
     /// True while the running session has a photo output for every camera in use.
     var hasPhotoOutputs: Bool { get }
     /// One photo per camera through its photo output, without changing the running format. `turns` are the
@@ -116,7 +122,11 @@ protocol FrameSource: AnyObject, Sendable {
 }
 
 extension FrameSource {
-    func setAudioEnabled(_: Bool) {}
+    var hasSideSounds: Bool {
+        false
+    }
+
+    func setAudio(_: SoundSource?) {}
 
     func forgetFormats() {}
 
