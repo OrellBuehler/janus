@@ -25,6 +25,8 @@ public struct Pane: Codable, Hashable, Sendable {
     public var roundness: Double?
     /// The part of half the shorter side over which the edge fades out, 0 to 1.
     public var feather: Double?
+    /// The section of the small picture comes from the face in it, not from `cropCenter` (see `following`).
+    public var followsFace: Bool?
 
     public init(
         camera: CameraPosition,
@@ -34,7 +36,8 @@ public struct Pane: Codable, Hashable, Sendable {
         cropZoom: Double = 1,
         cropCenter: LayoutPoint = .center,
         roundness: Double? = nil,
-        feather: Double? = nil
+        feather: Double? = nil,
+        followsFace: Bool? = nil
     ) {
         self.camera = camera
         self.frame = frame
@@ -44,6 +47,7 @@ public struct Pane: Codable, Hashable, Sendable {
         self.cropCenter = cropCenter
         self.roundness = roundness
         self.feather = feather
+        self.followsFace = followsFace
     }
 
     /// The corner radius in the unit of `width` and `height`.
@@ -428,7 +432,10 @@ public extension LayoutState {
 
     mutating func zoomCrop(paneAt index: Int, scale: Double) {
         guard panes.indices.contains(index), scale > 0 else { return }
-        panes[index].cropZoom = (panes[index].cropZoom * scale).clamped(1, LayoutLimits.maxCropZoom)
+        let pane = panes[index]
+        // While a face is followed the zoom on the screen is at least its minimum: the pinch starts from there.
+        let zoom = pane.followsFace == true ? max(pane.cropZoom, FaceFollow.minZoom) : pane.cropZoom
+        panes[index].cropZoom = (zoom * scale).clamped(1, LayoutLimits.maxCropZoom)
     }
 
     /// Drags the picture inside a pane by a distance on the canvas; what it shows moves the other way.
@@ -450,6 +457,7 @@ public extension LayoutState {
             x: x.clamped(0, 1 - shown.width) + shown.width / 2,
             y: y.clamped(0, 1 - shown.height) + shown.height / 2
         )
+        panes[index].followsFace = nil
     }
 
     /// Shows one part of the source along the axis with the most room: 0 is its top or left end as seen in the
@@ -474,6 +482,7 @@ public extension LayoutState {
             center.y = share * (1 - shown.height) + shown.height / 2
         }
         panes[index].cropCenter = center
+        panes[index].followsFace = nil
     }
 
     mutating func resetCrops() {

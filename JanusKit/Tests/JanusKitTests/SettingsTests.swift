@@ -90,6 +90,7 @@ struct AppSettingsTests {
         #expect(settings.volumeButtons == .video)
         #expect(settings.selfTimer == .off)
         #expect(settings.sound == .everything)
+        #expect(!settings.followFace)
     }
 
     @Test func captureSettingsAreKeptPerMode() {
@@ -273,6 +274,15 @@ struct SecondSourceTests {
         #expect(decoded.singleCamera == .front)
         #expect(decoded.dual.resolution == .hd1080)
         #expect(!decoded.mirrorFront)
+    }
+
+    @Test func followingTheFaceIsOffUntilItIsChosen() throws {
+        let data = try JSONEncoder().encode(AppSettings(followFace: true))
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).followFace)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["followFace"] = nil
+        let old = try JSONSerialization.data(withJSONObject: object)
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: old).followFace)
     }
 
     @Test func anUnknownStoredSecondSourceFallsBackToFront() throws {
