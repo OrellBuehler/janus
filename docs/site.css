@@ -60,6 +60,9 @@ p { margin: 0; }
 .status { display: inline-flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--front); box-shadow: 0 0 0 4px color-mix(in srgb, var(--front) 25%, transparent); }
 .lead { font-size: clamp(18px, 1.6vw, 21px); color: #d6d8de; max-width: 34em; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; color: var(--muted); font-size: 15px; }
+.cta { padding: 12px 24px; border-radius: 999px; background: var(--paper); color: var(--night); font-family: var(--display); font-weight: 700; font-size: 18px; text-decoration: none; }
+.cta:hover { background: #fff; }
 .legend { display: flex; gap: 22px; flex-wrap: wrap; font-size: 15px; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 8px; }
 .sw { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
