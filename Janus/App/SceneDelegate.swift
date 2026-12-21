@@ -9,7 +9,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let windowScene = scene as? UIWindowScene else { return }
         AppEnvironment.prepareForUITest()
         let queue = DispatchQueue(label: "ch.orellbuehler.janus.pipeline", qos: .userInteractive)
-        let engine = CaptureEngine(source: AppEnvironment.makeSource(queue: queue), queue: queue)
+        let engine = CaptureEngine(
+            source: AppEnvironment.makeSource(queue: queue),
+            queue: queue,
+            faceDetector: AppEnvironment.makeFaceDetector()
+        )
         self.engine = engine
         let window = UIWindow(windowScene: windowScene)
         window.overrideUserInterfaceStyle = .dark

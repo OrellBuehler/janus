@@ -52,6 +52,11 @@ enum AppEnvironment {
         return MultiCamFrameSource(outputQueue: queue)
     }
 
+    /// The test patterns have no face to find: the simulator gets one, unless photos stand in for the cameras.
+    static func makeFaceDetector() -> FaceDetecting {
+        usesSyntheticCamera && value(after: "-demo") == nil ? SyntheticFaceDetector() : VisionFaceDetector()
+    }
+
     /// UI tests start from a known state: default settings, an empty library unless they keep it, and the options
     /// they pass.
     static func prepareForUITest() {

@@ -38,7 +38,14 @@ protocol Recorder: AnyObject, Sendable {
     func append(_ frame: CameraFrame)
     func append(_ audio: AudioSample)
     func record(_ layout: LayoutState, at time: CMTime)
+    /// A face found while recording, on the clock of the frames.
+    func record(_ face: FaceSample, of camera: CameraPosition)
     func finish(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void)
+}
+
+extension Recorder {
+    /// A composited recording has the face in its picture already.
+    func record(_: FaceSample, of _: CameraPosition) {}
 }
 
 private final class ResultBox: @unchecked Sendable {
@@ -68,6 +75,7 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     let setup: RecordingSetup
     private let writers: [CameraPosition: VideoWriter]
     private var log: LayoutEventLog
+    private var faces: [CameraPosition: [FaceSample]] = [:]
     private var startTime: CMTime?
     private var startFailure: String?
     private(set) var droppedFrames = 0
@@ -155,6 +163,10 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         log.record(layout, at: (time - startTime).seconds)
     }
 
+    func record(_ face: FaceSample, of camera: CameraPosition) {
+        faces[camera, default: []].append(face)
+    }
+
     func finish(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
         let group = DispatchGroup()
         let box = ResultBox()
@@ -168,6 +180,7 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         }
         let setup = setup
         let events = log.events
+        let faceTracks = startTime.flatMap { FaceTracks(faces, since: $0.seconds) }
         let dropped = droppedFrames
         let counts = ordered.map(\.1.frameCount)
         var errors = ordered.compactMap(\.1.error)
@@ -195,7 +208,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
                     files: SidecarFiles(back: back, front: front),
                     layoutEvents: events,
                     sound: source,
-                    soundSharedFrom: lostAt
+                    soundSharedFrom: lostAt,
+                    faceTracks: faceTracks
                 )
                 let url = setup.directory.appendingPathComponent("\(setup.name).json")
                 do {

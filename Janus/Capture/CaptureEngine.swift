@@ -72,6 +72,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private static let imageContext = CIContext()
 
     private var sharedLayout: LayoutState
+    /// Where the face followed by the small picture was in the frame drawn last.
+    private var sharedFaceAim: FaceAim?
     private var sharedExposure = ExposureControl()
     private var previewLayer: CAMetalLayer?
     private var sharedSnapshot = EngineSnapshot()
@@ -119,24 +121,34 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var freeBytes: Int64?
     private var startAsked: CFTimeInterval?
     private var settingsObserver: NSObjectProtocol?
+    private let faces: FaceTracking
+    private var isFollowingFace = false
 
     init(
         source: FrameSource,
         queue: DispatchQueue,
         compositor: Compositor? = try? Compositor(),
         library: Library = .shared,
-        store: SettingsStore = .shared
+        store: SettingsStore = .shared,
+        faceDetector: FaceDetecting = VisionFaceDetector()
     ) {
         self.source = source
         self.queue = queue
         self.compositor = compositor
         self.library = library
         self.store = store
+        faces = FaceTracking(detector: faceDetector, queue: queue)
         settings = store.settings
         var initial = store.layout ?? .preset(store.settings.defaultLayout)
+        if store.layout == nil {
+            initial.setFollowsFace(store.settings.followFace)
+        }
         initial.setPiPStyle(store.settings.pipStyle)
         sharedLayout = initial
         source.sink = self
+        faces.onSample = { [weak self] sample, camera in
+            self?.recorder?.record(sample, of: camera)
+        }
         settingsObserver = NotificationCenter.default.addObserver(
             forName: SettingsStore.didChange,
             object: store,
@@ -160,6 +172,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     var layout: LayoutState {
         get { lock.withLock { sharedLayout } }
         set { lock.withLock { sharedLayout = newValue } }
+    }
+
+    /// With `LayoutState.following` it gives the section of a picture that follows a face as it is on the screen.
+    var faceAim: FaceAim? {
+        lock.withLock { sharedFaceAim }
     }
 
     var exposure: ExposureControl {
@@ -324,10 +341,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.settings = self.store.settings
             let new = self.settings
             let layoutChanged = new.defaultLayout != old.defaultLayout || new.secondSource != old.secondSource
-            if layoutChanged || new.pipStyle != old.pipStyle, self.mode == .dual {
+            let followChanged = new.followFace != old.followFace
+            if layoutChanged || followChanged || new.pipStyle != old.pipStyle, self.mode == .dual {
                 var layout = self.layout
                 if new.defaultLayout != old.defaultLayout {
                     layout.apply(new.defaultLayout, canvasAspect: self.canvas.aspect)
+                }
+                if followChanged || new.defaultLayout != old.defaultLayout {
+                    layout.setFollowsFace(new.followFace)
                 }
                 if new.secondSource != old.secondSource {
                     // A section chosen for one camera means nothing on another one.
@@ -465,6 +486,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         if cameras != cameraSet {
             // The tapped place belongs to the cameras before: the new ones must not start with it.
             cameraSet = cameras
+            faces.reset()
             updateExposure { $0.clearSpot() }
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
         }
@@ -511,6 +533,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     self.settings.defaultLayout,
                     canvasAspect: self.canvas.aspect
                 )
+                if self.store.layout == nil {
+                    restored.setFollowsFace(self.settings.followFace)
+                }
                 restored.setPiPStyle(self.settings.pipStyle)
                 self.layout = restored
             }
@@ -780,7 +805,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func render(at time: CMTime) {
         guard let compositor else { return }
         let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
-        var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
+        follow(layout, at: time.seconds)
+        var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
         request.mirrorFront = mirrorFront
         request.mirrorBack = mirrorBack
         request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
@@ -806,6 +832,44 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         } else {
             compositor.render(request)
+        }
+    }
+
+    // MARK: Face
+
+    /// Searches the picture the small one follows and moves its aim on. The layout itself only keeps the flag, so
+    /// that following a face writes no layouts.
+    private func follow(_ layout: LayoutState, at time: Double) {
+        var aim: FaceAim?
+        if let index = layout.followingPane, let frame = latest[layout.panes[index].camera] {
+            let camera = layout.panes[index].camera
+            let key = shownTwice == nil ? camera : .back
+            faces.look(at: frame, as: key, turns: orientation.turns(for: camera), time: time, thermal: thermal)
+            aim = faces.aim(of: key, at: time)
+        } else if isFollowingFace, !layout.followsFace {
+            reportFaces()
+            faces.reset()
+        }
+        isFollowingFace = layout.followsFace
+        lock.withLock { sharedFaceAim = aim }
+    }
+
+    /// `layout` as it is drawn: with the section of the picture that follows a face.
+    private func resolved(_ layout: LayoutState) -> LayoutState {
+        guard let index = layout.followingPane, let frame = latest[layout.panes[index].camera] else { return layout }
+        let width = Double(CVPixelBufferGetWidth(frame.buffer))
+        let height = Double(CVPixelBufferGetHeight(frame.buffer))
+        let isTurned = orientation.turns(for: layout.panes[index].camera) % 2 != 0
+        return layout.following(
+            faceAim,
+            canvasAspect: canvas.aspect,
+            sourceAspect: isTurned ? height / width : width / height
+        )
+    }
+
+    private func reportFaces() {
+        if let report = faces.report() {
+            Diagnostics.shared.log("faces", report)
         }
     }
 
@@ -952,6 +1016,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 recorder = try TwoFileRecorder(setup: setup, formats: formats, layout: layout)
             }
             soundWatch = setup.audio && setup.sound == .frontAndBack ? SoundWatch() : nil
+            // The searches from before belong to no recording; what they found leads up to this one.
+            _ = faces.report()
+            for (camera, samples) in faces.recent {
+                samples.forEach { recorder?.record($0, of: camera) }
+            }
             let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
             let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
             Diagnostics.shared.log(
@@ -982,6 +1051,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         self.recorder = nil
         soundWatch = nil
         source.setAudio(nil)
+        reportFaces()
         let library = library
         recorder.finish(queue: queue) { result in
             Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)
@@ -1137,12 +1207,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func imageOrientation(for camera: CameraPosition) -> CGImagePropertyOrientation {
-        switch orientation.turns(for: camera) {
-        case 1: .right
-        case 2: .down
-        case 3: .left
-        default: .up
-        }
+        CGImagePropertyOrientation(quarterTurns: orientation.turns(for: camera))
     }
 
     private func heic(_ image: CIImage) -> Data? {
@@ -1230,6 +1295,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
             writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }
         } else if mode == .dual {
+            let shown = resolved(layout)
             guard let main = data[driver] else {
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
@@ -1241,7 +1307,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             writePhotos(folder: folder, sidecar: nil) {
                 let composed = PhotoComposer.compose(
                     photos: both,
-                    layout: layout,
+                    layout: shown,
                     canvas: canvas,
                     mirrorFront: mirrorFront,
                     mirrorBack: mirrorBack
@@ -1288,7 +1354,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             height: canvas.height,
             range: active.range
         ) {
-            var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
+            var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
             request.mirrorFront = mirrorFront
             request.mirrorBack = mirrorBack
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
