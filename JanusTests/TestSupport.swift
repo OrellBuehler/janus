@@ -163,6 +163,128 @@ func assertColor(
     XCTAssertEqual(actual.blue, expected.blue, accuracy: accuracy, "blue", file: file, line: line)
 }
 
+/// Reads the sound of files back and finds the test tones in it.
+enum TestSound {
+    /// One channel of floats at 48 kHz.
+    static var settings: [String: Any] {
+        [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+    }
+
+    static func read(_ url: URL) async throws -> [Float] {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        return try read(output, of: reader)
+    }
+
+    /// Each sample at the place its timestamp says.
+    static func read(_ output: AVAssetReaderOutput, of reader: AVAssetReader) throws -> [Float] {
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var sound: [Float] = []
+        while let sample = output.copyNextSampleBuffer() {
+            let count = CMSampleBufferGetNumSamples(sample)
+            guard count > 0, let data = CMSampleBufferGetDataBuffer(sample) else { continue }
+            var samples = [Float](repeating: 0, count: count)
+            let size = count * MemoryLayout<Float>.size
+            CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: size, destination: &samples)
+            let place = max(SoundBlock.position(at: CMSampleBufferGetPresentationTimeStamp(sample).seconds), 0)
+            if place > sound.count {
+                sound += [Float](repeating: 0, count: place - sound.count)
+            }
+            sound += samples
+        }
+        XCTAssertEqual(reader.status, .completed)
+        return sound
+    }
+
+    /// How strong the tone of a side is between two times; `SyntheticSound` plays it with 0.3.
+    static func amplitude(of side: CameraPosition?, in sound: [Float], from: Double, to: Double) throws -> Double {
+        let end = SoundBlock.position(at: to)
+        let range = try XCTUnwrap(
+            end <= sound.count ? SoundBlock.position(at: from) ..< end : nil,
+            "the sound ends at \(Double(sound.count) / SoundBlock.sampleRate) s"
+        )
+        return amplitude(of: side, in: sound, at: range)
+    }
+
+    /// The usual strength of a tone over a file: a window around a gap does not matter.
+    static func level(of side: CameraPosition?, in sound: [Float]) throws -> Double {
+        let window = 4800
+        let starts = stride(from: window, to: sound.count - 2 * window, by: window)
+        let levels = starts.map { amplitude(of: side, in: sound, at: $0 ..< $0 + window) }.sorted()
+        return try XCTUnwrap(levels.isEmpty ? nil : levels[levels.count / 2], "only \(sound.count) samples")
+    }
+
+    private static func amplitude(of side: CameraPosition?, in sound: [Float], at range: Range<Int>) -> Double {
+        let step = 2 * Double.pi * SyntheticSound.frequency(of: side) / SoundBlock.sampleRate
+        var real = 0.0
+        var imaginary = 0.0
+        for index in range {
+            real += Double(sound[index]) * cos(Double(index) * step)
+            imaginary += Double(sound[index]) * sin(Double(index) * step)
+        }
+        return 2 * (real * real + imaginary * imaginary).squareRoot() / Double(range.count)
+    }
+
+    /// A capture buffer in any layout of uncompressed sound.
+    static func buffer(
+        _ data: [UInt8],
+        frames: Int,
+        description: AudioStreamBasicDescription,
+        at time: CMTime
+    ) throws -> CMSampleBuffer {
+        var description = description
+        var createdFormat: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &description,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &createdFormat
+        )
+        let format = try XCTUnwrap(createdFormat)
+        var createdBlock: CMBlockBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: data.count,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: data.count,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &createdBlock
+        )
+        let block = try XCTUnwrap(createdBlock)
+        CMBlockBufferReplaceDataBytes(with: data, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count)
+        var sample: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: block,
+            formatDescription: format,
+            sampleCount: frames,
+            presentationTimeStamp: time,
+            packetDescriptions: nil,
+            sampleBufferOut: &sample
+        )
+        return try XCTUnwrap(sample)
+    }
+}
+
 func temporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

@@ -142,6 +142,90 @@ final class EngineTests: XCTestCase {
         XCTAssertNotNil(photo.sidecar)
     }
 
+    private func readSound(_ url: URL) throws -> [Float] {
+        let box = SoundBox()
+        let done = expectation(description: "read")
+        Task.detached {
+            box.sound = try? await TestSound.read(url)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 60)
+        return try XCTUnwrap(box.sound)
+    }
+
+    private func makeSoundEngine(_ change: (inout AppSettings) -> Void) throws -> (CaptureEngine, Library) {
+        try makeEngine(source: { SyntheticFrameSource(queue: $0, audio: true) }) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            change(&$0)
+        }
+    }
+
+    func testFrontAndBackSoundGoIntoTheirOwnFiles() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let back = try readSound(video.files[0])
+        let front = try readSound(video.files[1])
+        XCTAssertGreaterThan(try TestSound.level(of: .back, in: back), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: back), 0.02)
+        XCTAssertGreaterThan(try TestSound.level(of: .front, in: front), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertTrue(sidecar.hasSideSounds)
+    }
+
+    func testACompositedFileMixesTheSoundOfTheLargePictureInFront() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine { $0.sound = .frontAndBack }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let sound = try readSound(video.files[0])
+        let back = try TestSound.level(of: .back, in: sound)
+        let front = try TestSound.level(of: .front, in: sound)
+        XCTAssertGreaterThan(back, 0.2)
+        XCTAssertGreaterThan(front, 0.04)
+        XCTAssertLessThan(front, 0.12)
+        XCTAssertLessThan(try TestSound.level(of: nil, in: sound), 0.02)
+    }
+
+    func testTheSoundFromAllAroundStaysTheDefault() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let sound = try readSound(video.files[0])
+        XCTAssertGreaterThan(try TestSound.level(of: nil, in: sound), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: sound), 0.02)
+    }
+
+    func testASecondBackLensKeepsTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.secondSource = .ultraWide
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertNil(sidecar.sound)
+        let sound = try readSound(video.files[0])
+        XCTAssertGreaterThan(try TestSound.level(of: nil, in: sound), 0.2)
+    }
+
     func testTheSameCameraShownTwiceRecordsOneCompositedFile() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine {
@@ -640,4 +724,8 @@ private final class SourceBox: @unchecked Sendable {
         source = made
         return made
     }
+}
+
+private final class SoundBox: @unchecked Sendable {
+    var sound: [Float]?
 }

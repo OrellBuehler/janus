@@ -435,6 +435,37 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertEqual(canvas.frame.height, height, accuracy: 2)
     }
 
+    func testTheEditorKeepsTheChosenSound() {
+        let app = launch(["-saveMode", "twoFiles", "-sound", "frontAndBack"])
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let sound = app.buttons["editor.sound"]
+        XCTAssertTrue(sound.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(sound) { $0 == "Follows the large picture" })
+        sound.tap()
+        let front = app.buttons["editor.sound.front"]
+        XCTAssertTrue(front.waitForExistence(timeout: 10))
+        front.tap()
+        XCTAssertTrue(waitForValue(sound) { $0 == "Front" })
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(waitForValue(sound) { $0 == "Front" })
+        app.buttons["editor.export"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
+    }
+
     func testTwoFilePhotoIsEditedAndExported() {
         let app = launch(["-saveMode", "twoFiles"])
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
