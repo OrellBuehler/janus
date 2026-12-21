@@ -1,4 +1,6 @@
 @preconcurrency import AVFoundation
+import AVKit
+import CoreMotion
 import JanusKit
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
@@ -31,6 +33,22 @@ final class CaptureViewController: UIViewController {
     private var sleepView: UIView?
     private var sleepTask: Task<Void, Never>?
     private var powerTask: Task<Void, Never>?
+
+    private let torchButton = UIButton(type: .system)
+    private let selfTimerButton = UIButton(type: .system)
+    private var topRowCenter: NSLayoutConstraint?
+    private let countdownButton = CountdownButton()
+    private var countdown = Countdown()
+    private var countdownTask: Task<Void, Never>?
+    private let gridOverlay = GridOverlay()
+    private let levelOverlay = LevelOverlay()
+    private var levelMeter = LevelMeter()
+    private let motion = CMMotionManager()
+    private var captureButtons: AVCaptureEventInteraction?
+    /// Settings or the library lie over the camera screen.
+    private var isCovered = false
+    private var isInBackground = false
+    private var playsHaptics = false
 
     private var snapshot = EngineSnapshot()
     private var drag: LayoutDrag?
@@ -71,7 +89,11 @@ final class CaptureViewController: UIViewController {
         buildBadge()
         buildControls()
         buildSideControls()
+        buildTopButtons()
+        buildViewfinder()
+        buildCaptureButtons()
         buildGestures()
+        allowHaptics(true)
         engine.setPreview(previewView.metalLayer)
         engine.observe { [weak self] snapshot in
             self?.apply(snapshot)
@@ -81,6 +103,12 @@ final class CaptureViewController: UIViewController {
             self,
             selector: #selector(recheckAccess),
             name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(leftForeground),
+            name: UIApplication.didEnterBackgroundNotification,
             object: nil
         )
         let touches = TouchObserver { [weak self] in self?.restartSleepTimer() }
@@ -130,7 +158,9 @@ final class CaptureViewController: UIViewController {
         guard sleepView == nil, deniedView == nil, SettingsStore.shared.settings.lowPowerPreview else { return }
         // Not now, later: a recording runs, the cameras are still starting, or another screen is open (settings,
         // the library and an export keep the cameras, since a settings change restarts them anyway).
-        guard !snapshot.isRecording, !snapshot.isStarting, snapshot.isReady, presentedViewController == nil else {
+        guard !snapshot.isRecording, !snapshot.isStarting, !countdown.isRunning, snapshot.isReady,
+              presentedViewController == nil
+        else {
             restartSleepTimer()
             return
         }
@@ -160,6 +190,7 @@ final class CaptureViewController: UIViewController {
         view.addSubview(cover)
         sleepView = cover
         engine.suspend()
+        updateViewfinder()
     }
 
     @objc private func wake() {
@@ -168,6 +199,7 @@ final class CaptureViewController: UIViewController {
         sleepView = nil
         engine.resume()
         restartSleepTimer()
+        updateViewfinder()
     }
 
     // MARK: Views
@@ -284,7 +316,7 @@ final class CaptureViewController: UIViewController {
         let half = SectionBar.size.height / 2
         let above = frame.minY - 12 - half
         let below = frame.maxY + 12 + half
-        let top = badgeContainer.frame.maxY + 12 + half
+        let top = topRowBottom + 12 + half
         let bottom = (exposurePanel.isHidden ? sideControls : exposurePanel).frame.minY - 12 - half
         let wanted = frame.midY > previewView.frame.midY ? above : below
         sectionBar.center = CGPoint(x: previewView.frame.midX, y: max(top, min(wanted, bottom)))
@@ -313,9 +345,24 @@ final class CaptureViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layoutTopRow()
         layoutPiPHandle()
         layoutSectionControls()
         layoutReticle()
+        layoutGrid()
+    }
+
+    /// The row of the badge lies inside the picture, or below the sensor housing where the picture begins above it.
+    private func layoutTopRow() {
+        let picture = CGFloat(mapping.displayRect.y) * previewView.bounds.height
+        let center = max(view.safeAreaInsets.top + 4, picture + 6) + 22
+        if topRowCenter?.constant != center {
+            topRowCenter?.constant = center
+        }
+    }
+
+    private var topRowBottom: CGFloat {
+        max(badgeContainer.frame.maxY, selfTimerButton.frame.maxY)
     }
 
     /// The handle sits on the corner of the small picture that points to the middle of the canvas.
@@ -385,6 +432,8 @@ final class CaptureViewController: UIViewController {
             maximumPointSize: 22
         )
         badge.adjustsFontForContentSizeCategory = true
+        badge.adjustsFontSizeToFitWidth = true
+        badge.minimumScaleFactor = 0.7
         badge.textColor = .white
         badge.accessibilityIdentifier = "capture.badge"
         badge.translatesAutoresizingMaskIntoConstraints = false
@@ -429,8 +478,10 @@ final class CaptureViewController: UIViewController {
         view.addSubview(noticeLabel)
 
         let guide = view.safeAreaLayoutGuide
+        let topRow = badgeContainer.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 30)
+        topRowCenter = topRow
         NSLayoutConstraint.activate([
-            badgeContainer.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
+            topRow,
             badgeContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             badge.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 5),
             badge.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -5),
@@ -494,8 +545,8 @@ final class CaptureViewController: UIViewController {
         )
         buildShutter()
         libraryButton.addTarget(self, action: #selector(openLibrary), for: .touchUpInside)
-        photoButton.addTarget(self, action: #selector(takePhoto), for: .touchUpInside)
-        shutter.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
+        photoButton.addTarget(self, action: #selector(photoPressed), for: .touchUpInside)
+        shutter.addTarget(self, action: #selector(shutterPressed), for: .touchUpInside)
         swapButton.addTarget(self, action: #selector(swapButtonTapped), for: .touchUpInside)
         settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
 
@@ -638,6 +689,304 @@ final class CaptureViewController: UIViewController {
         )
     }
 
+    // MARK: Torch and self-timer
+
+    private func buildTopButtons() {
+        configure(
+            torchButton,
+            symbol: "flashlight.off.fill",
+            size: 44,
+            identifier: "capture.torch",
+            label: L10n.tr("capture.torch")
+        )
+        torchButton.addTarget(self, action: #selector(toggleTorch), for: .touchUpInside)
+        configure(
+            selfTimerButton,
+            symbol: "timer",
+            size: 44,
+            identifier: "capture.selfTimer",
+            label: L10n.tr("capture.selfTimer")
+        )
+        selfTimerButton.configuration?.imagePlacement = .top
+        selfTimerButton.configuration?.contentInsets = .zero
+        selfTimerButton.configuration?.titleLineBreakMode = .byClipping
+        selfTimerButton.configuration?.titleTextAttributesTransformer =
+            UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+                return attributes
+            }
+        selfTimerButton.showsMenuAsPrimaryAction = true
+        updateSelfTimerButton()
+        let guide = view.safeAreaLayoutGuide
+        for button in [torchButton, selfTimerButton] {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(button)
+            button.centerYAnchor.constraint(equalTo: badgeContainer.centerYAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            torchButton.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            selfTimerButton.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            badgeContainer.leadingAnchor.constraint(greaterThanOrEqualTo: torchButton.trailingAnchor, constant: 8),
+            badgeContainer.trailingAnchor.constraint(lessThanOrEqualTo: selfTimerButton.leadingAnchor, constant: -8),
+        ])
+        updateTorchButton()
+    }
+
+    private func updateTorchButton() {
+        let torch = snapshot.torch
+        let isOn = torch == .on
+        torchButton.isHidden = torch == .absent
+        torchButton.isEnabled = snapshot.isReady && torch != .unavailable
+        torchButton.configuration?.image = UIImage(
+            systemName: isOn ? "flashlight.on.fill" : "flashlight.off.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 44 * 0.4, weight: .medium)
+        )
+        torchButton.configuration?.baseForegroundColor = isOn ? .systemYellow : .white
+        torchButton.accessibilityValue = isOn ? "on" : "off"
+    }
+
+    @objc private func toggleTorch() {
+        engine.setTorch(snapshot.torch != .on)
+    }
+
+    /// Off shows the timer alone, a set one its seconds in yellow.
+    private func updateSelfTimerButton() {
+        let selected = SettingsStore.shared.settings.selfTimer
+        func title(of timer: SelfTimer) -> String {
+            timer == .off
+                ? L10n.tr("capture.selfTimer.off")
+                : L10n.format("capture.selfTimer.seconds", timer.rawValue)
+        }
+        selfTimerButton.menu = UIMenu(
+            title: L10n.tr("capture.selfTimer"),
+            options: .singleSelection,
+            children: SelfTimer.allCases.map { timer in
+                UIAction(title: title(of: timer), state: timer == selected ? .on : .off) { [weak self] _ in
+                    SettingsStore.shared.update { $0.selfTimer = timer }
+                    self?.updateSelfTimerButton()
+                }
+            }
+        )
+        let isOff = selected == .off
+        selfTimerButton.configuration?.image = UIImage(
+            systemName: "timer",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: isOff ? 44 * 0.4 : 13, weight: .medium)
+        )
+        selfTimerButton.configuration?.title = isOff ? nil : title(of: selected)
+        selfTimerButton.configuration?.baseForegroundColor = isOff ? .white : .systemYellow
+        selfTimerButton.accessibilityValue = isOff ? "off" : String(selected.rawValue)
+    }
+
+    @objc private func shutterPressed() {
+        press(.video)
+    }
+
+    @objc private func photoPressed() {
+        press(.photo)
+    }
+
+    private func press(_ shot: Shot) {
+        let step = countdown.press(
+            shot,
+            timer: SettingsStore.shared.settings.selfTimer,
+            isRecording: snapshot.isRecording
+        )
+        if case .count = step {
+            // The low-power preview switches formats first: start that now, so the video begins when the time is up.
+            if shot == .video {
+                engine.prepareRecording()
+            }
+            countdownTask = Task { @MainActor [weak self] in
+                while true {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self else { return }
+                    guard let next = countdown.tick() else { return }
+                    run(next)
+                }
+            }
+        }
+        run(step)
+        updateCaptureLabels()
+    }
+
+    private func run(_ step: Countdown.Step) {
+        switch step {
+        case let .count(seconds):
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            countdownButton.show(seconds, turns: mapping.quarterTurns)
+            UIAccessibility.post(notification: .announcement, argument: String(seconds))
+        case let .shoot(shot):
+            endCountdown()
+            switch shot {
+            case .video: toggleRecording()
+            case .photo: takePhoto()
+            }
+        case .cancel:
+            endCountdown()
+            engine.cancelPreparedRecording()
+        }
+    }
+
+    private func endCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdownButton.isHidden = true
+        updateCaptureLabels()
+    }
+
+    @objc private func cancelCountdown() {
+        guard countdown.isRunning else { return }
+        countdown.cancel()
+        run(.cancel)
+    }
+
+    /// While the timer counts, either shot button ends the wait.
+    private func updateCaptureLabels() {
+        let cancels = countdown.isRunning ? L10n.tr("capture.selfTimer.cancel") : nil
+        shutter.accessibilityLabel = cancels ?? L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
+        photoButton.accessibilityLabel = cancels ?? L10n.tr("capture.photo")
+    }
+
+    // MARK: Viewfinder
+
+    private func buildViewfinder() {
+        gridOverlay.isHidden = true
+        levelOverlay.isHidden = true
+        // Lowest of what lies on the picture.
+        view.insertSubview(gridOverlay, aboveSubview: previewView)
+        view.insertSubview(levelOverlay, aboveSubview: gridOverlay)
+        countdownButton.addTarget(self, action: #selector(cancelCountdown), for: .touchUpInside)
+        view.addSubview(countdownButton)
+        for overlay in [gridOverlay, levelOverlay, countdownButton] {
+            overlay.translatesAutoresizingMaskIntoConstraints = false
+        }
+        NSLayoutConstraint.activate([
+            gridOverlay.topAnchor.constraint(equalTo: previewView.topAnchor),
+            gridOverlay.bottomAnchor.constraint(equalTo: previewView.bottomAnchor),
+            gridOverlay.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
+            gridOverlay.trailingAnchor.constraint(equalTo: previewView.trailingAnchor),
+            levelOverlay.centerXAnchor.constraint(equalTo: previewView.centerXAnchor),
+            levelOverlay.centerYAnchor.constraint(equalTo: previewView.centerYAnchor),
+            levelOverlay.widthAnchor.constraint(equalToConstant: LevelOverlay.size.width),
+            levelOverlay.heightAnchor.constraint(equalToConstant: LevelOverlay.size.height),
+            countdownButton.centerXAnchor.constraint(equalTo: previewView.centerXAnchor),
+            countdownButton.centerYAnchor.constraint(equalTo: previewView.centerYAnchor),
+            countdownButton.widthAnchor.constraint(equalToConstant: CountdownButton.side),
+            countdownButton.heightAnchor.constraint(equalToConstant: CountdownButton.side),
+        ])
+    }
+
+    /// The volume buttons, the Camera Control and an Action button set to the camera all arrive here.
+    private func buildCaptureButtons() {
+        let interaction = AVCaptureEventInteraction(handler: { [weak self] event in
+            if event.phase == .ended {
+                self?.pressedCaptureButton()
+            }
+        })
+        interaction.isEnabled = false
+        view.addInteraction(interaction)
+        captureButtons = interaction
+    }
+
+    /// Does what a tap on the matching button does, and nothing where that button cannot be tapped.
+    private func pressedCaptureButton() {
+        restartSleepTimer()
+        let action = SettingsStore.shared.settings.volumeButtons
+        let button = action == .photo ? photoButton : shutter
+        guard camerasRun, presentedViewController == nil, button.isEnabled else { return }
+        Diagnostics.shared.log("button", "hardware button: \(action.rawValue)")
+        button.sendActions(for: .touchUpInside)
+    }
+
+    private var camerasRun: Bool {
+        snapshot.isReady && sleepView == nil && deniedView == nil && !isCovered && !isInBackground
+    }
+
+    /// Grid, level, hardware buttons and a running self-timer all depend on the picture being there.
+    private func updateViewfinder() {
+        let settings = SettingsStore.shared.settings
+        captureButtons?.isEnabled = camerasRun
+        gridOverlay.isHidden = !settings.grid || !snapshot.isReady
+        layoutGrid()
+        showLevel(settings.level && camerasRun)
+        if !camerasRun {
+            cancelCountdown()
+        }
+    }
+
+    /// Thirds of the picture, left out where the small picture lies.
+    private func layoutGrid() {
+        guard !gridOverlay.isHidden else { return }
+        let mapping = mapping
+        let width = Double(previewView.bounds.width)
+        let height = Double(previewView.bounds.height)
+        func points(_ rect: LayoutRect) -> LayoutRect {
+            LayoutRect(x: rect.x * width, y: rect.y * height, width: rect.width * width, height: rect.height * height)
+        }
+        let layout = engine.layout
+        var hole: LayoutRect?
+        var radius = 0.0
+        if snapshot.mode == .dual, let index = layout.pipIndex {
+            let pane = layout.panes[index]
+            let shown = points(mapping.viewRect(canvas: pane.frame))
+            hole = shown
+            radius = pane.radius(width: shown.width, height: shown.height)
+        }
+        gridOverlay.show(ThirdsGrid.lines(in: points(mapping.displayRect), around: hole, radius: radius))
+    }
+
+    private func showLevel(_ shows: Bool) {
+        guard shows else {
+            guard !levelOverlay.isHidden else { return }
+            motion.stopDeviceMotionUpdates()
+            levelMeter = LevelMeter()
+            levelOverlay.show(levelMeter)
+            levelOverlay.isHidden = true
+            return
+        }
+        levelOverlay.isHidden = false
+        if let gravity = AppEnvironment.testGravity {
+            updateLevel(x: gravity.x, y: gravity.y, z: gravity.z)
+            return
+        }
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        motion.deviceMotionUpdateInterval = 1.0 / 30
+        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let gravity = data?.gravity else { return }
+            let (x, y, z) = (gravity.x, gravity.y, gravity.z)
+            MainActor.assumeIsolated {
+                self?.updateLevel(x: x, y: y, z: z)
+            }
+        }
+    }
+
+    private func updateLevel(x: Double, y: Double, z: Double) {
+        // An update that was already under way when the level was switched off.
+        guard !levelOverlay.isHidden else { return }
+        if levelMeter.update(x: x, y: y, z: z) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        levelOverlay.show(levelMeter)
+    }
+
+    private func cover(_ covered: Bool) {
+        isCovered = covered
+        updateViewfinder()
+    }
+
+    @objc private func leftForeground() {
+        isInBackground = true
+        updateViewfinder()
+    }
+
+    /// iOS mutes haptics while the microphone is live. Outside a recording nothing can pick them up.
+    private func allowHaptics(_ allowed: Bool) {
+        guard allowed != playsHaptics else { return }
+        playsHaptics = allowed
+        try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(allowed)
+    }
+
     private func buildGestures() {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
         pan.maximumNumberOfTouches = 1
@@ -658,6 +1007,7 @@ final class CaptureViewController: UIViewController {
     private func apply(_ snapshot: EngineSnapshot) {
         let wasRecording = self.snapshot.isRecording
         self.snapshot = snapshot
+        allowHaptics(!snapshot.isRecording && !snapshot.isStarting)
         if let active = snapshot.active {
             previewView.configure(range: active.range)
             let range = active.range == .hlg ? "HDR" : "SDR"
@@ -675,7 +1025,8 @@ final class CaptureViewController: UIViewController {
         if snapshot.isRecording != wasRecording {
             updateShutter(recording: snapshot.isRecording)
             shutter.accessibilityValue = snapshot.isRecording ? "recording" : "idle"
-            shutter.accessibilityLabel = L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
+            updateCaptureLabels()
+            selfTimerButton.isHidden = snapshot.isRecording
             // A recording nobody touches must not end because the screen locks.
             UIApplication.shared.isIdleTimerDisabled = snapshot.isRecording
             restartSleepTimer()
@@ -697,13 +1048,20 @@ final class CaptureViewController: UIViewController {
         layoutButton.isHidden = snapshot.mode != .dual
         exposureButton.isEnabled = snapshot.isReady
         updateExposureButton()
+        updateTorchButton()
+        selfTimerButton.isEnabled = !snapshot.isStarting
         // One camera at a time, shown once or twice: swapping changes the camera, not during a recording.
         let swapsPictures = snapshot.mode == .dual && snapshot.shownTwice == nil
         swapButton.isEnabled = swapsPictures || !snapshot.isRecording
         if snapshot.noticeID != lastNoticeID, let notice = snapshot.notice {
             lastNoticeID = snapshot.noticeID
             show(notice)
+            switch notice {
+            case .interrupted, .thermalShutdown, .failed, .noFormat: cancelCountdown()
+            default: break
+            }
         }
+        updateViewfinder()
         updatePreviewValue()
         showHintIfNeeded()
     }
@@ -718,6 +1076,7 @@ final class CaptureViewController: UIViewController {
         layoutSectionControls()
         layoutPiPHandle()
         layoutReticle()
+        layoutGrid()
         guard AppEnvironment.isUITest else {
             previewView.accessibilityValue = switch engine.layout.preset {
             case .pip: L10n.tr("capture.layout.pip")
@@ -873,6 +1232,7 @@ final class CaptureViewController: UIViewController {
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
         ])
         deniedView = container
+        updateViewfinder()
     }
 
     @objc private func recheckAccess() {
@@ -882,6 +1242,8 @@ final class CaptureViewController: UIViewController {
             sleepView = nil
         }
         restartSleepTimer()
+        isInBackground = false
+        updateViewfinder()
         guard let denied = deniedView, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
         denied.removeFromSuperview()
         deniedView = nil
@@ -895,7 +1257,11 @@ final class CaptureViewController: UIViewController {
 
     // MARK: Actions
 
-    @objc private func toggleRecording() {
+    private func toggleRecording() {
+        if !snapshot.isRecording {
+            // The recording about to begin must not hear this.
+            allowHaptics(false)
+        }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if snapshot.isRecording {
             engine.stopRecording()
@@ -904,7 +1270,7 @@ final class CaptureViewController: UIViewController {
         }
     }
 
-    @objc private func takePhoto() {
+    private func takePhoto() {
         engine.capturePhoto()
         UIView.animate(withDuration: 0.08, animations: { self.previewView.alpha = 0.3 }, completion: { _ in
             UIView.animate(withDuration: 0.15) { self.previewView.alpha = 1 }
@@ -912,7 +1278,10 @@ final class CaptureViewController: UIViewController {
     }
 
     @objc private func openSettings() {
-        let navigation = UINavigationController(rootViewController: SettingsViewController(engine: engine))
+        let navigation = CoveringNavigationController(rootViewController: SettingsViewController(engine: engine))
+        navigation.onCover = { [weak self] in self?.cover(true) }
+        navigation.onUncover = { [weak self] in self?.cover(false) }
+        cover(true)
         present(navigation, animated: true)
     }
 
@@ -927,14 +1296,22 @@ final class CaptureViewController: UIViewController {
     @objc private func openLibrary() {
         let navigation = CoveringNavigationController(rootViewController: LibraryViewController())
         // Nothing to hold without camera access: the cameras were never started.
-        if deniedView == nil {
-            // Watching or exporting a recording needs no cameras: they only heat the phone.
-            navigation.onCover = { [weak self] in self?.engine.hold() }
-            navigation.onUncover = { [weak self] in
+        let holds = deniedView == nil
+        // Watching or exporting a recording needs no cameras: they only heat the phone.
+        navigation.onCover = { [weak self] in
+            self?.cover(true)
+            if holds {
+                self?.engine.hold()
+            }
+        }
+        navigation.onUncover = { [weak self] in
+            if holds {
                 self?.engine.release()
                 self?.restartSleepTimer()
             }
+            self?.cover(false)
         }
+        cover(true)
         present(navigation, animated: true)
     }
 
@@ -966,7 +1343,7 @@ final class CaptureViewController: UIViewController {
         let rect = mapping.displayRect
         let height = Double(previewView.bounds.height)
         guard height > 0, rect.height > 0 else { return .zero }
-        let top = Double(badgeContainer.frame.maxY) / height
+        let top = Double(topRowBottom) / height
         let bottom = Double(previewView.bounds.height - controls.frame.minY) / height
         let viewTop = max(0, (top - rect.y) / rect.height)
         let viewBottom = max(0, (bottom - rect.y) / rect.height)
