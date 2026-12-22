@@ -108,6 +108,7 @@ final class EditorViewController: UIViewController {
         buildLayout()
         buildGestures()
         buildOverlays()
+        observeApp()
         loadMedia()
         refresh()
     }
@@ -124,13 +125,11 @@ final class EditorViewController: UIViewController {
         super.viewDidDisappear(animated)
         video?.stop()
         updatePlayButton()
+        exportTask?.cancel()
+        exportTask = nil
         stopAnalysis()
+        keepAwake()
         save()
-        if let task = exportTask {
-            task.cancel()
-            exportTask = nil
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
         if isMovingFromParent || navigationController?.isBeingDismissed == true {
             video?.close()
         }
@@ -147,6 +146,39 @@ final class EditorViewController: UIViewController {
             video?.setNeedsDisplay()
             photo?.setNeedsDisplay()
         }
+    }
+
+    private func observeApp() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(appEnteredBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(appBecameActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    /// The search for faces needs the GPU, which an app in the background does not get: it starts over afterwards.
+    @objc private func appEnteredBackground() {
+        stopAnalysis()
+        updateCanvasValue()
+    }
+
+    @objc private func appBecameActive() {
+        guard view.window != nil else { return }
+        analyseFaces()
+        updateCanvasValue()
+    }
+
+    /// A locked screen would cut off the export and the search for faces.
+    private func keepAwake() {
+        UIApplication.shared.isIdleTimerDisabled = exportTask != nil || analysis != nil
     }
 
     // MARK: Media
@@ -325,7 +357,7 @@ final class EditorViewController: UIViewController {
 
     /// Looks through the files whose faces the layouts follow and the sidecar does not have, one at a time.
     private func analyseFaces() {
-        guard let sidecar, isViewLoaded else { return }
+        guard let sidecar, isViewLoaded, UIApplication.shared.applicationState != .background else { return }
         // Before the video is loaded its length is unknown.
         let duration = video?.duration ?? 0
         guard video == nil || duration > 0 else { return }
@@ -366,6 +398,7 @@ final class EditorViewController: UIViewController {
             }
         }
         exportButton.isEnabled = false
+        keepAwake()
         analysisProgressed(0, run: run)
         UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
     }
@@ -379,6 +412,7 @@ final class EditorViewController: UIViewController {
         analysisRun += 1
         analysis = nil
         analysedCamera = nil
+        keepAwake()
         exportButton.isEnabled = exportTask == nil && !isUnreadable
         clearStatus()
     }
@@ -394,13 +428,15 @@ final class EditorViewController: UIViewController {
         endAnalysis()
         searched.insert(camera)
         var tracks = changed.faceTracks ?? FaceTracks()
-        tracks[camera] = track
+        // What the camera followed while it recorded stays; the search only fills what it has not.
+        let merged = tracks[camera]?.filled(with: track) ?? track
+        tracks[camera] = merged
         changed.faceTracks = tracks
         sidecar = changed
         facePaths = FacePaths(changed)
         write(changed, to: url)
         refresh()
-        if !track.hasFaces, analysis == nil {
+        if !merged.hasFaces, analysis == nil {
             showStatus(L10n.tr("editor.face.none"))
             UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
         }
@@ -761,7 +797,6 @@ final class EditorViewController: UIViewController {
         }
         clearStatus()
         setExporting(true)
-        UIApplication.shared.isIdleTimerDisabled = true
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 if kind == .video {
@@ -791,6 +826,7 @@ final class EditorViewController: UIViewController {
                 await self?.exportFailed(cancelled: cancelled)
             }
         }
+        keepAwake()
     }
 
     /// The photo at full size, composed as the preview shows it.
@@ -840,7 +876,7 @@ final class EditorViewController: UIViewController {
 
     private func exportFinished() {
         exportTask = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        keepAwake()
         setExporting(false)
         showStatus(L10n.tr("editor.exported"))
         UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
@@ -850,7 +886,7 @@ final class EditorViewController: UIViewController {
 
     private func exportFailed(cancelled: Bool) {
         exportTask = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        keepAwake()
         setExporting(false)
         if !cancelled {
             showStatus(L10n.tr("editor.failed"))
@@ -1216,8 +1252,11 @@ final class EditorViewController: UIViewController {
     private func updateCanvasValue() {
         let layout = currentLayout
         var value = "\(layout.preset.rawValue),\(layout.primary.rawValue),\(timeline.events.count)"
-        if layout.followsFace {
+        if let index = layout.followingPane {
             value += ",face"
+            if facePaths.hasFaces(of: layout.panes[index].camera) {
+                value += ",tracked"
+            }
         }
         if analysis != nil {
             value += ",analysing"

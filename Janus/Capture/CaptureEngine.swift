@@ -487,6 +487,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             // The tapped place belongs to the cameras before: the new ones must not start with it.
             cameraSet = cameras
             faces.reset()
+            lock.withLock { sharedFaceAim = nil }
             updateExposure { $0.clearSpot() }
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
         }
@@ -838,20 +839,40 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     // MARK: Face
 
     /// Searches the picture the small one follows and moves its aim on. The layout itself only keeps the flag, so
-    /// that following a face writes no layouts.
+    /// that following a face writes no layouts. What was found is kept while the flag is off: switched on again, the
+    /// picture moves on as the replay of the recording will.
     private func follow(_ layout: LayoutState, at time: Double) {
+        faces.advance(to: time)
         var aim: FaceAim?
-        if let index = layout.followingPane, let frame = latest[layout.panes[index].camera] {
+        if let index = layout.followingPane, let key = faceCamera(of: layout) {
             let camera = layout.panes[index].camera
-            let key = shownTwice == nil ? camera : .back
-            faces.look(at: frame, as: key, turns: orientation.turns(for: camera), time: time, thermal: thermal)
+            // Right after a format switch the other camera can be first: the aim holds until this one's frame.
+            if let frame = latest[camera] {
+                faces.look(at: frame, as: key, turns: orientation.turns(for: camera), thermal: thermal)
+            }
             aim = faces.aim(of: key, at: time)
         } else if isFollowingFace, !layout.followsFace {
             reportFaces()
-            faces.reset()
         }
         isFollowingFace = layout.followsFace
         lock.withLock { sharedFaceAim = aim }
+    }
+
+    /// The camera whose faces the small picture follows; one camera shown twice counts as the first.
+    private func faceCamera(of layout: LayoutState) -> CameraPosition? {
+        layout.followingPane.map { shownTwice == nil ? layout.panes[$0].camera : .back }
+    }
+
+    /// The followed face as the only sample of a photo kept as two files, so that the editor takes the same one.
+    private func faceTracks(forPhotoWith layout: LayoutState) -> FaceTracks? {
+        guard let camera = faceCamera(of: layout), let face = faces.face(of: camera) else { return nil }
+        return FaceTracks([camera: [FaceSample(time: 0, face: face)]], since: 0)
+    }
+
+    /// For tests that drive the frames by hand: returns once what the last search found counts.
+    func waitForFaceSearch() {
+        faces.waitForSearch()
+        queue.sync {}
     }
 
     /// `layout` as it is drawn: with the section of the picture that follows a face.
@@ -1018,8 +1039,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             soundWatch = setup.audio && setup.sound == .frontAndBack ? SoundWatch() : nil
             // The searches from before belong to no recording; what they found leads up to this one.
             _ = faces.report()
-            for (camera, samples) in faces.recent {
-                samples.forEach { recorder?.record($0, of: camera) }
+            let followed = faceCamera(of: layout)
+            let earlier = faces.startRecording(following: followed)
+            if let followed {
+                earlier.forEach { recorder?.record($0, of: followed) }
             }
             let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
             let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
@@ -1290,7 +1313,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorFront: mirrorFront,
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
-                layoutEvents: [LayoutEvent(time: 0, layout: layout)]
+                layoutEvents: [LayoutEvent(time: 0, layout: layout)],
+                faceTracks: faceTracks(forPhotoWith: layout)
             )
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
             writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }
@@ -1342,7 +1366,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorFront: mirrorFront,
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
-                layoutEvents: [LayoutEvent(time: 0, layout: layout)]
+                layoutEvents: [LayoutEvent(time: 0, layout: layout)],
+                faceTracks: faceTracks(forPhotoWith: layout)
             )
             let images = [
                 PhotoImage(buffer: back.buffer, orientation: imageOrientation(for: .back), suffix: "_back"),

@@ -11,6 +11,9 @@ protocol FaceDetecting: Sendable {
     func faces(in image: CIImage) throws -> [LayoutRect]
 }
 
+/// The picture could not be made ready for the search, which says nothing about faces in it.
+struct FaceDetectionError: Error {}
+
 struct VisionFaceDetector: FaceDetecting {
     private static let context = CIContext(options: [.cacheIntermediates: false])
     /// Faces large enough to follow are still found at this size.
@@ -19,7 +22,9 @@ struct VisionFaceDetector: FaceDetecting {
     func faces(in image: CIImage) throws -> [LayoutRect] {
         let scale = min(1, Self.longSide / max(image.extent.width, image.extent.height))
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let picture = Self.context.createCGImage(small, from: small.extent.integral) else { return [] }
+        guard let picture = Self.context.createCGImage(small, from: small.extent.integral) else {
+            throw FaceDetectionError()
+        }
         let request = VNDetectFaceRectanglesRequest()
         try VNImageRequestHandler(cgImage: picture, options: [:]).perform([request])
         return (request.results ?? []).map { face in
@@ -58,6 +63,8 @@ final class FaceTracking: @unchecked Sendable {
         var turns: Int
         var selector = FaceSelector()
         var motion = FaceMotion()
+        /// The face followed last.
+        var face: LayoutRect?
     }
 
     /// The samples a recording gets from before its start, so that it begins where the preview was.
@@ -81,6 +88,7 @@ final class FaceTracking: @unchecked Sendable {
     private var isSearching = false
     private var generation = 0
     private var searches = 0
+    private var withFaces = 0
     private var searchTime = 0.0
     private var skipped = 0
     private var failed = 0
@@ -90,18 +98,22 @@ final class FaceTracking: @unchecked Sendable {
         self.queue = queue
     }
 
-    /// Called with every frame drawn; searches it when the last search is long enough ago. `camera` names the
-    /// pictures the faces belong to: one camera shown twice is one.
-    func look(at frame: CameraFrame, as camera: CameraPosition, turns: Int, time: Double, thermal: ThermalLevel) {
+    /// Called with every frame drawn, also while nothing follows a face.
+    func advance(to time: Double) {
         now = time
+    }
+
+    /// Searches the frame when the last search is long enough ago. `camera` names the pictures the faces belong to:
+    /// one camera shown twice is one.
+    func look(at frame: CameraFrame, as camera: CameraPosition, turns: Int, thermal: ThermalLevel) {
         if cameras[camera]?.turns != turns {
             cameras[camera] = Camera(turns: turns)
             history[camera] = nil
         }
         // A little early is on time: frames do not arrive exactly on the beat.
-        guard let interval = FaceFollow.detectionInterval(for: thermal), time - lastSearch > interval - 0.01
+        guard let interval = FaceFollow.detectionInterval(for: thermal), now - lastSearch > interval - 0.01
         else { return }
-        lastSearch = time
+        lastSearch = now
         guard !isSearching else {
             skipped += 1
             return
@@ -125,8 +137,25 @@ final class FaceTracking: @unchecked Sendable {
         cameras[camera]?.motion.aim(at: time)
     }
 
-    var recent: [CameraPosition: [FaceSample]] {
-        history.mapValues { samples in samples.filter { $0.time >= now - Self.historyLength } }
+    /// The face the picture of `camera` is on; nil when there is none or the picture has gone back to its own
+    /// section.
+    func face(of camera: CameraPosition) -> LayoutRect? {
+        guard let state = cameras[camera], let aim = state.motion.aim(at: now), aim.weight > 0.5 else { return nil }
+        return state.face
+    }
+
+    /// A recording replays only what it gets: the last seconds of the camera followed now, which this returns. The
+    /// other one is forgotten, so that the live picture starts from nothing with it too, as the replay will.
+    func startRecording(following followed: CameraPosition?) -> [FaceSample] {
+        cameras = cameras.filter { $0.key == followed }
+        history = history.filter { $0.key == followed }
+        guard let followed else { return [] }
+        return history[followed]?.filter { $0.time >= now - Self.historyLength } ?? []
+    }
+
+    /// For tests that drive the frames by hand.
+    func waitForSearch() {
+        search.sync {}
     }
 
     func reset() {
@@ -140,13 +169,14 @@ final class FaceTracking: @unchecked Sendable {
     func report() -> String? {
         defer {
             searches = 0
+            withFaces = 0
             searchTime = 0
             skipped = 0
             failed = 0
         }
         guard searches > 0 || skipped > 0 else { return nil }
         let average = searches > 0 ? searchTime / Double(searches) * 1000 : 0
-        return "\(searches) searches, \(String(format: "%.0f", average)) ms on average, "
+        return "\(searches) searches, \(withFaces) with a face, \(String(format: "%.0f", average)) ms on average, "
             + "\(skipped) skipped while busy, \(failed) failed"
     }
 
@@ -168,7 +198,11 @@ final class FaceTracking: @unchecked Sendable {
                 Diagnostics.shared.log("faces", "search failed: \(error)")
             }
         case let .success(faces):
+            if !faces.isEmpty {
+                withFaces += 1
+            }
             let sample = FaceSample(time: now, face: state.selector.select(faces, at: now))
+            state.face = sample.face ?? state.face
             state.motion.add(sample)
             cameras[camera] = state
             history[camera, default: []].append(sample)
