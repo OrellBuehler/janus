@@ -44,6 +44,28 @@ final class CaptureFlowTests: XCTestCase {
         return false
     }
 
+    /// Drags the settings until all of a control lies in the part of the table that shows. `isHittable` cannot be
+    /// asked on the way there: for a row below the screen it records a failure of its own.
+    private func scroll(to control: XCUIElement, in app: XCUIApplication) {
+        let table = app.tables["settings.table"]
+        XCTAssertTrue(table.waitForExistence(timeout: 10))
+        for _ in 0 ..< 16 {
+            // Below the navigation bar and above the home indicator.
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = min(table.frame.maxY, app.frame.maxY - 40)
+            let frame = control.exists ? control.frame : .zero
+            if !frame.isEmpty, frame.minY >= top, frame.maxY <= bottom {
+                return
+            }
+            let isBelow = frame.isEmpty || frame.maxY > bottom
+            // Short drags in the margin beside the rows, so that they move no switch or slider.
+            let from = table.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: isBelow ? 0.7 : 0.45))
+            let to = table.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: isBelow ? 0.45 : 0.7))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTFail("\(control) does not come into view")
+    }
+
     func testLaunchShowsTheActiveFormat() {
         let app = launch()
         let badge = app.staticTexts["capture.badge"]
@@ -161,12 +183,9 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertFalse(grid.exists)
         XCTAssertFalse(level.exists)
         app.buttons["capture.settings"].tap()
-        let table = app.tables["settings.table"]
         for identifier in ["settings.grid", "settings.level"] {
             let toggle = app.switches[identifier].firstMatch
-            for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
-                table.swipeUp()
-            }
+            scroll(to: toggle, in: app)
             toggle.tap()
         }
         app.buttons["settings.done"].tap()
@@ -394,7 +413,7 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
         app.buttons["capture.settings"].tap()
         let slider = app.sliders["settings.videoQuality"].firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 10))
+        scroll(to: slider, in: app)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '6 Mbit/s'")).firstMatch.exists)
         slider.adjust(toNormalizedSliderPosition: 1)
         let highest = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '12 Mbit/s'")).firstMatch
@@ -441,11 +460,8 @@ final class CaptureFlowTests: XCTestCase {
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(waitForValue(shutter) { _ in shutter.isEnabled })
         app.buttons["capture.settings"].tap()
-        let table = app.tables["settings.table"]
         let microphone = app.buttons["settings.sound.menu"].firstMatch
-        for _ in 0 ..< 8 where !(microphone.exists && microphone.isHittable) {
-            table.swipeUp()
-        }
+        scroll(to: microphone, in: app)
         XCTAssertTrue(waitForValue(microphone) { $0 == "Everything around" })
         microphone.tap()
         app.buttons["Front and back"].firstMatch.tap()

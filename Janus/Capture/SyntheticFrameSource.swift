@@ -16,7 +16,6 @@ enum SyntheticPattern {
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let coding = ColorCoding(range: range)
         let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
-        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
         let bar = (frame * 4) % max(width, 1)
         let tint: (red: Double, green: Double, blue: Double) = switch (camera, second) {
         case (.back, _): (0.25, 0.45, 0.85)
@@ -24,18 +23,16 @@ enum SyntheticPattern {
         case (.front, _): (0.3, 0.8, 0.4)
         }
 
-        func write(plane: Int, row: Int, values: [UInt16]) {
+        /// All rows are alike: one is built and copied. Writing sample by sample took a build without optimisation a
+        /// tenth of a second a picture, and with it the sound that is due between two pictures piled up.
+        func write(plane: Int, values: [UInt16]) {
             guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) else { return }
-            let pointer = base + row * CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
-            if range == .sdr {
-                let bytes = pointer.assumingMemoryBound(to: UInt8.self)
-                for (index, value) in values.enumerated() {
-                    bytes[index] = UInt8(value >> 8)
-                }
-            } else {
-                let words = pointer.assumingMemoryBound(to: UInt16.self)
-                for (index, value) in values.enumerated() {
-                    words[index] = value
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            let bytes: [UInt8] = range == .sdr ? values.map { UInt8($0 >> 8) } : values.withUnsafeBytes { Array($0) }
+            bytes.withUnsafeBytes { row in
+                guard let source = row.baseAddress else { return }
+                for line in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, plane) {
+                    (base + line * stride).copyMemory(from: source, byteCount: row.count)
                 }
             }
         }
@@ -57,12 +54,8 @@ enum SyntheticPattern {
                 chromaRow[x + 1] = code(encoded.cr)
             }
         }
-        for row in 0 ..< height {
-            write(plane: 0, row: row, values: lumaRow)
-        }
-        for row in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, 1) {
-            write(plane: 1, row: row, values: chromaRow)
-        }
+        write(plane: 0, values: lumaRow)
+        write(plane: 1, values: chromaRow)
     }
 
     static func solid(_ buffer: CVPixelBuffer, red: Double, green: Double, blue: Double) {
@@ -113,7 +106,17 @@ enum SyntheticSound {
 
     static func tone(of side: CameraPosition?, _ range: Range<Int>) -> [Float] {
         let step = 2 * Double.pi * frequency(of: side) / SoundBlock.sampleRate
-        return range.map { amplitude * Float(sin(Double($0) * step)) }
+        let (start, length, peak) = (range.lowerBound, range.count, amplitude)
+        // Pointer and `while`: a build without optimisation makes this many times a second for each side.
+        return [Float](unsafeUninitializedCapacity: length) { buffer, count in
+            guard let samples = buffer.baseAddress else { return }
+            var index = 0
+            while index < length {
+                samples[index] = peak * Float(sin(Double(start + index) * step))
+                index += 1
+            }
+            count = length
+        }
     }
 }
 

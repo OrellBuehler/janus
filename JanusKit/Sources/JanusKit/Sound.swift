@@ -180,6 +180,11 @@ public struct SoundCurve: Hashable, Sendable {
         changes.last?.to ?? initial
     }
 
+    /// Whether a fade runs anywhere between the two times. Without one the levels are those at `start` all the way.
+    func isFading(from start: Double, to end: Double) -> Bool {
+        changes.contains { $0.time < end && $0.time + Self.fade > start }
+    }
+
     /// Changes come in the order of their time.
     public mutating func change(to levels: SoundLevels, at time: Double) {
         let time = max(time, changes.last?.time ?? time)

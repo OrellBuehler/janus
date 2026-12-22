@@ -63,6 +63,8 @@ struct VideoFormat {
 /// Where the sound of a file starts and ends and how long it was missing in between, in seconds of the file.
 private struct SoundLog {
     var dropped = 0
+    /// How often sound that is kept for the writer found it busy.
+    var busy = 0
     private var start: Double?
     private var end = 0.0
     private var longestGap = 0.0
@@ -77,8 +79,10 @@ private struct SoundLog {
     }
 
     var summary: String {
-        guard let start else { return "no sound, \(dropped) dropped" }
-        return String(format: "sound %.2f to %.2f s, longest gap %.2f s, %d dropped", start, end, longestGap, dropped)
+        let kept = busy > 0 ? ", writer busy \(busy) times" : ""
+        guard let start else { return "no sound, \(dropped) dropped\(kept)" }
+        let format = "sound %.2f to %.2f s, longest gap %.2f s, %d dropped"
+        return String(format: format, start, end, longestGap, dropped) + kept
     }
 }
 
@@ -197,6 +201,22 @@ final class VideoWriter: @unchecked Sendable {
             return false
         }
         sound.add(from: (time - startTime).seconds, duration: CMSampleBufferGetDuration(sample).seconds)
+        return true
+    }
+
+    /// Whether the writer can take sound that is kept for it.
+    func takesAudio() -> Bool {
+        if !isAudioReady {
+            sound.busy += 1
+        }
+        return isAudioReady
+    }
+
+    /// For sound that is kept: false while the writer cannot take more, so that it comes again. One it will never
+    /// take is done with.
+    func offer(audio sample: CMSampleBuffer) -> Bool {
+        guard takesAudio() else { return false }
+        append(audio: sample)
         return true
     }
 
