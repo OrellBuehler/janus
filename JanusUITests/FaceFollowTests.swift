@@ -98,13 +98,10 @@ final class FaceFollowTests: XCTestCase {
         let follow = app.buttons["capture.section.face"]
         XCTAssertTrue(follow.waitForExistence(timeout: 10))
         follow.tap()
-        XCTAssertTrue(wait(timeout: 60) {
-            let shown = value(of: canvas)
-            return shown.contains("face") && !shown.contains("analysing")
-        })
+        // The faces are stored once the file is looked through, which starts only when its length is known.
+        XCTAssertTrue(wait(timeout: 60) { value(of: canvas).hasSuffix(",face,tracked") }, value(of: canvas))
         XCTAssertEqual(follow.value as? String, "On")
-        // The faces are stored, and no message says that the search failed or found nobody.
-        XCTAssertTrue(value(of: canvas).hasSuffix(",face,tracked"), value(of: canvas))
+        // No message says that the search failed or found nobody.
         XCTAssertFalse(app.staticTexts["editor.status"].exists)
 
         let export = app.buttons["editor.export"]
