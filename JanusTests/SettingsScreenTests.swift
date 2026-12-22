@@ -52,6 +52,7 @@ final class SettingsScreenTests: XCTestCase {
         XCTAssertEqual(try rows(of: screen), [
             "settings.mode", "settings.second", "settings.mirror",
             "settings.resolution", "settings.frameRate", "settings.dynamicRange", "settings.videoQuality",
+            "settings.stabilization",
             "settings.sound",
             "settings.photoSize", "settings.photoSaveMode",
             "settings.layout", "settings.followFace", "settings.pipRoundness", "settings.pipFeather",

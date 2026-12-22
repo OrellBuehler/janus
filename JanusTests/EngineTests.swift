@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 @testable import Janus
 import JanusKit
@@ -681,6 +682,115 @@ final class EngineTests: XCTestCase {
         let delivered = engine.queue.sync { box.source?.delivered ?? [:] }
         XCTAssertEqual(try Data(contentsOf: photo.files[0]), delivered[.back])
         XCTAssertEqual(try Data(contentsOf: photo.files[1]), delivered[.front])
+    }
+
+    private func stabilized(_ engine: CaptureEngine) throws -> Set<CameraPosition> {
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        return engine.queue.sync { source.stabilized }
+    }
+
+    private func synthetic(
+        _ change: @escaping (SyntheticFrameSource) -> Void
+    ) -> (DispatchQueue) -> FrameSource {
+        { queue in
+            let source = SyntheticFrameSource(queue: queue)
+            change(source)
+            return source
+        }
+    }
+
+    func testStabilizationHoldsThroughEveryFormatTheCameraRuns() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        engine.prepareRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == nil })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        engine.cancelPreparedRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        store.update { $0.stabilization = false }
+        engine.queue.sync {}
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+    }
+
+    func testOnlyCamerasThatCanAreStabilized() throws {
+        let source = synthetic { $0.stabilizationSupport = [.back] }
+        let (engine, _) = try makeEngine(source: source) { $0.stabilization = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(try stabilized(engine), [.back])
+    }
+
+    func testAFormatThatDoesNotFitWithStabilizationRunsWithoutIt() throws {
+        let source = synthetic { $0.stabilizationSurcharge = 0.5 }
+        let (engine, _) = try makeEngine(source: source) { $0.stabilization = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd1080, 30))
+        XCTAssertFalse(engine.snapshot.fellBack)
+        XCTAssertEqual(try stabilized(engine), [])
+    }
+
+    func testOneStabilizedCameraRecordsWithTheOtherOne() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let source = synthetic { $0.stabilizationSupport = [.back] }
+        let (engine, library) = try makeEngine(source: source) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(library.items().count, 2)
+    }
+
+    /// Pictures that arrive half a second late: the recording waits for those from before the stop.
+    private func recordStabilized() throws -> (CaptureEngine, Library) {
+        let (engine, library) = try makeEngine(source: { queue in
+            let source = MicrophoneSource(queue: queue)
+            source.cameras.stabilizationDelay = 15
+            return source
+        }) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        engine.stopRecording()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(engine.snapshot.isRecording)
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        return (engine, library)
+    }
+
+    func testAStabilizedRecordingKeepsItsSoundAtBothEnds() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try recordStabilized()
+        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
+        let url = try XCTUnwrap(library.items().first?.files.first)
+        let asset = AVURLAsset(url: url)
+        let pictureTracks = try await asset.loadTracks(withMediaType: .video)
+        let soundTracks = try await asset.loadTracks(withMediaType: .audio)
+        let pictures = try await XCTUnwrap(pictureTracks.first).load(.timeRange)
+        let sound = try await XCTUnwrap(soundTracks.first).load(.timeRange)
+        XCTAssertGreaterThan(pictures.end.seconds, 1.2)
+        XCTAssertEqual(pictures.end.seconds, sound.end.seconds, accuracy: 0.25)
+        let start = try await firstTone(in: url)
+        XCTAssertLessThan(try XCTUnwrap(start), 0.25)
     }
 
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {

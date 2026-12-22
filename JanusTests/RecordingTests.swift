@@ -270,36 +270,6 @@ final class RecordingTests: XCTestCase {
         XCTAssertEqual(pictures.count, source.count)
     }
 
-    /// When the sound can be heard: the reader fills the time before it with silence.
-    private func firstTone(in url: URL) async throws -> Double? {
-        let asset = AVURLAsset(url: url)
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let track = try XCTUnwrap(tracks.first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 48000,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ])
-        reader.add(output)
-        XCTAssertTrue(reader.startReading())
-        while let sample = output.copyNextSampleBuffer() {
-            let count = CMSampleBufferGetNumSamples(sample)
-            guard count > 0, let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-            var samples = [Int16](repeating: 0, count: count)
-            let size = count * MemoryLayout<Int16>.size
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &samples)
-            if let first = samples.firstIndex(where: { abs(Int($0)) > 2000 }) {
-                return CMSampleBufferGetPresentationTimeStamp(sample).seconds + Double(first) / 48000
-            }
-        }
-        return nil
-    }
-
     func testACleanFileOfOneCameraExportsWithItsSmallPicture() async throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let directory = try temporaryDirectory()
@@ -413,6 +383,27 @@ final class RecordingTests: XCTestCase {
         return buffers
     }
 
+    /// Both cameras deliver thirty frames with sound, but the recording begins at the sixteenth.
+    private func recordFromTheMiddle(_ directory: URL) throws -> RecordingResult {
+        var twoFiles = setup(directory, range: .sdr)
+        twoFiles.audio = true
+        let format = VideoFormat(width: 320, height: 180, range: .sdr, frameRate: 30)
+        let recorder = try TwoFileRecorder(
+            setup: twoFiles,
+            formats: [.back: format, .front: format],
+            layout: .preset(.pip)
+        )
+        recorder.start(at: time(15))
+        let buffer = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .backColor)
+        for frame in 0 ..< 30 {
+            try recorder.append(AudioSample(buffer: TestBuffers.tone(at: time(frame), samples: 1600)))
+            recorder.append(CameraFrame(camera: .front, buffer: buffer, time: time(frame)))
+            recorder.append(CameraFrame(camera: .back, buffer: buffer, time: time(frame)))
+            usleep(100_000)
+        }
+        return finish(recorder)
+    }
+
     // MARK: Front and back sound
 
     /// The sound of one frame: one tone per side, and from `lostAt` on nothing for a moment and then the tone from
@@ -456,6 +447,28 @@ final class RecordingTests: XCTestCase {
             usleep(50000)
         }
         return finish(recorder)
+    }
+
+    /// Stabilized frames that arrive first were captured before the recording began; the sound starts with it.
+    func testARecordingStartedAtATimeLeavesOutWhatWasCapturedBefore() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let result = try recordFromTheMiddle(temporaryDirectory())
+        XCTAssertEqual(result.errors, [])
+        // Fifteen frames of each camera belong to it, written or dropped: none of the earlier ones counts.
+        XCTAssertEqual(result.frameCounts.reduce(0, +) + result.droppedFrames, 30)
+        let start = try await firstTone(in: result.videos[0])
+        XCTAssertEqual(try XCTUnwrap(start), 0, accuracy: 0.1)
+    }
+
+    func testARecordingWithoutAPictureLeavesNoFile() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let recorder = try CompositedRecorder(setup: setup(temporaryDirectory(), range: .sdr))
+        recorder.start(at: time(5))
+        XCTAssertNil(recorder.outputBuffer(at: time(4)))
+        XCTAssertEqual(recorder.droppedFrames, 0)
+        let result = finish(recorder)
+        XCTAssertEqual(result.videos, [])
+        XCTAssertFalse(result.errors.isEmpty)
     }
 
     func testTheSoundOfACompositedFileFollowsTheLargePicture() async throws {

@@ -317,6 +317,111 @@ enum Encoders {
     }
 }
 
+/// When the sound can be heard: the reader fills the time before it with silence.
+func firstTone(in url: URL) async throws -> Double? {
+    let asset = AVURLAsset(url: url)
+    let tracks = try await asset.loadTracks(withMediaType: .audio)
+    let track = try XCTUnwrap(tracks.first)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: 48000,
+        AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+    ])
+    reader.add(output)
+    XCTAssertTrue(reader.startReading())
+    while let sample = output.copyNextSampleBuffer() {
+        let count = CMSampleBufferGetNumSamples(sample)
+        guard count > 0, let block = CMSampleBufferGetDataBuffer(sample) else { continue }
+        var samples = [Int16](repeating: 0, count: count)
+        let size = count * MemoryLayout<Int16>.size
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &samples)
+        if let first = samples.firstIndex(where: { abs(Int($0)) > 2000 }) {
+            return CMSampleBufferGetPresentationTimeStamp(sample).seconds + Double(first) / 48000
+        }
+    }
+    return nil
+}
+
+/// The synthetic cameras with a microphone: a tone without gaps for as long as the engine wants sound.
+final class MicrophoneSource: FrameSource, @unchecked Sendable {
+    let cameras: SyntheticFrameSource
+    private let queue: DispatchQueue
+    private var timer: DispatchSourceTimer?
+    private var soundStart = CMTime.zero
+    private var samples = 0
+
+    init(queue: DispatchQueue) {
+        cameras = SyntheticFrameSource(queue: queue)
+        self.queue = queue
+    }
+
+    var sink: FrameSink? {
+        get { cameras.sink }
+        set { cameras.sink = newValue }
+    }
+
+    var isMultiCamSupported: Bool {
+        cameras.isMultiCamSupported
+    }
+
+    let hasAudio = true
+
+    var orientation: SourceOrientation {
+        cameras.orientation
+    }
+
+    func formats(for camera: CameraPosition) -> [FormatDescriptor] {
+        cameras.formats(for: camera)
+    }
+
+    func secondFormats(_ second: SecondSource) -> [FormatDescriptor] {
+        cameras.secondFormats(second)
+    }
+
+    func availability(of second: SecondSource) -> SecondAvailability {
+        cameras.availability(of: second)
+    }
+
+    func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
+        cameras.probe(second: second, completion: completion)
+    }
+
+    func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
+        cameras.apply(request, completion: completion)
+    }
+
+    func stop(completion: (@Sendable () -> Void)?) {
+        cameras.stop(completion: completion)
+    }
+
+    /// Called on the engine's queue, as the tone is delivered.
+    func setAudio(_ sound: SoundSource?) {
+        timer?.cancel()
+        timer = nil
+        guard sound != nil else { return }
+        soundStart = now
+        samples = 0
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: 1.0 / 30)
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        self.timer = timer
+    }
+
+    private func tick() {
+        let total = Int((now - soundStart).seconds * 48000)
+        let time = soundStart + CMTime(value: CMTimeValue(samples), timescale: 48000)
+        guard total > samples, let tone = try? TestBuffers.tone(at: time, samples: total - samples) else { return }
+        samples = total
+        sink?.receive(AudioSample(buffer: tone))
+    }
+}
+
 /// The synthetic cameras with photo outputs: delivers HEIC photos like `AVCapturePhotoOutput` would.
 final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     private let inner: SyntheticFrameSource

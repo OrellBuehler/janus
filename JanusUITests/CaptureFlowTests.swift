@@ -431,6 +431,31 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
     }
 
+    func testAStabilizedRecordingIsSaved() {
+        let app = launch(["-resolution", "hd720"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("720p") })
+        app.buttons["capture.settings"].tap()
+        XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
+        let toggle = app.switches["settings.stabilization"].firstMatch
+        for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
+            app.tables["settings.table"].swipeUp()
+        }
+        XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
+        toggle.tap()
+        XCTAssertTrue(waitForValue(toggle) { $0 == "1" })
+        app.buttons["settings.done"].tap()
+
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isHittable && shutter.isEnabled })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        let notice = app.descendants(matching: .any)["capture.notice"].firstMatch
+        XCTAssertTrue(waitForLabel(notice) { $0.contains("Saved") })
+    }
+
     func testTheQualitySliderMovesInSteps() {
         let app = launch()
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
