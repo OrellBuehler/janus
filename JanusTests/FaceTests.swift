@@ -82,6 +82,10 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
         synthetic.availability(of: second)
     }
 
+    func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        synthetic.lensOptions(for: slot, mode: mode, second: second)
+    }
+
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
         synthetic.probe(second: second, completion: completion)
     }
@@ -299,6 +303,31 @@ final class FaceTests: XCTestCase {
         setThermal(.critical, rig.engine)
         rig.step(90)
         XCTAssertEqual(rig.detector.count, 18)
+    }
+
+    func testAnotherBackLensKeepsTheFaceOfTheFrontCamera() throws {
+        let rig = try makeRig { _ in }
+        rig.step(30)
+        XCTAssertNotNil(rig.engine.faceAim)
+        rig.engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
+        // Known from before: no search of the new session has come back yet.
+        rig.step()
+        XCTAssertNotNil(rig.engine.faceAim)
+    }
+
+    func testAnotherLensOfTheFollowedCameraForgetsItsFace() throws {
+        let rig = try makeRig { _ in }
+        change(rig) { $0.swap() }
+        rig.step(30)
+        XCTAssertNotNil(rig.engine.faceAim)
+        rig.engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
+        XCTAssertNil(rig.engine.faceAim)
+        rig.step()
+        XCTAssertNil(rig.engine.faceAim)
+        rig.step(30)
+        XCTAssertNotNil(rig.engine.faceAim)
     }
 
     /// The colour at a place of a saved photo, from the top left.

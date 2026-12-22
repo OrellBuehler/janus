@@ -610,14 +610,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             (slot, zoomInfo(for: slot, mode: mode, second: second, shownTwice: shownTwice, lens: lens))
         })
         if cameras != cameraSet {
-            // The tapped place belongs to the cameras before: the new ones must not start with it. Another back
-            // lens leaves the front camera as it was.
+            // The tapped place and the faces belong to the cameras before: the new ones must not start with them.
+            // Another back lens leaves the front camera as it was.
             var withThisLens = cameraSet
             withThisLens?.lens = cameras.lens
             let onlyLens = withThisLens == cameras
             cameraSet = cameras
-            faces.reset()
-            lock.withLock { sharedFaceAim = nil }
+            if onlyLens {
+                faces.reset(.back)
+            } else {
+                faces.reset()
+            }
+            if !onlyLens || faceCamera(of: layout) == .back {
+                lock.withLock { sharedFaceAim = nil }
+            }
             updateExposure { control in
                 if !onlyLens || control.spot?.camera == .back {
                     control.clearSpot()

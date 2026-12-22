@@ -165,6 +165,13 @@ final class FaceTracking: @unchecked Sendable {
         lastSearch = -Double.infinity
     }
 
+    /// Another lens of one camera: what was found in its pictures means nothing on the new ones.
+    func reset(_ camera: CameraPosition) {
+        generation += 1
+        cameras[camera] = nil
+        history[camera] = nil
+    }
+
     /// What the searches since the last report cost, for the diagnostics; nil without any.
     func report() -> String? {
         defer {
