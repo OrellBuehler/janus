@@ -2,7 +2,7 @@ import Foundation
 
 /// The level of a sound over time: the root mean square of each window, in dB below full scale. Only the levels are
 /// kept, so an hour of sound costs next to no memory.
-public struct LevelMeter: Sendable {
+public struct LoudnessMeter: Sendable {
     /// The length of a window, in seconds.
     public static let window = 0.05
     /// The level of exact zeros, which a hole in a track is filled with: no microphone delivers them.

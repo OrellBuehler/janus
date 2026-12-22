@@ -52,7 +52,7 @@ private struct Room {
         var front: [Double] = []
         var back: [Double] = []
         for segment in segments {
-            for window in 0 ..< Int((segment.seconds / LevelMeter.window).rounded()) {
+            for window in 0 ..< Int((segment.seconds / LoudnessMeter.window).rounded()) {
                 var frontPower = power(noise + dice.roll(-2, 2))
                 var backPower = power(noise + dice.roll(-2, 2))
                 for voice in [CameraPosition.front, .back] where segment.voices.contains(voice) {
@@ -163,8 +163,8 @@ struct SpeakerDetectorTests {
             let room = Room(noise: -40, seed: UInt64(seed))
             var levels = room.levels([front(3), pause(1), front(30)])
             for index in levels.front.indices where index % 25 < 3 {
-                levels.front[index] = LevelMeter.silence
-                levels.back[index] = LevelMeter.silence
+                levels.front[index] = LoudnessMeter.silence
+                levels.back[index] = LoudnessMeter.silence
             }
             let analysis = SpeakerDetector.analyze(front: levels.front, back: levels.back, duration: 34, pace: .lively)
             #expect(analysis.cuts.isEmpty, "seed \(seed): \(analysis.summary)")
@@ -267,7 +267,7 @@ struct SpeakerDetectorTests {
             ([], []),
             (Array(repeating: .nan, count: 400), Array(repeating: .nan, count: 400)),
             (Array(repeating: -20, count: 400), Array(repeating: -26, count: 400)),
-            (Array(repeating: LevelMeter.silence, count: 400), Array(repeating: LevelMeter.silence, count: 400)),
+            (Array(repeating: LoudnessMeter.silence, count: 400), Array(repeating: LoudnessMeter.silence, count: 400)),
             ([-20, -60, -21], [-26, -61, -27]),
             (Array(repeating: .infinity, count: 400), Array(repeating: -.infinity, count: 400)),
         ]
@@ -321,14 +321,14 @@ struct SpeakerDetectorTests {
     }
 }
 
-struct LevelMeterTests {
+struct LoudnessMeterTests {
     private func tone(_ frequency: Double, amplitude: Float = 0.5, samples: Int = 48000) -> [Float] {
         let step = 2 * Double.pi * frequency / SoundBlock.sampleRate
         return (0 ..< samples).map { amplitude * Float(sin(Double($0) * step)) }
     }
 
     private func levels(_ samples: [Float], at position: Int = 0, duration: Double = 1) -> [Double] {
-        var meter = LevelMeter(duration: duration)
+        var meter = LoudnessMeter(duration: duration)
         // In the small pieces a reader hands out.
         var start = 0
         while start < samples.count {
@@ -368,7 +368,7 @@ struct LevelMeterTests {
 
     @Test func zerosAreSilence() {
         let result = levels([Float](repeating: 0, count: 48000))
-        #expect(result.allSatisfy { $0 == LevelMeter.silence })
+        #expect(result.allSatisfy { $0 == LoudnessMeter.silence })
     }
 
     @Test func aBrokenSampleDoesNotSpoilTheRest() {

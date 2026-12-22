@@ -71,7 +71,7 @@ public enum SpeakerDetector {
         var differences: [Double] = []
         for index in 0 ..< min(front.count, back.count) {
             let levels = (front: front[index], back: back[index])
-            guard levels.front > LevelMeter.silence, levels.back > LevelMeter.silence else { continue }
+            guard levels.front > LoudnessMeter.silence, levels.back > LoudnessMeter.silence else { continue }
             guard levels.front >= frontSide.gate || levels.back >= backSide.gate else { continue }
             speech.append(index)
             differences.append(levels.front - levels.back)
@@ -98,7 +98,7 @@ public enum SpeakerDetector {
 
     private static func profile(_ levels: [Double]) -> (side: SpeakerAnalysis.Side, gate: Double)? {
         // Exact zeros fill the holes of a track: they are not the noise of the room.
-        let sorted = levels.filter { $0.isFinite && $0 > LevelMeter.silence }.sorted()
+        let sorted = levels.filter { $0.isFinite && $0 > LoudnessMeter.silence }.sorted()
         guard !sorted.isEmpty else { return nil }
         let floor = percentile(sorted, 0.1)
         let loud = Array(sorted.drop { $0 < floor + gate })
@@ -201,7 +201,7 @@ public enum SpeakerDetector {
     }
 
     private static func windows(_ seconds: Double) -> Int {
-        Int((seconds / LevelMeter.window).rounded())
+        Int((seconds / LoudnessMeter.window).rounded())
     }
 
     private static func join(_ run: Run, to runs: inout [Run]) {
@@ -235,11 +235,11 @@ public enum SpeakerDetector {
         var cuts = [AutoCut(time: 0, large: first.side)]
         var previous = 0.0
         for run in turns.dropFirst() where run.side != cuts.last?.large {
-            var time = max(Double(run.first) * LevelMeter.window - lead, 0)
+            var time = max(Double(run.first) * LoudnessMeter.window - lead, 0)
             if time < previous + pace.shortestShot {
                 time = previous + pace.shortestShot
                 // The new voice has to be still there by then.
-                guard Double(run.last + 1) * LevelMeter.window - time >= min(pace.shortestTurn, 1) else { continue }
+                guard Double(run.last + 1) * LoudnessMeter.window - time >= min(pace.shortestTurn, 1) else { continue }
             }
             time = (time * 1000).rounded() / 1000
             guard time <= duration - tail else { break }

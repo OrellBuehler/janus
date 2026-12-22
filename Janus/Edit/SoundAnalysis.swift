@@ -48,7 +48,7 @@ enum SoundAnalysis {
         progress: @Sendable (Double) -> Void = { _ in }
     ) async throws -> [Double] {
         try Task.checkCancellation()
-        var meter = LevelMeter(duration: until)
+        var meter = LoudnessMeter(duration: until)
         let asset = AVURLAsset(url: url)
         guard until > 0, let track = try await asset.loadTracks(withMediaType: .audio).first else {
             return meter.levels
