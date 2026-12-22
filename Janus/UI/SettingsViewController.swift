@@ -12,6 +12,7 @@ final class SettingsViewController: UITableViewController {
         case dynamicRange
         case videoQuality
         case sound
+        case stabilization
         case lowPower
         case saveMode
         case photoSize
@@ -171,8 +172,8 @@ final class SettingsViewController: UITableViewController {
             ),
             group(
                 "settings.section.video",
-                footer: ["settings.video.footer"],
-                rows: [.resolution, .frameRate, .dynamicRange, .videoQuality]
+                footer: ["settings.video.footer", "settings.stabilization.footer"],
+                rows: [.resolution, .frameRate, .dynamicRange, .videoQuality, .stabilization]
             ),
             group("settings.section.sound", footer: soundFooter, rows: [.sound]),
             group(
@@ -220,8 +221,8 @@ final class SettingsViewController: UITableViewController {
 
     private func isLocked(_ row: Row) -> Bool {
         switch row {
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower,
-             .photoSize:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .videoQuality, .stabilization,
+             .lowPower, .photoSize:
             isRecording
         case .sound:
             isRecording || soundLockedReason != nil
@@ -238,8 +239,8 @@ final class SettingsViewController: UITableViewController {
 
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
-        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level,
-             .followFace:
+        case .mirror, .lowPower, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
+             .deleteFromPhotos, .grid, .level, .followFace:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
              .diagnostics, .photoSize, .photoSaveMode, .volumeButtons:
@@ -258,6 +259,7 @@ final class SettingsViewController: UITableViewController {
         case .dynamicRange: "circle.lefthalf.filled"
         case .videoQuality: "slider.horizontal.3"
         case .sound: "mic"
+        case .stabilization: "hand.raised"
         case .photoSize: "photo"
         case .saveMode, .photoSaveMode: "square.and.arrow.down"
         case .layout: "pip"
@@ -286,6 +288,7 @@ final class SettingsViewController: UITableViewController {
         case .dynamicRange: L10n.tr("settings.dynamicRange")
         case .videoQuality: L10n.tr("settings.videoQuality")
         case .sound: L10n.tr("settings.sound")
+        case .stabilization: L10n.tr("settings.stabilization")
         case .lowPower: L10n.tr("settings.lowPower")
         case .saveMode: L10n.tr("settings.saveMode")
         case .photoSize: L10n.tr("settings.photoSize")
@@ -314,6 +317,7 @@ final class SettingsViewController: UITableViewController {
         case .dynamicRange: "settings.dynamicRange"
         case .videoQuality: "settings.videoQuality"
         case .sound: "settings.sound"
+        case .stabilization: "settings.stabilization"
         case .lowPower: "settings.lowPower"
         case .saveMode: "settings.saveMode"
         case .photoSize: "settings.photoSize"
@@ -352,8 +356,8 @@ final class SettingsViewController: UITableViewController {
         case .videoQuality: return qualityText(current.videoQuality)
         case .volumeButtons: return label(current.volumeButtons)
         case .version: return versionText
-        case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level,
-             .followFace:
+        case .mirror, .lowPower, .stabilization, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid,
+             .level, .followFace:
             return nil
         }
     }
@@ -608,8 +612,8 @@ final class SettingsViewController: UITableViewController {
                     change: { $0.volumeButtons = value }
                 ))
             }
-        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos,
-             .grid, .level, .followFace:
+        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
+             .deleteFromPhotos, .grid, .level, .followFace:
             break
         }
         return result
@@ -932,6 +936,7 @@ final class SettingsViewController: UITableViewController {
         case .grid: control = makeSwitch(for: row, \.grid)
         case .level: control = makeSwitch(for: row, \.level)
         case .followFace: control = makeSwitch(for: row, \.followFace)
+        case .stabilization: control = makeSwitch(for: row, \.stabilization)
         case .deleteFromPhotos: control = makeDeleteFromPhotosSwitch()
         case .videoQuality: control = makeQualitySlider()
         case .pipRoundness, .pipFeather: control = makeSlider(for: row)
@@ -957,8 +962,8 @@ final class SettingsViewController: UITableViewController {
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
              .photoSize, .photoSaveMode, .volumeButtons:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
-        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level,
-             .followFace:
+        case .mirror, .lowPower, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
+             .deleteFromPhotos, .grid, .level, .followFace:
             break
         }
     }

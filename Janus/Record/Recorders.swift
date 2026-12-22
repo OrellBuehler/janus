@@ -35,6 +35,8 @@ protocol Recorder: AnyObject, Sendable {
     var droppedFrames: Int { get }
     /// Set once a writer cannot go on: the engine then ends the recording and keeps what exists.
     var failure: String? { get }
+    /// Begins the files at `time` instead of with the first frame: what was captured before is left out.
+    func start(at time: CMTime)
     func append(_ frame: CameraFrame)
     func append(_ audio: AudioSample)
     func record(_ layout: LayoutState, at time: CMTime)
@@ -105,18 +107,24 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         startTime != nil
     }
 
+    func start(at time: CMTime) {
+        guard startTime == nil else { return }
+        for writer in writers.values {
+            do {
+                try writer.start(at: time)
+            } catch {
+                startFailure = String(describing: error)
+            }
+        }
+        startTime = time
+    }
+
     func append(_ frame: CameraFrame) {
         if startTime == nil {
             guard frame.camera == setup.driver else { return }
-            for writer in writers.values {
-                do {
-                    try writer.start(at: frame.time)
-                } catch {
-                    startFailure = String(describing: error)
-                }
-            }
-            startTime = frame.time
+            start(at: frame.time)
         }
+        guard let startTime, frame.time >= startTime else { return }
         if frame.camera == setup.driver {
             endTime = frame.time
         }
@@ -276,6 +284,19 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         writer.isStarted
     }
 
+    func start(at time: CMTime) {
+        guard !writer.isStarted else { return }
+        do {
+            try writer.start(at: time)
+        } catch {
+            startFailure = String(describing: error)
+            return
+        }
+        if setup.sound == .frontAndBack {
+            mixdown = SoundMixdown(curve: SoundCurve(levels), start: time)
+        }
+    }
+
     func append(_: CameraFrame) {}
 
     func append(_ audio: AudioSample) {
@@ -325,16 +346,9 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     /// A buffer to render the frame for `time` into, or nil when the encoder is behind and the frame is dropped.
     func outputBuffer(at time: CMTime) -> CVPixelBuffer? {
         if !writer.isStarted {
-            do {
-                try writer.start(at: time)
-            } catch {
-                startFailure = String(describing: error)
-                return nil
-            }
-            if setup.sound == .frontAndBack {
-                mixdown = SoundMixdown(curve: SoundCurve(levels), start: time)
-            }
+            start(at: time)
         }
+        guard let startTime = writer.startTime, time >= startTime else { return nil }
         guard writer.isReady, inFlight < maxInFlight, let buffer = pool.next() else {
             droppedFrames += 1
             return nil

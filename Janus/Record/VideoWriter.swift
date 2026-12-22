@@ -226,7 +226,8 @@ final class VideoWriter: @unchecked Sendable {
 
     func finish(completion: @escaping @Sendable (Result<URL, Error>) -> Void) {
         let url = url
-        guard startTime != nil, writer.status == .writing else {
+        // Sound alone is no video: without a picture there is no file.
+        guard startTime != nil, frameCount > 0, writer.status == .writing else {
             let message = writer.error?.localizedDescription
             if writer.status == .writing || writer.status == .unknown {
                 writer.cancelWriting()

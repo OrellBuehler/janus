@@ -146,6 +146,13 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         request?.lens ?? .wide
     }
 
+    /// Stabilization as a phone can have it, for tests to set before the cameras start: whose formats support it,
+    /// what it costs on top, and how many frames a stabilized camera holds back.
+    var stabilizationSupport: Set<CameraPosition> = [.back, .front]
+    var stabilizationSurcharge = 0.0
+    var stabilizationDelay = 3
+    private(set) var stabilized: Set<CameraPosition> = []
+    private var held: [CameraPosition: [CameraFrame]] = [:]
     var isRunning: Bool {
         timer != nil
     }
@@ -260,17 +267,40 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
-            func usable(_ candidates: [Candidate]) -> Candidate? {
-                candidates.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
+            self.held = [:]
+            func supports(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
+                self.stabilizationSupport.contains(camera)
             }
-            func entry(_ candidate: Candidate) -> CapabilityEntry {
+            func cost(_ candidate: Candidate, _ stabilized: Set<CameraPosition>) -> Double {
+                self.cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : self.stabilizationSurcharge)
+            }
+            /// The order of the tries is that of the real cameras.
+            func usable(
+                _ candidates: [Candidate],
+                like: Set<CameraPosition>? = nil
+            ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
+                for candidate in candidates {
+                    let asked = like ?? StabilizationPolicy.cameras(
+                        wanted: request.stabilization,
+                        pair: candidate.pair,
+                        supports: supports
+                    )
+                    for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
+                        if request.mode == .single || cost(candidate, stabilized) <= 1 {
+                            return (candidate, stabilized)
+                        }
+                    }
+                }
+                return nil
+            }
+            func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
                 CapabilityEntry(
                     mode: request.mode,
-                    range: candidate.pair.range,
-                    rung: candidate.rung,
+                    range: choice.candidate.pair.range,
+                    rung: choice.candidate.rung,
                     supported: true,
-                    pair: candidate.pair,
-                    hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil,
+                    pair: choice.candidate.pair,
+                    hardwareCost: request.mode == .dual ? cost(choice.candidate, choice.stabilized) : nil,
                     second: request.second
                 )
             }
@@ -280,21 +310,27 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 return
             }
             var running = target
-            if let previewPlan = request.previewPlan, let lighter = usable(previewPlan(target)) {
-                running = lighter
+            if let previewPlan = request.previewPlan {
+                let candidates = StabilizationPolicy.previews(
+                    previewPlan(target.candidate),
+                    stabilizing: target.stabilized,
+                    supports: supports
+                )
+                running = usable(candidates, like: target.stabilized) ?? target
             }
             self.request = request
-            self.active = running
-            self.baseRate = running.pair.frameRate
-            self.currentFrameRate = running.pair.frameRate
+            self.active = running.candidate
+            self.stabilized = running.stabilized
+            self.baseRate = running.candidate.pair.frameRate
+            self.currentFrameRate = running.candidate.pair.frameRate
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            let rate = self.demo == nil ? running.pair.frameRate : DemoPictures.frameRate
+            let rate = self.demo == nil ? running.candidate.pair.frameRate : DemoPictures.frameRate
             timer.schedule(deadline: .now(), repeating: 1.0 / Double(rate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
             self.reportTorch()
-            completion(AppliedFormat(target: entry(target), running: entry(running)))
+            completion(AppliedFormat(target: entry(target), running: entry(running), stabilized: running.stabilized))
         }
     }
 
@@ -375,6 +411,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
+            self.held = [:]
             self.reportTorch()
             completion?()
         }
@@ -401,7 +438,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                     bias: bias
                 )
                 guard let picture else { continue }
-                sink.receive(CameraFrame(camera: camera, buffer: picture, time: time))
+                deliver(CameraFrame(camera: camera, buffer: picture, time: time), to: sink)
                 continue
             }
             guard let buffer = PixelBuffers.make(width: width, height: height, range: range) else { continue }
@@ -413,7 +450,19 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 gain: pow(2, bias),
                 zoom: magnification(of: camera, request: request)
             )
-            sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
+            deliver(CameraFrame(camera: camera, buffer: buffer, time: time), to: sink)
+        }
+    }
+
+    /// A stabilized camera hands its frames out late, with the time they were captured at.
+    private func deliver(_ frame: CameraFrame, to sink: FrameSink) {
+        guard stabilized.contains(frame.camera) else {
+            sink.receive(frame)
+            return
+        }
+        held[frame.camera, default: []].append(frame)
+        if held[frame.camera, default: []].count > stabilizationDelay, let next = held[frame.camera]?.removeFirst() {
+            sink.receive(next)
         }
     }
 

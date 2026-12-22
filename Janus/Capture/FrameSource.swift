@@ -73,6 +73,8 @@ struct AppliedFormat {
     var wasKnown = false
     /// The device zoom factors each camera takes as it runs now.
     var zoomLimits: [CameraPosition: ClosedRange<Double>] = [:]
+    /// The cameras the running format stabilizes: their frames arrive later than they were captured.
+    var stabilized: Set<CameraPosition> = []
 }
 
 struct SourceRequest {
@@ -88,6 +90,7 @@ struct SourceRequest {
     var sound = SoundSource.everything
     /// The back lens in the main picture.
     var lens = Lens.wide
+    var stabilization = false
 }
 
 protocol FrameSource: AnyObject, Sendable {
@@ -108,6 +111,8 @@ protocol FrameSource: AnyObject, Sendable {
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void)
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void)
     var orientation: SourceOrientation { get }
+    /// The present on the clock that stamps frames and audio.
+    var now: CMTime { get }
     /// Drops what `apply` remembers about formats, so the next one measures them again.
     func forgetFormats()
     func stop(completion: (@Sendable () -> Void)?)
@@ -137,6 +142,10 @@ protocol FrameSource: AnyObject, Sendable {
 extension FrameSource {
     var hasSideSounds: Bool {
         false
+    }
+
+    var now: CMTime {
+        CMClockGetTime(CMClockGetHostTimeClock())
     }
 
     func setAudio(_: SoundSource?) {}

@@ -82,6 +82,9 @@
 "diagnostics.app" = "App";
 "diagnostics.multiCam" = "Multi-Cam unterstützt";
 "diagnostics.active" = "Aktives Format";
+"diagnostics.stabilization" = "Stabilisierung";
+"diagnostics.stabilization.off" = "aus";
+"diagnostics.stabilization.none" = "mit diesem Format nicht möglich";
 "diagnostics.yes" = "ja";
 "diagnostics.no" = "nein";
 "diagnostics.table" = "%1$@ %2$@";
@@ -194,6 +197,8 @@
 "settings.section.cameras" = "Kameras";
 "settings.section.viewfinder" = "Sucher";
 "settings.video.footer" = "Die Zahlen gelten für eine Datei; bei zwei separaten Dateien kommt eine zweite dazu.";
+"settings.stabilization" = "Stabilisierung";
+"settings.stabilization.footer" = "Die Stabilisierung beruhigt Videos und macht den Bildausschnitt etwas kleiner.";
 "settings.viewfinder.footer" = "Die Kamerasteuerung wirkt wie die Lautstärketasten. Mit der stromsparenden Vorschau startet eine Aufnahme einen Moment später, und nach zwei Minuten ohne Berührung pausieren die Kameras.";
 "settings.grid" = "Raster";
 "settings.level" = "Wasserwaage";

@@ -90,6 +90,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var appliedKey: FormatKey?
     /// Frames of the old format can still arrive right after a switch on the running session: behind `stateLock`.
     private var settling: Settling?
+    /// The timebase of the sample buffers of the running session: behind `stateLock`.
+    private var clock: CMClock?
     /// What each camera should run, and whether the session queue has yet to look at it: behind `stateLock`.
     private var wantedExposures: [CameraPosition: CameraExposure] = [:]
     private var exposuresPending = false
@@ -182,6 +184,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     var orientation: SourceOrientation {
         orientationLock.withLock { currentOrientation }
+    }
+
+    var now: CMTime {
+        CMClockGetTime(stateLock.withLock { clock } ?? CMClockGetHostTimeClock())
     }
 
     func formats(for camera: CameraPosition) -> [FormatDescriptor] {
@@ -531,7 +537,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    private func set(_ pair: FormatPair, on session: AVCaptureSession) -> Bool {
+    private func set(
+        _ pair: FormatPair,
+        on session: AVCaptureSession,
+        stabilizing: Set<CameraPosition> = []
+    ) -> Bool {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         for camera in CameraPosition.allCases {
@@ -559,6 +569,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             device.videoZoomFactor = max(1, min(CGFloat(zoom), device.activeFormat.videoMaxZoomFactor))
             device.unlockForConfiguration()
             appliedExposures[device.uniqueID] = nil
+            // The connection keeps what was asked for the format before: say it for every format.
+            if let connection = videoConnections[camera], connection.isVideoStabilizationSupported {
+                connection.preferredVideoStabilizationMode = stabilizing.contains(camera) ? .standard : .off
+            }
             let pixelFormat = PixelBuffers.pixelFormat(for: pair.range)
             if let output = outputs[camera], output.availableVideoPixelFormatTypes.contains(pixelFormat) {
                 output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
@@ -568,6 +582,42 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         activeRate = pair.frameRate
         return true
+    }
+
+    private func hasStandardStabilization(_ camera: CameraPosition, _ descriptor: FormatDescriptor) -> Bool {
+        guard let device = captureDevice(camera, second: sessionSecond),
+              device.formats.indices.contains(descriptor.index)
+        else { return false }
+        return device.formats[descriptor.index].isVideoStabilizationModeSupported(.standard)
+    }
+
+    /// What a recording of this format would be stabilized with, before the budget has its say.
+    private func stabilizable(_ candidate: Candidate, _ request: SourceRequest) -> Set<CameraPosition> {
+        StabilizationPolicy.cameras(
+            wanted: request.stabilization,
+            pair: candidate.pair,
+            supports: hasStandardStabilization
+        )
+    }
+
+    private func logStabilization(_ session: AVCaptureSession) {
+        let cost = cost(of: session).map { String(format: "%.2f", $0) } ?? "-"
+        for camera in CameraPosition.allCases {
+            guard let connection = videoConnections[camera] else { continue }
+            func name(_ mode: AVCaptureVideoStabilizationMode) -> String {
+                switch mode {
+                case .off: "off"
+                case .standard: "standard"
+                default: "mode \(mode.rawValue)"
+                }
+            }
+            Diagnostics.shared.log(
+                "stabilization",
+                "\(camera.rawValue) asked \(name(connection.preferredVideoStabilizationMode)) "
+                    + "active \(name(connection.activeVideoStabilizationMode)) "
+                    + "supported \(connection.isVideoStabilizationSupported) cost \(cost)"
+            )
+        }
     }
 
     // MARK: Sound
@@ -1253,67 +1303,84 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// The first candidate whose pair the session accepts within the hardware and pressure budget.
+    /// The first candidate whose pair the session accepts within the hardware and pressure budget, and the cameras
+    /// it stabilizes. `like` is that of the recording's format: a preview is only taken with exactly the same.
     private func firstUsable(
         _ candidates: [Candidate],
         on session: AVCaptureSession,
-        request: SourceRequest
-    ) -> CapabilityEntry? {
-        for candidate in candidates {
-            // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
-            detachPhotoOutputs(from: session, reason: nil)
-            guard set(candidate.pair, on: session) else { continue }
-            let bare = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) without photo outputs"
-            logCost(bare, hardware: self.cost(of: session), pressure: pressureCost(of: session))
-            attachPhotoOutputs(to: session)
-            configurePhotoDimensions(limit: request.photoPixelLimit)
-            var cost = cost(of: session)
-            var pressure = pressureCost(of: session)
-            let standard = PhotoResolution.mp12.pixelLimit
-            var limit = request.photoPixelLimit
-            if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1,
-               request.photoPixelLimit.map({ $0 > (standard ?? 0) }) ?? true
-            {
-                // Larger photos than the cameras can spare: back to the standard size before giving them up.
-                logCost("apply with large photos", hardware: cost, pressure: pressure)
-                limit = standard
-                configurePhotoDimensions(limit: standard)
-                cost = self.cost(of: session)
-                pressure = pressureCost(of: session)
+        request: SourceRequest,
+        like: Set<CameraPosition>? = nil
+    ) -> (entry: CapabilityEntry, stabilized: Set<CameraPosition>)? {
+        formats: for candidate in candidates {
+            let asked = like ?? stabilizable(candidate, request)
+            let key = key(candidate, request, stabilizing: asked)
+            for stabilizing in StabilizationPolicy.attempts(asked) {
+                // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
+                detachPhotoOutputs(from: session, reason: nil)
+                guard set(candidate.pair, on: session, stabilizing: stabilizing) else { continue formats }
+                let bare = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) without photo outputs"
+                logCost(bare, hardware: self.cost(of: session), pressure: pressureCost(of: session))
+                attachPhotoOutputs(to: session)
+                configurePhotoDimensions(limit: request.photoPixelLimit)
+                var cost = cost(of: session)
+                var pressure = pressureCost(of: session)
+                let standard = PhotoResolution.mp12.pixelLimit
+                var limit = request.photoPixelLimit
+                if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1,
+                   request.photoPixelLimit.map({ $0 > (standard ?? 0) }) ?? true
+                {
+                    // Larger photos than the cameras can spare: back to the standard size before giving them up.
+                    logCost("apply with large photos", hardware: cost, pressure: pressure)
+                    limit = standard
+                    configurePhotoDimensions(limit: standard)
+                    cost = self.cost(of: session)
+                    pressure = pressureCost(of: session)
+                }
+                if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1 {
+                    // The photo outputs must not cost a format: it runs without them and photos use the frame grab.
+                    logCost("apply with photo outputs", hardware: cost, pressure: pressure)
+                    detachPhotoOutputs(from: session, reason: "cost")
+                    cost = self.cost(of: session)
+                    pressure = pressureCost(of: session)
+                }
+                let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
+                let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
+                logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
+                guard (cost ?? 0) <= 1, (pressure ?? 0) <= 1 else {
+                    if !stabilizing.isEmpty {
+                        Diagnostics.shared.log("stabilization", "\(candidate.rung.label) does not fit with it")
+                    }
+                    continue
+                }
+                known[key] = FormatVerdict(
+                    usable: true,
+                    hardwareCost: cost,
+                    photoOutputs: !photoOutputs.isEmpty,
+                    photoPixelLimit: limit,
+                    stabilized: asked.isEmpty ? nil : !stabilizing.isEmpty
+                )
+                guard like == nil || stabilizing == asked else { continue formats }
+                appliedKey = key
+                return (entry(candidate, cost: cost, request: request), stabilizing)
             }
-            if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1 {
-                // The photo outputs must not cost a format: it runs without them and photos use the frame grab.
-                logCost("apply with photo outputs", hardware: cost, pressure: pressure)
-                detachPhotoOutputs(from: session, reason: "cost")
-                cost = self.cost(of: session)
-                pressure = pressureCost(of: session)
-            }
-            let key = key(candidate, request)
-            let accepted = (cost ?? 0) <= 1 && (pressure ?? 0) <= 1
-            known[key] = accepted ? FormatVerdict(
-                usable: true,
-                hardwareCost: cost,
-                photoOutputs: !photoOutputs.isEmpty,
-                photoPixelLimit: limit
-            ) : .rejected
-            let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
-            let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
-            logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
-            guard accepted else { continue }
-            appliedKey = key
-            return entry(candidate, cost: cost, request: request)
+            known[key] = .rejected
         }
         return nil
     }
 
-    private func key(_ candidate: Candidate, _ request: SourceRequest) -> FormatKey {
+    private func key(
+        _ candidate: Candidate,
+        _ request: SourceRequest,
+        stabilizing: Set<CameraPosition>
+    ) -> FormatKey {
         FormatKey(
             mode: request.mode,
             singleCamera: request.singleCamera,
             second: request.second,
             photoPixelLimit: request.photoPixelLimit,
             candidate: candidate,
-            lens: request.lens
+            lens: request.lens,
+            stabilizing: stabilizing
         )
     }
 
@@ -1331,26 +1398,42 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     /// The same result as trying every candidate, looked up instead: nil when something in the plan is new.
     private func applyKnown(_ request: SourceRequest, on session: AVCaptureSession) -> AppliedFormat? {
-        guard case let .known(target, targetVerdict) = known.pick(from: request.plan, key: { key($0, request) })
+        func targetKey(_ candidate: Candidate) -> FormatKey {
+            key(candidate, request, stabilizing: stabilizable(candidate, request))
+        }
+        guard case let .known(target, targetVerdict) = known.pick(from: request.plan, key: targetKey)
         else { return nil }
+        let stabilized = targetVerdict.stabilized == true ? stabilizable(target, request) : []
         var running = target
         var verdict = targetVerdict
+        var runningKey = targetKey(target)
         if let previewPlan = request.previewPlan {
-            switch known.pick(from: previewPlan(target), key: { key($0, request) }) {
-            case let .known(lighter, lighterVerdict):
+            let candidates = StabilizationPolicy.previews(
+                previewPlan(target),
+                stabilizing: stabilized,
+                supports: hasStandardStabilization
+            )
+            func previewKey(_ candidate: Candidate) -> FormatKey {
+                key(candidate, request, stabilizing: stabilized)
+            }
+            switch known.pick(from: candidates, key: previewKey) {
+            // One that only fits without the stabilization would jump in crop: the full format stays.
+            case let .known(lighter, lighterVerdict) where stabilized.isEmpty || lighterVerdict.stabilized == true:
                 running = lighter
                 verdict = lighterVerdict
-            case .none:
+                runningKey = previewKey(lighter)
+            case .known, .none:
                 break
             case .unknown:
                 return nil
             }
         }
-        guard switchSession(session, to: running, verdict: verdict, key: key(running, request)) else { return nil }
+        guard switchSession(session, to: running, verdict: verdict, key: runningKey) else { return nil }
         return AppliedFormat(
             target: entry(target, cost: targetVerdict.hardwareCost, request: request),
             running: entry(running, cost: verdict.hardwareCost, request: request),
-            wasKnown: true
+            wasKnown: true,
+            stabilized: stabilized
         )
     }
 
@@ -1368,7 +1451,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         appliedKey = nil
         session.beginConfiguration()
         detachPhotoOutputs(from: session, reason: nil)
-        let formatSet = set(candidate.pair, on: session)
+        let stabilizing = verdict.stabilized == true ? key.stabilizing ?? [] : []
+        let formatSet = set(candidate.pair, on: session, stabilizing: stabilizing)
         if formatSet, verdict.photoOutputs {
             attachPhotoOutputs(to: session)
             configurePhotoDimensions(limit: verdict.photoPixelLimit)
@@ -1412,6 +1496,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         sessionQueue.async {
             var result: AppliedFormat?
             defer {
+                let clock = self.session?.synchronizationClock
+                self.stateLock.withLock { self.clock = clock }
                 // A new format puts the light out.
                 self.applyTorch()
                 result?.zoomLimits = self.inputs.mapValues { self.zoomLimits(of: $0.device) }
@@ -1434,6 +1520,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     session.startRunning()
                     self.startedAt = CACurrentMediaTime()
                 }
+                if request.stabilization {
+                    self.logStabilization(session)
+                }
                 return
             }
             if session.isRunning {
@@ -1441,27 +1530,38 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             self.appliedKey = nil
             defer { CapabilityCache.save(self.known) }
-            guard let target = self.firstUsable(request.plan, on: session, request: request) else { return }
+            guard let first = self.firstUsable(request.plan, on: session, request: request) else { return }
+            let target = first.entry
+            let stabilized = first.stabilized
             var running = target
             if let previewPlan = request.previewPlan, let pair = target.pair {
-                let candidates = previewPlan(Candidate(rung: target.rung, pair: pair))
-                if let lighter = self.firstUsable(candidates, on: session, request: request) {
-                    running = lighter
+                let all = previewPlan(Candidate(rung: target.rung, pair: pair))
+                let candidates = StabilizationPolicy.previews(
+                    all,
+                    stabilizing: stabilized,
+                    supports: self.hasStandardStabilization
+                )
+                let lighter = self.firstUsable(candidates, on: session, request: request, like: stabilized)
+                if let lighter {
+                    running = lighter.entry
                 } else if !candidates.isEmpty {
                     // A refused lighter format leaves the session on it: back to the one a recording uses,
                     // without photo outputs (their size belongs to the other format).
                     self.detachPhotoOutputs(from: session, reason: "format change")
-                    _ = self.set(pair, on: session)
+                    _ = self.set(pair, on: session, stabilizing: stabilized)
                     self.appliedKey = nil
                 }
             }
-            result = AppliedFormat(target: target, running: running)
+            result = AppliedFormat(target: target, running: running, stabilized: stabilized)
             Diagnostics.shared.log("photo", self.photoOutputs.isEmpty ? "no photo outputs" : "photo outputs on")
             self.applyExposures()
             self.applyZoom()
             self.logState()
             session.startRunning()
             self.startedAt = CACurrentMediaTime()
+            if request.stabilization {
+                self.logStabilization(session)
+            }
         }
     }
 

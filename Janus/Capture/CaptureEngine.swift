@@ -95,6 +95,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var recorder: Recorder?
     /// Set while a recording with front and back sound can still lose them.
     private var soundWatch: SoundWatch?
+    /// The cameras whose frames arrive stabilized, and with that later than they were captured.
+    private var stabilized: Set<CameraPosition> = []
+    /// Brings the two cameras together by the time of capture while one of them is stabilized.
+    private var pairing = FramePairing<CameraFrame>(tolerance: 1.0 / 60)
+    /// A recording that was stopped and waits for the frames from before the stop.
+    private var stopping: PendingStop?
+    private var stopTicket = 0
     private var thermal = ThermalLevel.nominal
     private var ceiling = ThermalCeiling.none
     private var appliedCeiling = ThermalCeiling.none
@@ -379,6 +386,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
                 || new.photoResolution != old.photoResolution || new.sound != old.sound
+                || new.stabilization != old.stabilization
                 || (new.showsOneCameraTwice && new.sameCamera != old.sameCamera)
                 || (self.mode == .dual && (new.saveMode != old.saveMode || layoutChanged))
             if new.singleCamera != old.singleCamera || new.sameCamera != old.sameCamera {
@@ -596,7 +604,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             previewPlan: previewPlan,
             photoPixelLimit: settings.photoResolution.pixelLimit,
             sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source,
-            lens: lens
+            lens: lens,
+            stabilization: settings.stabilization
         )
         let cameras = CameraSet(
             mode: mode,
@@ -662,6 +671,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
             self.cappedRate = nil
             self.appliedCeiling = ceiling
+            self.stabilized = applied?.stabilized ?? []
+            self.pairing = FramePairing(tolerance: 0.5 / Double(running?.rung.frameRate ?? 30))
+            Diagnostics.shared.set(stabilized: request.stabilization ? self.stabilized : nil)
             self.applyExposure()
             for (slot, limits) in applied?.zoomLimits ?? [:] {
                 guard let info = self.zoomInfos[slot], !info.isShownTwice,
@@ -827,23 +839,42 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     func receive(_ frame: CameraFrame) {
         guard !isConfiguring, active != nil else { return }
-        latest[frame.camera] = frame
-        if shownTwice == frame.camera {
-            let other = frame.camera.other
-            latest[other] = CameraFrame(camera: other, buffer: frame.buffer, time: frame.time)
+        let time = frame.time.seconds
+        if let recorder, !(recorder is CompositedRecorder), stopping?.drain.includes(time) != false {
+            recorder.append(frame)
+        }
+        if frame.camera == driver, let loss = soundWatch?.see(at: time) {
+            shareSound(loss)
+        }
+        // A stabilized camera delivers later than the other one: a picture shows both at the same instant.
+        if mode == .dual, shownTwice == nil, !stabilized.isEmpty {
+            for pair in pairing.add(frame, isMain: frame.camera == driver, at: time) {
+                show([pair.main, pair.other].compactMap(\.self))
+            }
+        } else {
+            show([frame])
+        }
+        if stopping?.drain.add(frame.camera, at: time) == true {
+            finishRecording(reason: stopping?.reason)
+        }
+    }
+
+    /// The frames of one instant. The preview and the composited file follow the driver.
+    private func show(_ frames: [CameraFrame]) {
+        guard !isConfiguring, active != nil else { return }
+        for frame in frames {
+            latest[frame.camera] = frame
+            if shownTwice == frame.camera {
+                let other = frame.camera.other
+                latest[other] = CameraFrame(camera: other, buffer: frame.buffer, time: frame.time)
+            }
         }
         if photoPending {
             takePhotoWhenReady()
             guard !isConfiguring else { return }
         }
-        if let recorder, !(recorder is CompositedRecorder) {
-            recorder.append(frame)
-        }
-        guard frame.camera == driver else { return }
-        if let loss = soundWatch?.see(at: frame.time.seconds) {
-            shareSound(loss)
-        }
-        render(at: frame.time)
+        guard let main = frames.first(where: { $0.camera == driver }) else { return }
+        render(at: main.time)
         if let failure = recorder?.failure {
             Diagnostics.shared.log("record", "writer failed: \(failure)")
             finishRecording(reason: .failed(failure))
@@ -855,6 +886,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         if audio.side != nil {
             soundWatch?.hear()
         }
+        let time = CMSampleBufferGetPresentationTimeStamp(audio.buffer).seconds
+        guard stopping?.drain.includes(time) != false else { return }
         recorder?.append(audio)
     }
 
@@ -994,8 +1027,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         if let layer {
             request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
         }
-        recorder?.record(layout, at: time)
-        if let composited = recorder as? CompositedRecorder, let output = composited.outputBuffer(at: time) {
+        // After a stop only the preview goes on.
+        let recording = stopping?.drain.includes(time.seconds) == false ? nil : recorder
+        recording?.record(layout, at: time)
+        if let composited = recording as? CompositedRecorder, let output = composited.outputBuffer(at: time) {
             request.output = output
             let box = Unchecked(output)
             let queue = queue
@@ -1160,7 +1195,27 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     func stopRecording() {
-        queue.async { self.finishRecording(reason: nil) }
+        queue.async { self.stopWhenComplete(reason: nil) }
+    }
+
+    /// Stabilized frames arrive late: the recording goes on until those from before the stop are in, or it is
+    /// clear that they will not come.
+    private func stopWhenComplete(reason: StopReason?) {
+        guard recorder != nil, !stabilized.isEmpty else {
+            finishRecording(reason: reason)
+            return
+        }
+        guard stopping == nil else { return }
+        let cameras: Set<CameraPosition> = mode == .dual && shownTwice == nil ? [.back, .front] : [driver]
+        stopTicket += 1
+        let ticket = stopTicket
+        let drain = StopDrain(stop: source.now.seconds, cameras: cameras)
+        stopping = PendingStop(drain: drain, reason: reason, ticket: ticket)
+        queue.asyncAfter(deadline: .now() + 1.5) {
+            guard self.stopping?.ticket == ticket else { return }
+            Diagnostics.shared.log("record", "the last frames did not come")
+            self.finishRecording(reason: reason)
+        }
     }
 
     private func rawFormat(for camera: CameraPosition, pair: FormatPair) -> VideoFormat? {
@@ -1246,6 +1301,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if let followed {
                 earlier.forEach { recorder?.record($0, of: followed) }
             }
+            if !stabilized.isEmpty {
+                // What arrives first was captured before now, and there is no sound from then. The sound mix
+                // starts with the levels of this layout.
+                let now = source.now
+                recorder?.record(layout, at: now)
+                recorder?.start(at: now)
+            }
             let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
             let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
             Diagnostics.shared.log(
@@ -1273,6 +1335,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             completion?()
             return
         }
+        // An interruption while a stop waits for its last frames does not undo that the user stopped.
+        let cause: StopReason? = if reason == .interrupted, let stopping { stopping.reason } else { reason }
+        stopping = nil
         self.recorder = nil
         soundWatch = nil
         source.setAudio(nil)
@@ -1290,7 +1355,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let canvas = self.canvas
             let orientation = self.orientation
             // One notice per recording: why it stopped if the user did not stop it, else where it went.
-            let stopped = reason ?? result.errors.first.map { StopReason.failed($0) }
+            let stopped = cause ?? result.errors.first.map { StopReason.failed($0) }
             let nothing = result.videos.isEmpty
             let early: EngineNotice? = nothing
                 ? .failed(result.errors.first ?? "nothing recorded")
@@ -1360,7 +1425,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.freeBytes = free
                 guard self.recorder != nil, StoragePolicy.mustStop(freeBytes: free) else { return }
                 Diagnostics.shared.log("storage", "low storage, stopping")
-                self.finishRecording(reason: .lowStorage)
+                self.stopWhenComplete(reason: .lowStorage)
             }
         }
     }
@@ -1623,6 +1688,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             publish(notice: .photoFailed)
         }
     }
+}
+
+private struct PendingStop {
+    var drain: StopDrain
+    let reason: StopReason?
+    let ticket: Int
 }
 
 private struct PhotoImage: @unchecked Sendable {

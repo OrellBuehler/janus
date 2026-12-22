@@ -82,6 +82,9 @@
 "diagnostics.app" = "App";
 "diagnostics.multiCam" = "Multi-cam supported";
 "diagnostics.active" = "Active format";
+"diagnostics.stabilization" = "Stabilization";
+"diagnostics.stabilization.off" = "off";
+"diagnostics.stabilization.none" = "not possible with this format";
 "diagnostics.yes" = "yes";
 "diagnostics.no" = "no";
 "diagnostics.table" = "%1$@ %2$@";
@@ -194,6 +197,8 @@
 "settings.section.cameras" = "Cameras";
 "settings.section.viewfinder" = "Viewfinder";
 "settings.video.footer" = "The numbers are for one file; two separate files add a second one.";
+"settings.stabilization" = "Stabilization";
+"settings.stabilization.footer" = "Stabilization steadies videos and makes the picture a little narrower.";
 "settings.viewfinder.footer" = "Camera Control works like the volume buttons. With the low-power preview, a recording starts a moment later and the cameras pause after two minutes without a touch.";
 "settings.grid" = "Grid";
 "settings.level" = "Level";
