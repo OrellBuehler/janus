@@ -79,14 +79,16 @@ jobs:
         id: diff
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           range=""
           case "$GITHUB_EVENT_NAME" in
             pull_request)
-              # Three dots: what the branch changed since its merge base.
-              range="$PR_BASE...$PR_HEAD"
+              # The checkout is the merge commit of the pull request: against its first
+              # parent, main, it differs by what the macOS job would newly build. The
+              # base commit of the event can lag behind that parent.
+              if git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+                range="HEAD^1..HEAD"
+              fi
               ;;
             push)
               # Since the last green run, not since the previous push: a newer push
