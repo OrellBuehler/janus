@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import ImageIO
 @testable import Janus
 import JanusKit
 import XCTest
@@ -42,6 +43,8 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
     let isMultiCamSupported = true
     let hasAudio = false
     let orientation = SourceOrientation()
+    /// Once set, the source has photo outputs, which deliver these.
+    var photos: [CameraPosition: Data]?
 
     private let queue: DispatchQueue
     private let synthetic: SyntheticFrameSource
@@ -49,6 +52,22 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
     init(queue: DispatchQueue) {
         self.queue = queue
         synthetic = SyntheticFrameSource(queue: queue)
+    }
+
+    var hasPhotoOutputs: Bool {
+        photos != nil
+    }
+
+    func capturePhotos(
+        of cameras: [CameraPosition],
+        turns _: [CameraPosition: Int],
+        completion: @escaping @Sendable (PhotoOutcome) -> Void
+    ) {
+        queue.async {
+            completion(.captured(cameras.compactMap { camera in
+                self.photos?[camera].map { CapturedPhoto(camera: camera, data: $0) }
+            }))
+        }
     }
 
     func formats(for camera: CameraPosition) -> [FormatDescriptor] {
@@ -98,6 +117,7 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
 /// before the next one.
 private final class Rig {
     let engine: CaptureEngine
+    let source: ManualSource
     let library: Library
     let detector: FakeFaceDetector
     private let pictures: [CameraPosition: CVPixelBuffer]
@@ -105,11 +125,13 @@ private final class Rig {
 
     init(
         engine: CaptureEngine,
+        source: ManualSource,
         library: Library,
         detector: FakeFaceDetector,
         pictures: [CameraPosition: CVPixelBuffer]
     ) {
         self.engine = engine
+        self.source = source
         self.library = library
         self.detector = detector
         self.pictures = pictures
@@ -173,7 +195,12 @@ final class FaceTests: XCTestCase {
     /// Following a face on cameras driven by hand. The front picture is orange on the left and blue on the right.
     private func makeRig(_ change: (inout AppSettings) -> Void) throws -> Rig {
         let detector = FakeFaceDetector()
-        let (engine, library) = try makeEngine(detector: detector, source: { ManualSource(queue: $0) }) {
+        var made: ManualSource?
+        let (engine, library) = try makeEngine(detector: detector, source: { queue in
+            let source = ManualSource(queue: queue)
+            made = source
+            return source
+        }) {
             $0.followFace = true
             $0.mirrorFront = false
             $0.lowPowerPreview = false
@@ -191,7 +218,13 @@ final class FaceTests: XCTestCase {
         )
         engine.start()
         XCTAssertTrue(wait { engine.snapshot.isReady })
-        return Rig(engine: engine, library: library, detector: detector, pictures: [.back: back, .front: front])
+        return try Rig(
+            engine: engine,
+            source: XCTUnwrap(made),
+            library: library,
+            detector: detector,
+            pictures: [.back: back, .front: front]
+        )
     }
 
     private func change(_ rig: Rig, _ edit: (inout LayoutState) -> Void) {
@@ -341,6 +374,39 @@ final class FaceTests: XCTestCase {
         let sidecar = try Sidecar.decode(Data(contentsOf: url))
         XCTAssertEqual(sidecar.faceTracks?.front, FaceTrack(samples: [FaceSample(time: 0, face: rightFace)]))
         XCTAssertNil(sidecar.faceTracks?.back)
+    }
+
+    /// A plain picture as a camera stores it, with its orientation tag.
+    private func heic(width: Int, height: Int, orientation: Int) throws -> Data {
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        let picture = try XCTUnwrap(CIContext().createCGImage(CIImage(color: .gray).cropped(to: rect), from: rect))
+        let data = NSMutableData()
+        let type = AVFileType.heic.rawValue as CFString
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData, type, 1, nil))
+        let properties = [kCGImagePropertyOrientation: orientation] as CFDictionary
+        CGImageDestinationAddImage(destination, picture, properties)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    /// The faces stored with a two-file photo whose pictures the photo outputs deliver as `picture`.
+    private func facesOfAPhoto(_ picture: Data) throws -> FaceTracks? {
+        let rig = try makeRig { $0.photoSaveMode = .twoFiles }
+        rig.step(60)
+        rig.source.photos = [.back: picture, .front: picture]
+        rig.engine.capturePhoto()
+        XCTAssertTrue(wait { rig.engine.snapshot.notice == .photoSaved(inPhotos: false) })
+        let url = try XCTUnwrap(rig.library.items().first?.sidecar)
+        return try Sidecar.decode(Data(contentsOf: url)).faceTracks
+    }
+
+    func testAPhotoOfThePhotoOutputsKeepsTheFaceOnlyInTheShapeOfTheVideo() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        // Stored on their side with a tag, as cameras do. Upright the first has the 16:9 of the frames, the second
+        // is 4:3.
+        let same = try facesOfAPhoto(heic(width: 360, height: 640, orientation: 6))
+        XCTAssertEqual(same?.front?.samples.first?.face, rightFace)
+        XCTAssertNil(try facesOfAPhoto(heic(width: 480, height: 640, orientation: 6)))
     }
 
     /// The button off and on, a drag followed by the button and another layout in between: every frame of the

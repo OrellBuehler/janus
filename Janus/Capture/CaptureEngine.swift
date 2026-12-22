@@ -869,6 +869,28 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         return FaceTracks([camera: [FaceSample(time: 0, face: face)]], since: 0)
     }
 
+    /// The same for photos from the photo outputs, which can show more than the video the face was found in. The
+    /// place only counts for a photo of the same shape; otherwise the editor looks through the photo itself.
+    private func faceTracks(forPhotoWith layout: LayoutState, from photos: [CameraPosition: Data]) -> FaceTracks? {
+        guard let camera = faceCamera(of: layout), let tracks = faceTracks(forPhotoWith: layout) else { return nil }
+        let photo = photos[camera].flatMap(PhotoComposer.uprightSize(of:))
+        let video = uprightSize(of: camera)
+        guard let photo, let video, FaceFollow.isSameShape(photo, video) else {
+            let text = { (size: Canvas) -> String in "\(size.width)x\(size.height)" }
+            let sizes = (photo.map(text) ?? "?", video.map(text) ?? "?")
+            Diagnostics.shared.log("faces", "not stored with the photo: it is \(sizes.0), the video \(sizes.1)")
+            return nil
+        }
+        return tracks
+    }
+
+    /// The size of the upright picture of `camera`, as its last frame has it.
+    private func uprightSize(of camera: CameraPosition) -> Canvas? {
+        guard let frame = latest[camera] else { return nil }
+        let size = Canvas(width: CVPixelBufferGetWidth(frame.buffer), height: CVPixelBufferGetHeight(frame.buffer))
+        return orientation.turns(for: camera) % 2 == 0 ? size : size.rotated
+    }
+
     /// For tests that drive the frames by hand: returns once what the last search found counts.
     func waitForFaceSearch() {
         faces.waitForSearch()
@@ -877,15 +899,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// `layout` as it is drawn: with the section of the picture that follows a face.
     private func resolved(_ layout: LayoutState) -> LayoutState {
-        guard let index = layout.followingPane, let frame = latest[layout.panes[index].camera] else { return layout }
-        let width = Double(CVPixelBufferGetWidth(frame.buffer))
-        let height = Double(CVPixelBufferGetHeight(frame.buffer))
-        let isTurned = orientation.turns(for: layout.panes[index].camera) % 2 != 0
-        return layout.following(
-            faceAim,
-            canvasAspect: canvas.aspect,
-            sourceAspect: isTurned ? height / width : width / height
-        )
+        guard let index = layout.followingPane, let size = uprightSize(of: layout.panes[index].camera) else {
+            return layout
+        }
+        return layout.following(faceAim, canvasAspect: canvas.aspect, sourceAspect: size.aspect)
     }
 
     private func reportFaces() {
@@ -1314,7 +1331,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)],
-                faceTracks: faceTracks(forPhotoWith: layout)
+                faceTracks: faceTracks(forPhotoWith: layout, from: data)
             )
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
             writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }

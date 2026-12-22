@@ -36,6 +36,12 @@ public enum FaceFollow {
         }
     }
 
+    /// Whether two upright pictures of a camera have the same shape. A face found in one is only known to be at the
+    /// same place in the other then: a photo can show more than the video does.
+    public static func isSameShape(_ first: Canvas, _ second: Canvas) -> Bool {
+        abs(first.aspect / second.aspect - 1) < 0.01
+    }
+
     /// What is left of a distance after `duration`: at full speed while it is far, then closing in exponentially.
     static func remaining(_ distance: Double, after duration: Double, speed: Double, timeConstant: Double) -> Double {
         var distance = distance

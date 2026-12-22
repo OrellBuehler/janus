@@ -462,6 +462,13 @@ struct FollowingPaneTests {
         #expect(!kept.followsFace)
     }
 
+    @Test func aPlaceOnlyCountsForAPictureOfTheSameShape() {
+        let video = Canvas(width: 1080, height: 1920)
+        #expect(FaceFollow.isSameShape(video, Canvas(width: 2268, height: 4032)))
+        #expect(!FaceFollow.isSameShape(video, Canvas(width: 3024, height: 4032)))
+        #expect(!FaceFollow.isSameShape(video, Canvas(width: 4032, height: 2268)))
+    }
+
     @Test func facesAreSearchedLessOftenWhenHot() {
         #expect(FaceFollow.detectionInterval(for: .nominal) == 0.2)
         #expect(FaceFollow.detectionInterval(for: .fair) == 0.2)
