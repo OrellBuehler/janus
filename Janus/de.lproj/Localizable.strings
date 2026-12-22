@@ -203,3 +203,10 @@
 "capture.level" = "Wasserwaage";
 "capture.level.level" = "Gerade";
 "capture.level.tilted" = "Schief";
+"settings.section.sound" = "Ton";
+"settings.sound" = "Mikrofon";
+"settings.sound.everything" = "Rundum";
+"settings.sound.frontAndBack" = "Vorne und hinten";
+"settings.sound.footer" = "Vorne und hinten: Der Ton folgt dem grossen Bild, bei zwei Dateien bekommt jede ihre Seite. Dafür braucht es Front- und Rückkamera.";
+"settings.sound.locked.single" = "Nicht mit nur einem Bild möglich.";
+"settings.sound.locked.second" = "Nur mit der Frontkamera als zweitem Bild.";

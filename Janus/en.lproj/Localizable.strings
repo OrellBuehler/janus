@@ -203,3 +203,10 @@
 "capture.level" = "Level";
 "capture.level.level" = "Level";
 "capture.level.tilted" = "Tilted";
+"settings.section.sound" = "Sound";
+"settings.sound" = "Microphone";
+"settings.sound.everything" = "Everything around";
+"settings.sound.frontAndBack" = "Front and back";
+"settings.sound.footer" = "Front and back: the sound follows the large picture, and two separate files get one side each. It needs the front and back cameras.";
+"settings.sound.locked.single" = "Not available with one picture.";
+"settings.sound.locked.second" = "Only with the front camera as second picture.";

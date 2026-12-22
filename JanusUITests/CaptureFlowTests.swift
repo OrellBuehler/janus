@@ -435,6 +435,38 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertEqual(canvas.frame.height, height, accuracy: 2)
     }
 
+    func testFrontAndBackSoundIsSwitchedOnInTheSettings() {
+        // The argument gives the simulator a microphone and leaves the sound as it comes.
+        let app = launch(["-resolution", "hd720", "-saveMode", "twoFiles", "-sound", "everything"])
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isEnabled })
+        app.buttons["capture.settings"].tap()
+        let table = app.tables["settings.table"]
+        let microphone = app.buttons["settings.sound.menu"].firstMatch
+        for _ in 0 ..< 8 where !(microphone.exists && microphone.isHittable) {
+            table.swipeUp()
+        }
+        XCTAssertTrue(waitForValue(microphone) { $0 == "Everything around" })
+        microphone.tap()
+        app.buttons["Front and back"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(microphone) { $0 == "Front and back" })
+        app.buttons["settings.done"].tap()
+
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isHittable && shutter.isEnabled })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        // The editor offers the tool only for a recording with front and back sound.
+        XCTAssertTrue(app.buttons["editor.sound"].waitForExistence(timeout: 10))
+    }
+
     func testTheEditorKeepsTheChosenSound() {
         let app = launch(["-saveMode", "twoFiles", "-sound", "frontAndBack"])
         let shutter = app.buttons["capture.shutter"]

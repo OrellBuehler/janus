@@ -11,6 +11,7 @@ final class SettingsViewController: UITableViewController {
         case frameRate
         case dynamicRange
         case videoQuality
+        case sound
         case lowPower
         case saveMode
         case photoSize
@@ -110,6 +111,18 @@ final class SettingsViewController: UITableViewController {
         engine.snapshot.isRecording
     }
 
+    /// Why front and back sound cannot work with these cameras, as the key of the text that says so.
+    private var soundLockedReason: String? {
+        let plan = SoundPlan(
+            setting: .frontAndBack,
+            mode: activeMode,
+            second: settings.secondSource,
+            hasSidePorts: true
+        )
+        guard plan.fallback != nil else { return nil }
+        return activeMode == .single ? "settings.sound.locked.single" : "settings.sound.locked.second"
+    }
+
     private var versionText: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
@@ -138,6 +151,10 @@ final class SettingsViewController: UITableViewController {
         if isLocked(.photoSaveMode) {
             photoFooter.append("settings.saveMode.forced")
         }
+        var soundFooter = ["settings.sound.footer"]
+        if let soundLockedReason {
+            soundFooter.append(soundLockedReason)
+        }
         // One picture is always one file.
         var savingFooter: [String] = []
         if activeMode == .dual {
@@ -156,6 +173,7 @@ final class SettingsViewController: UITableViewController {
                 footer: ["settings.video.footer"],
                 rows: [.resolution, .frameRate, .dynamicRange, .videoQuality]
             ),
+            group("settings.section.sound", footer: soundFooter, rows: [.sound]),
             group(
                 "settings.section.photo",
                 footer: photoFooter,
@@ -204,6 +222,8 @@ final class SettingsViewController: UITableViewController {
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower,
              .photoSize:
             isRecording
+        case .sound:
+            isRecording || soundLockedReason != nil
         case .photoSaveMode:
             showsOneCameraTwice
         case .mirror:
@@ -219,8 +239,8 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level:
             false
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics,
-             .photoSize, .photoSaveMode, .volumeButtons:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
+             .diagnostics, .photoSize, .photoSaveMode, .volumeButtons:
             !isLocked(row)
         }
     }
@@ -235,6 +255,7 @@ final class SettingsViewController: UITableViewController {
         case .frameRate: "speedometer"
         case .dynamicRange: "circle.lefthalf.filled"
         case .videoQuality: "slider.horizontal.3"
+        case .sound: "mic"
         case .photoSize: "photo"
         case .saveMode, .photoSaveMode: "square.and.arrow.down"
         case .layout: "pip"
@@ -261,6 +282,7 @@ final class SettingsViewController: UITableViewController {
         case .frameRate: L10n.tr("settings.frameRate")
         case .dynamicRange: L10n.tr("settings.dynamicRange")
         case .videoQuality: L10n.tr("settings.videoQuality")
+        case .sound: L10n.tr("settings.sound")
         case .lowPower: L10n.tr("settings.lowPower")
         case .saveMode: L10n.tr("settings.saveMode")
         case .photoSize: L10n.tr("settings.photoSize")
@@ -287,6 +309,7 @@ final class SettingsViewController: UITableViewController {
         case .frameRate: "settings.frameRate"
         case .dynamicRange: "settings.dynamicRange"
         case .videoQuality: "settings.videoQuality"
+        case .sound: "settings.sound"
         case .lowPower: "settings.lowPower"
         case .saveMode: "settings.saveMode"
         case .photoSize: "settings.photoSize"
@@ -314,6 +337,7 @@ final class SettingsViewController: UITableViewController {
         case .resolution: return label(capture.resolution)
         case .frameRate: return label(capture.frameRate)
         case .dynamicRange: return label(capture.dynamicRange)
+        case .sound: return label(soundLockedReason == nil ? current.sound : .everything)
         case .saveMode: return videoLabel(current.saveMode)
         case .photoSize: return label(current.photoResolution)
         case .photoSaveMode:
@@ -393,6 +417,13 @@ final class SettingsViewController: UITableViewController {
         switch value {
         case .composited: L10n.tr("settings.saveMode.composited")
         case .twoFiles: L10n.tr("settings.saveMode.twoFiles")
+        }
+    }
+
+    private func label(_ value: SoundSource) -> String {
+        switch value {
+        case .everything: L10n.tr("settings.sound.everything")
+        case .frontAndBack: L10n.tr("settings.sound.frontAndBack")
         }
     }
 
@@ -514,6 +545,15 @@ final class SettingsViewController: UITableViewController {
                     mode: mode,
                     second: second,
                     table: table
+                ))
+            }
+        case .sound:
+            for value in SoundSource.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.sound == value,
+                    reason: nil,
+                    change: { $0.sound = value }
                 ))
             }
         case .saveMode:
@@ -887,8 +927,8 @@ final class SettingsViewController: UITableViewController {
         case .deleteFromPhotos: control = makeDeleteFromPhotosSwitch()
         case .videoQuality: control = makeQualitySlider()
         case .pipRoundness, .pipFeather: control = makeSlider(for: row)
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
-             .photoSaveMode, .volumeButtons:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
+             .photoSize, .photoSaveMode, .volumeButtons:
             control = makeMenuButton(for: row, list: options(for: row), locked: locked)
         case .diagnostics, .version: return nil
         }
@@ -906,8 +946,8 @@ final class SettingsViewController: UITableViewController {
         switch row {
         case .diagnostics:
             navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
-             .photoSaveMode, .volumeButtons:
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
+             .photoSize, .photoSaveMode, .volumeButtons:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
         case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level:
             break

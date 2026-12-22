@@ -47,17 +47,63 @@ final class SettingsScreenTests: XCTestCase {
         defer { SettingsStore.shared.settings = stored }
         SettingsStore.shared.settings = AppSettings()
         let screen = try makeScreen()
-        let keys = ["cameras", "video", "photo", "pip", "viewfinder", "saving", "about"]
+        let keys = ["cameras", "video", "sound", "photo", "pip", "viewfinder", "saving", "about"]
         XCTAssertEqual(sections(of: screen), keys.map { L10n.tr("settings.section.\($0)") })
         XCTAssertEqual(try rows(of: screen), [
             "settings.mode", "settings.second", "settings.mirror",
             "settings.resolution", "settings.frameRate", "settings.dynamicRange", "settings.videoQuality",
+            "settings.sound",
             "settings.photoSize", "settings.photoSaveMode",
             "settings.layout", "settings.pipRoundness", "settings.pipFeather",
             "settings.grid", "settings.level", "settings.volumeButtons", "settings.lowPower",
             "settings.saveMode", "settings.deleteFromPhotos",
             "settings.diagnostics", "settings.version",
         ])
+    }
+
+    /// The row of the microphone and the footer of its section.
+    private func sound(of screen: SettingsViewController) throws -> (cell: UITableViewCell, footer: String) {
+        let table: UITableView = screen.tableView
+        let title = L10n.tr("settings.section.sound")
+        let section = try XCTUnwrap((0 ..< screen.numberOfSections(in: table)).first {
+            screen.tableView(table, titleForHeaderInSection: $0) == title
+        })
+        let cell = screen.tableView(table, cellForRowAt: IndexPath(row: 0, section: section))
+        XCTAssertEqual(cell.accessibilityIdentifier, "settings.sound")
+        return try (cell, XCTUnwrap(screen.tableView(table, titleForFooterInSection: section)))
+    }
+
+    func testTheMicrophoneOffersBothSoundsWithTwoCameras() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        SettingsStore.shared.settings = AppSettings(sound: .frontAndBack)
+        let row = try sound(of: makeScreen())
+        let button = try XCTUnwrap(row.cell.accessoryView as? UIButton)
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertEqual(button.accessibilityValue, L10n.tr("settings.sound.frontAndBack"))
+        XCTAssertEqual(button.menu?.children.map(\.title), [
+            L10n.tr("settings.sound.everything"), L10n.tr("settings.sound.frontAndBack"),
+        ])
+        XCTAssertEqual(row.footer, L10n.tr("settings.sound.footer"))
+    }
+
+    func testTheMicrophoneIsDimmedAndSaysWhyWhereFrontAndBackCannotWork() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        let cases = [
+            (AppSettings(mode: .single, sound: .frontAndBack), "settings.sound.locked.single"),
+            (AppSettings(secondSource: .ultraWide, sound: .frontAndBack), "settings.sound.locked.second"),
+            (AppSettings(secondSource: .same, sound: .frontAndBack), "settings.sound.locked.second"),
+        ]
+        for (settings, reason) in cases {
+            SettingsStore.shared.settings = settings
+            let row = try sound(of: makeScreen())
+            let button = try XCTUnwrap(row.cell.accessoryView as? UIButton)
+            XCTAssertFalse(button.isEnabled, reason)
+            XCTAssertTrue(row.cell.accessibilityTraits.contains(.notEnabled), reason)
+            XCTAssertEqual(button.accessibilityValue, L10n.tr("settings.sound.everything"), reason)
+            XCTAssertTrue(row.footer.contains(L10n.tr(reason)), reason)
+        }
     }
 
     /// The table as the phones of these widths lay it out: every title gets the width its longest word needs.
@@ -145,7 +191,7 @@ final class SettingsScreenTests: XCTestCase {
         defer { SettingsStore.shared.settings = stored }
         SettingsStore.shared.settings = AppSettings(mode: .single)
         let screen = try makeScreen()
-        let keys = ["cameras", "video", "photo", "viewfinder", "saving", "about"]
+        let keys = ["cameras", "video", "sound", "photo", "viewfinder", "saving", "about"]
         XCTAssertEqual(sections(of: screen), keys.map { L10n.tr("settings.section.\($0)") })
         let identifiers = try rows(of: screen)
         XCTAssertTrue(identifiers.contains("settings.camera"))
