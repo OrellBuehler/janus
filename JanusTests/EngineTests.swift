@@ -1164,6 +1164,10 @@ final class EngineTests: XCTestCase {
         let stall: Double
     }
 
+    /// The encoder of a simulator takes five pictures and then none for about two seconds, also when nothing is
+    /// stabilized. What is measured in a file has to come after that.
+    private static let encoderStart = 5.0
+
     /// Pictures that arrive half a second late: the recording waits for those from before the stop.
     private func recordStabilized() throws -> StabilizedTake {
         let (engine, library) = try makeEngine(source: { queue in
@@ -1181,7 +1185,7 @@ final class EngineTests: XCTestCase {
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
         let recording = engine.queue.sync { engine.source.now.seconds }
-        waitForPictures(engine, source, after: 1.3)
+        waitForPictures(engine, source, after: EngineTests.encoderStart)
         // The cameras stall around the stop: what was captured before it is still to come.
         source.setSilent([.back, .front])
         engine.stopRecording()
@@ -1219,7 +1223,7 @@ final class EngineTests: XCTestCase {
             + soundLog(since: began)
         // All of this holds whatever the encoder dropped.
         XCTAssertLessThan(try XCTUnwrap(start, summary), 0.25, summary)
-        XCTAssertGreaterThan(sound, 1.2, summary)
+        XCTAssertGreaterThan(sound, EngineTests.encoderStart - 0.1, summary)
         XCTAssertLessThan(sound, take.stop + 0.1, summary)
         XCTAssertGreaterThanOrEqual(times.count + dropped, take.pictures, summary)
         try XCTSkipIf(take.stall > 0.2, "no picture taken in the last \(take.stall) s before the stop\n\(summary)")
@@ -1291,7 +1295,7 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
-        waitForPictures(engine, source, after: 1)
+        waitForPictures(engine, source, after: EngineTests.encoderStart)
         var layout = engine.layout
         layout.swap()
         engine.layout = layout
