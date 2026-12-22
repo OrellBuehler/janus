@@ -1099,7 +1099,7 @@ final class EngineTests: XCTestCase {
         source: ((DispatchQueue) -> FrameSource)? = nil,
         location: LocationProvider,
         _ change: (inout AppSettings) -> Void
-    ) throws -> LibraryItem {
+    ) throws -> Janus.LibraryItem {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeEngine(source: source, location: location, change)
         engine.start()
