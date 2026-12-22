@@ -93,6 +93,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var focusedTaps: [String: Int] = [:]
     private var heldExposures: [String: (tap: Int, exposure: LockedExposure)] = [:]
     private var holdChecks: [String: HoldCheck] = [:]
+    /// Session queue only: the light was asked for and the cameras have not stopped since; how it was last said
+    /// to stand.
+    private var torchControl = TorchControl()
+    private var torchState = TorchState.absent
+    private var torchObservers: [NSKeyValueObservation] = []
     private var audioOutput: AVCaptureAudioDataOutput?
     private var audioConnection: AVCaptureConnection?
     /// Session queue only.
@@ -311,6 +316,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         observers = []
         pressureObservers = []
+        torchObservers = []
         outputs = [:]
         inputs = [:]
         videoConnections = [:]
@@ -370,6 +376,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             self?.sessionQueue.async { self?.appliedKey = nil }
             queue.async { self?.sink?.receive(.failed(text)) }
         })
+        if let torch = devices[.back], torch.hasTorch, sessionDevices.contains(torch) {
+            // A hot phone takes the light away.
+            torchObservers.append(torch.observe(\.isTorchAvailable) { [weak self] _, _ in
+                guard let self else { return }
+                sessionQueue.async { self.applyTorch() }
+            })
+        }
         for device in sessionDevices {
             observers.append(center.addObserver(
                 forName: AVCaptureDevice.subjectAreaDidChangeNotification,
@@ -608,6 +621,57 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             Diagnostics.shared.log("thermal", "frame rate \(target) fps")
         }
+    }
+
+    // MARK: Torch
+
+    func setTorch(_ isOn: Bool) {
+        sessionQueue.async {
+            self.torchControl.set(isOn)
+            self.applyTorch()
+        }
+    }
+
+    /// Brings the one light of the phone in line with what is wanted and says how it stands. It is a property of the
+    /// back camera, not of the session: it also has to go off when that camera is no longer in use. Session queue.
+    private func applyTorch() {
+        guard let device = devices[.back], device.hasTorch else {
+            report(torch: torchControl.update(hasTorch: false, isInUse: false, isRunning: false, isAvailable: false))
+            return
+        }
+        var state = torchControl.update(
+            hasTorch: true,
+            isInUse: inputs[.back] != nil,
+            // A session that failed or found no format is stopped.
+            isRunning: session?.isRunning == true,
+            isAvailable: device.isTorchAvailable && device.isTorchModeSupported(.on)
+        )
+        if state == .on || device.torchMode != .off {
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if state == .on {
+                    try device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
+                } else if device.isTorchModeSupported(.off) {
+                    device.torchMode = .off
+                }
+            } catch {
+                torchControl.set(false)
+                if state == .on {
+                    state = .off
+                }
+                Diagnostics.shared.log("torch", "not set: \(error.localizedDescription)")
+            }
+        }
+        report(torch: state)
+    }
+
+    private func report(torch: TorchState) {
+        if torch != torchState {
+            torchState = torch
+            Diagnostics.shared.log("torch", "\(torch)")
+        }
+        outputQueue.async { self.sink?.receive(.torch(torch)) }
     }
 
     // MARK: Exposure
@@ -1059,6 +1123,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         sessionQueue.async {
             var result: AppliedFormat?
             defer {
+                // A new format puts the light out.
+                self.applyTorch()
                 let result = result
                 self.outputQueue.async { completion(result) }
             }
@@ -1112,6 +1178,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     func stop(completion: (@Sendable () -> Void)?) {
         sessionQueue.async {
+            self.torchControl.set(false)
+            self.applyTorch()
             self.session?.stopRunning()
             if let completion {
                 self.outputQueue.async(execute: completion)

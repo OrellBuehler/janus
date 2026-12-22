@@ -32,6 +32,13 @@ enum AppEnvironment {
         #endif
     }
 
+    /// UI tests have no motion sensor: how the phone is held comes as `-gravity x,y,z`.
+    static var testGravity: (x: Double, y: Double, z: Double)? {
+        guard isUITest, let raw = value(after: "-gravity") else { return nil }
+        let parts = raw.split(separator: ",").compactMap { Double($0) }
+        return parts.count == 3 ? (parts[0], parts[1], parts[2]) : nil
+    }
+
     static func value(after flag: String) -> String? {
         guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]

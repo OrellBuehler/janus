@@ -385,6 +385,106 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in isRunning() })
     }
 
+    func testTheTorchBelongsToTheBackCameraAndGoesOffWithEveryPause() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.torch == .off })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(engine.snapshot.torch, .on)
+
+        engine.hold()
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+        engine.release()
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        engine.suspend()
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+        engine.resume()
+
+        store.update {
+            $0.mode = .single
+            $0.singleCamera = .front
+        }
+        XCTAssertTrue(wait(engine) { $0.torch == .absent })
+        engine.setTorch(true)
+        engine.queue.sync {}
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(engine.snapshot.torch, .absent)
+    }
+
+    func testASessionThatStaysDeadTakesTheTorchAway() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        // More errors in a row than are answered with a restart.
+        for _ in 0 ... RestartBudget.limit {
+            engine.queue.async { engine.receive(.failed("test")) }
+        }
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+    }
+
+    func testAHotPhoneTakesTheTorchAway() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        source.setTorchAvailable(false)
+        XCTAssertTrue(wait(engine) { $0.torch == .unavailable })
+        source.setTorchAvailable(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+    }
+
+    func testTheTorchStaysThroughTheFormatSwitchesOfARecording() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        record(engine)
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(engine.snapshot.torch, .on)
+    }
+
+    func testAPreparedRecordingRunsTheFullFormatAheadAndGivesItBack() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == Rung(.hd720, 30) })
+        engine.prepareRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == nil })
+        XCTAssertFalse(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+        engine.cancelPreparedRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+
+        // Taken back before the switch is done: it runs to its end, then the lighter format follows.
+        let before = engine.queue.sync { box.source?.lighterAsked.count ?? 0 }
+        // Asked from the queue itself, so that both are there before the source answers.
+        engine.queue.sync {
+            engine.prepareRecording()
+            engine.cancelPreparedRecording()
+        }
+        XCTAssertTrue(wait(engine) { snapshot in
+            let asked = engine.queue.sync { Array(box.source?.lighterAsked.dropFirst(before) ?? []) }
+            return asked == [false, true] && snapshot.previewRung == Rung(.hd720, 30)
+        })
+    }
+
     private func photoSize(_ url: URL) throws -> CGSize {
         let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
         return image.extent.size

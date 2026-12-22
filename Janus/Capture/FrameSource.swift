@@ -32,6 +32,7 @@ enum SourceEvent {
     case thermal(ThermalLevel)
     /// What a camera with a tapped place sees is no longer what was tapped.
     case sceneChanged
+    case torch(TorchState)
 }
 
 /// Receives everything on the queue the source was created with.
@@ -109,6 +110,9 @@ protocol FrameSource: AnyObject, Sendable {
     func capFrameRate(_ rate: Int?)
     /// Brightness, focus and metering of each camera, on the running session. Kept across format changes.
     func setExposures(_ exposures: [CameraPosition: CameraExposure])
+    /// The light of the back camera. Kept across format changes, gone with `stop`; how it stands comes back as an
+    /// event.
+    func setTorch(_ isOn: Bool)
 }
 
 extension FrameSource {
@@ -131,6 +135,8 @@ extension FrameSource {
     func capFrameRate(_: Int?) {}
 
     func setExposures(_: [CameraPosition: CameraExposure]) {}
+
+    func setTorch(_: Bool) {}
 
     /// One camera shown twice has no pair to measure: its rows are the single rows of that camera.
     func sameTable(camera: CameraPosition) -> [CapabilityEntry] {

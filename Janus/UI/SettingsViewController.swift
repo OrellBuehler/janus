@@ -20,6 +20,9 @@ final class SettingsViewController: UITableViewController {
         case deleteFromPhotos
         case pipRoundness
         case pipFeather
+        case grid
+        case level
+        case volumeButtons
         case diagnostics
         case version
     }
@@ -64,6 +67,7 @@ final class SettingsViewController: UITableViewController {
         done.accessibilityIdentifier = "settings.done"
         navigationItem.rightBarButtonItem = done
         tableView.accessibilityIdentifier = "settings.table"
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self], action: #selector(textSizeChanged))
         rebuild()
     }
 
@@ -115,60 +119,69 @@ final class SettingsViewController: UITableViewController {
 
     private func rebuild() {
         let multiCam = engine.snapshot.multiCamSupported
-        var captureRows: [Row] = []
+        var cameraRows: [Row] = []
         if multiCam {
-            captureRows.append(.mode)
+            cameraRows.append(.mode)
             if activeMode == .dual {
-                captureRows.append(.secondSource)
+                cameraRows.append(.secondSource)
             }
         }
         if activeMode == .single || showsOneCameraTwice {
-            captureRows.append(.camera)
+            cameraRows.append(.camera)
         }
-        var result: [Group] = []
-        if !captureRows.isEmpty {
-            let headerKey = multiCam ? "settings.section.mode" : "settings.section.camera"
-            let footer: String? = multiCam ? L10n.tr("settings.mode.footer") : nil
-            result.append(Group(header: L10n.tr(headerKey), footer: footer, rows: captureRows))
-        }
-        result.append(Group(
-            header: L10n.tr("settings.section.video"),
-            footer: [L10n.tr("settings.videoQuality.footer"), L10n.tr("settings.lowPower.footer")]
-                .joined(separator: "\n\n"),
-            rows: [.resolution, .frameRate, .dynamicRange, .videoQuality, .lowPower]
-        ))
-        var savingFooter = [L10n.tr(showsOneCameraTwice ? "settings.saving.footer.same" : "settings.saving.footer")]
+        cameraRows.append(.mirror)
+        var cameraFooter = multiCam ? ["settings.mode.footer"] : []
         if isLocked(.mirror) {
-            savingFooter.append(L10n.tr("settings.mirror.locked"))
+            cameraFooter.append("settings.mirror.locked")
         }
-        savingFooter.append(L10n.tr("settings.deleteFromPhotos.footer"))
-        result.append(Group(
-            header: L10n.tr("settings.section.saving"),
-            footer: savingFooter.joined(separator: "\n\n"),
-            rows: [.saveMode, .layout, .mirror, .deleteFromPhotos]
-        ))
+        var photoFooter = ["settings.photo.footer"]
+        if isLocked(.photoSaveMode) {
+            photoFooter.append("settings.saveMode.forced")
+        }
+        // One picture is always one file.
+        var savingFooter: [String] = []
         if activeMode == .dual {
-            result.append(Group(
-                header: L10n.tr("settings.section.pip"),
-                footer: L10n.tr("settings.pip.footer"),
-                rows: [.pipRoundness, .pipFeather]
+            savingFooter.append(showsOneCameraTwice ? "settings.saving.footer.same" : "settings.saving.footer")
+        }
+        savingFooter.append("settings.deleteFromPhotos.footer")
+
+        var result = [
+            group(
+                multiCam ? "settings.section.cameras" : "settings.section.camera",
+                footer: cameraFooter,
+                rows: cameraRows
+            ),
+            group(
+                "settings.section.video",
+                footer: ["settings.video.footer"],
+                rows: [.resolution, .frameRate, .dynamicRange, .videoQuality]
+            ),
+            group(
+                "settings.section.photo",
+                footer: photoFooter,
+                rows: activeMode == .dual ? [.photoSize, .photoSaveMode] : [.photoSize]
+            ),
+        ]
+        if activeMode == .dual {
+            result.append(group(
+                "settings.section.pip",
+                footer: ["settings.pip.footer"],
+                rows: [.layout, .pipRoundness, .pipFeather]
             ))
         }
-        var photoFooter = [L10n.tr("settings.photo.footer")]
-        if isLocked(.photoSaveMode) {
-            photoFooter.append(L10n.tr("settings.saveMode.forced"))
-        }
-        result.append(Group(
-            header: L10n.tr("settings.section.photo"),
-            footer: photoFooter.joined(separator: "\n\n"),
-            rows: activeMode == .dual ? [.photoSize, .photoSaveMode] : [.photoSize]
+        result.append(group(
+            "settings.section.viewfinder",
+            footer: ["settings.viewfinder.footer"],
+            rows: [.grid, .level, .volumeButtons, .lowPower]
         ))
-        result.append(Group(
-            header: L10n.tr("settings.section.about"),
-            footer: nil,
-            rows: [.diagnostics, .version]
-        ))
+        result.append(group("settings.section.saving", footer: savingFooter, rows: [.saveMode, .deleteFromPhotos]))
+        result.append(group("settings.section.about", footer: [], rows: [.diagnostics, .version]))
         groups = result
+    }
+
+    private func group(_ header: String, footer: [String], rows: [Row]) -> Group {
+        let text = footer.map { L10n.tr($0) }.joined(separator: "\n\n")
+        return Group(header: L10n.tr(header), footer: text.isEmpty ? nil : text, rows: rows)
     }
 
     private func reload() {
@@ -176,6 +189,10 @@ final class SettingsViewController: UITableViewController {
         guard !isSliding else { return }
         rebuild()
         tableView.reloadData()
+    }
+
+    @objc private func textSizeChanged() {
+        reload()
     }
 
     private func item(at indexPath: IndexPath) -> Row {
@@ -192,18 +209,44 @@ final class SettingsViewController: UITableViewController {
         case .mirror:
             activeMode == .dual && !settings.secondSource.isMirrored
                 && !(showsOneCameraTwice && settings.sameCamera == .front)
-        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather, .deleteFromPhotos:
+        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level,
+             .volumeButtons:
             false
         }
     }
 
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
-        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos:
+        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .diagnostics,
-             .photoSize, .photoSaveMode:
+             .photoSize, .photoSaveMode, .volumeButtons:
             !isLocked(row)
+        }
+    }
+
+    private func symbol(_ row: Row) -> String {
+        switch row {
+        case .mode: "square.on.square"
+        case .secondSource: "camera.on.rectangle"
+        case .camera: "camera"
+        case .mirror: "arrow.left.and.right.righttriangle.left.righttriangle.right"
+        case .resolution: "4k.tv"
+        case .frameRate: "speedometer"
+        case .dynamicRange: "circle.lefthalf.filled"
+        case .videoQuality: "slider.horizontal.3"
+        case .photoSize: "photo"
+        case .saveMode, .photoSaveMode: "square.and.arrow.down"
+        case .layout: "pip"
+        case .pipRoundness: "app"
+        case .pipFeather: "circle.dashed"
+        case .grid: "grid"
+        case .level: "level"
+        case .volumeButtons: "speaker.wave.2"
+        case .lowPower: "leaf"
+        case .deleteFromPhotos: "trash"
+        case .diagnostics: "stethoscope"
+        case .version: "info.circle"
         }
     }
 
@@ -227,6 +270,9 @@ final class SettingsViewController: UITableViewController {
         case .deleteFromPhotos: L10n.tr("settings.deleteFromPhotos")
         case .pipRoundness: L10n.tr("settings.pipRoundness")
         case .pipFeather: L10n.tr("settings.pipFeather")
+        case .grid: L10n.tr("settings.grid")
+        case .level: L10n.tr("settings.level")
+        case .volumeButtons: L10n.tr("settings.volumeButtons")
         case .diagnostics: L10n.tr("settings.diagnostics")
         case .version: L10n.tr("settings.version")
         }
@@ -250,6 +296,9 @@ final class SettingsViewController: UITableViewController {
         case .deleteFromPhotos: "settings.deleteFromPhotos"
         case .pipRoundness: "settings.pipRoundness"
         case .pipFeather: "settings.pipFeather"
+        case .grid: "settings.grid"
+        case .level: "settings.level"
+        case .volumeButtons: "settings.volumeButtons"
         case .diagnostics: "settings.diagnostics"
         case .version: "settings.version"
         }
@@ -272,8 +321,9 @@ final class SettingsViewController: UITableViewController {
             return label(saveMode)
         case .layout: return label(current.defaultLayout)
         case .videoQuality: return qualityText(current.videoQuality)
+        case .volumeButtons: return label(current.volumeButtons)
         case .version: return versionText
-        case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos: return nil
+        case .mirror, .lowPower, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level: return nil
         }
     }
 
@@ -356,6 +406,13 @@ final class SettingsViewController: UITableViewController {
         case .pip: L10n.tr("capture.layout.pip")
         case .sideBySide: L10n.tr("capture.layout.sideBySide")
         case .topBottom: L10n.tr("capture.layout.topBottom")
+        }
+    }
+
+    private func label(_ value: VolumeButtonAction) -> String {
+        switch value {
+        case .video: L10n.tr("settings.volumeButtons.video")
+        case .photo: L10n.tr("settings.volumeButtons.photo")
         }
     }
 
@@ -495,7 +552,17 @@ final class SettingsViewController: UITableViewController {
                     change: { $0.defaultLayout = value }
                 ))
             }
-        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos:
+        case .volumeButtons:
+            for value in VolumeButtonAction.allCases {
+                result.append(Option(
+                    title: label(value),
+                    isSelected: current.volumeButtons == value,
+                    reason: nil,
+                    change: { $0.volumeButtons = value }
+                ))
+            }
+        case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos,
+             .grid, .level:
             break
         }
         return result
@@ -579,7 +646,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     private func makeSlider(for row: Row) -> UISlider {
-        let slider = UISlider(frame: CGRect(x: 0, y: 0, width: 170, height: 30))
+        let slider = UISlider(frame: CGRect(x: 0, y: 0, width: 140, height: 30))
         slider.minimumValue = 0
         slider.maximumValue = 1
         let style = settings.pipStyle
@@ -599,7 +666,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     private func makeQualitySlider() -> UISlider {
-        let slider = UISlider(frame: CGRect(x: 0, y: 0, width: 170, height: 30))
+        let slider = UISlider(frame: CGRect(x: 0, y: 0, width: 150, height: 30))
         slider.minimumValue = 0
         slider.maximumValue = 1
         slider.trackConfiguration = UISlider.TrackConfiguration(
@@ -629,10 +696,17 @@ final class SettingsViewController: UITableViewController {
         let text = qualityText(quality)
         sender.accessibilityValue = text
         // The table does not reload while a finger is on the slider: only the numbers of this row follow.
-        for cell in tableView.visibleCells where cell.accessoryView === sender {
-            guard var content = cell.contentConfiguration as? UIListContentConfiguration else { continue }
-            content.secondaryText = text
-            cell.contentConfiguration = content
+        for cell in tableView.visibleCells where sender.isDescendant(of: cell) {
+            let stack = cell.contentView.subviews.first as? UIStackView
+            if var content = cell.contentConfiguration as? UIListContentConfiguration {
+                content.secondaryText = text
+                cell.contentConfiguration = content
+            } else if let list = stack?.arrangedSubviews.first as? UIListContentView,
+                      var content = list.configuration as? UIListContentConfiguration
+            {
+                content.secondaryText = text
+                list.configuration = content
+            }
         }
     }
 
@@ -664,16 +738,6 @@ final class SettingsViewController: UITableViewController {
 
     @objc private func doneTapped() {
         dismiss(animated: true)
-    }
-
-    @objc private func mirrorChanged(_ sender: UISwitch) {
-        let value = sender.isOn
-        SettingsStore.shared.update { $0.mirrorFront = value }
-    }
-
-    @objc private func lowPowerChanged(_ sender: UISwitch) {
-        let value = sender.isOn
-        SettingsStore.shared.update { $0.lowPowerPreview = value }
     }
 
     /// Deleting needs full access to the photo library: asked for when the setting is turned on, which goes off
@@ -713,21 +777,17 @@ final class SettingsViewController: UITableViewController {
         return toggle
     }
 
-    private func makeLowPowerSwitch() -> UISwitch {
+    /// A row that only turns something on or off.
+    private func makeSwitch(for row: Row, _ setting: WritableKeyPath<AppSettings, Bool> & Sendable) -> UISwitch {
         let toggle = UISwitch()
-        toggle.isOn = settings.lowPowerPreview
-        toggle.accessibilityIdentifier = identifier(.lowPower)
-        toggle.accessibilityLabel = rowTitle(.lowPower)
-        toggle.addTarget(self, action: #selector(lowPowerChanged(_:)), for: .valueChanged)
-        return toggle
-    }
-
-    private func makeMirrorSwitch() -> UISwitch {
-        let toggle = UISwitch()
-        toggle.isOn = settings.mirrorFront
-        toggle.accessibilityIdentifier = identifier(.mirror)
-        toggle.accessibilityLabel = rowTitle(.mirror)
-        toggle.addTarget(self, action: #selector(mirrorChanged(_:)), for: .valueChanged)
+        toggle.isOn = settings[keyPath: setting]
+        toggle.accessibilityIdentifier = identifier(row)
+        toggle.accessibilityLabel = rowTitle(row)
+        toggle.addAction(UIAction { action in
+            guard let toggle = action.sender as? UISwitch else { return }
+            let value = toggle.isOn
+            SettingsStore.shared.update { $0[keyPath: setting] = value }
+        }, for: .valueChanged)
         return toggle
     }
 
@@ -753,53 +813,104 @@ final class SettingsViewController: UITableViewController {
         let row = item(at: indexPath)
         let locked = isLocked(row)
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        let control = makeControl(for: row, locked: locked)
+        // No word of a title is broken for the control beside it: the value, or the control, goes below.
+        let fits = control.map { hasRoom(for: rowTitle(row), beside: $0.bounds.width) } ?? true
+        let menu = control as? UIButton
         // The numbers of the quality row sit below its title: the slider needs the room beside it.
-        var content: UIListContentConfiguration = if case .videoQuality = row {
+        var content: UIListContentConfiguration = if row == .videoQuality || (menu != nil && !fits) {
             .subtitleCell()
         } else {
             .valueCell()
         }
-        let choices = options(for: row)
         content.text = rowTitle(row)
-        content.secondaryText = choices.isEmpty ? valueText(row) : nil
+        content.secondaryText = menu != nil && fits ? nil : valueText(row)
+        content.image = UIImage(systemName: symbol(row))
         if locked {
+            content.imageProperties.tintColor = .tertiaryLabel
             content.textProperties.color = .secondaryLabel
             content.secondaryTextProperties.color = .tertiaryLabel
             cell.accessibilityTraits.insert(.notEnabled)
         }
-        cell.contentConfiguration = content
         cell.accessibilityIdentifier = identifier(row)
         if isSelectable(row) {
             cell.selectionStyle = .default
         } else {
             cell.selectionStyle = .none
         }
-        switch row {
-        case .diagnostics:
+        if row == .diagnostics {
             cell.accessoryType = .disclosureIndicator
-        case .mirror:
-            let toggle = makeMirrorSwitch()
-            toggle.isEnabled = !locked
-            cell.accessoryView = toggle
-        case .lowPower:
-            let toggle = makeLowPowerSwitch()
-            toggle.isEnabled = !locked
-            cell.accessoryView = toggle
-        case .deleteFromPhotos:
-            cell.accessoryView = makeDeleteFromPhotosSwitch()
-        case .videoQuality:
-            let slider = makeQualitySlider()
-            slider.isEnabled = !locked
-            cell.accessoryView = slider
-        case .pipRoundness, .pipFeather:
-            cell.accessoryView = makeSlider(for: row)
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
-             .photoSaveMode:
-            cell.accessoryView = makeMenuButton(for: row, list: choices, locked: locked)
-        case .version:
-            break
+        }
+        if let menu, !fits {
+            // The value stands below the title: the button keeps only its arrows.
+            menu.configuration?.title = nil
+            menu.sizeToFit()
+        }
+        if let control, menu == nil, !fits {
+            place(content, above: control, in: cell)
+        } else {
+            cell.contentConfiguration = content
+            cell.accessoryView = control
         }
         return cell
+    }
+
+    /// What sits at the end of a row; nil for one that only shows something or leads on.
+    private func makeControl(for row: Row, locked: Bool) -> UIControl? {
+        let control: UIControl
+        switch row {
+        case .mirror: control = makeSwitch(for: row, \.mirrorFront)
+        case .lowPower: control = makeSwitch(for: row, \.lowPowerPreview)
+        case .grid: control = makeSwitch(for: row, \.grid)
+        case .level: control = makeSwitch(for: row, \.level)
+        case .deleteFromPhotos: control = makeDeleteFromPhotosSwitch()
+        case .videoQuality: control = makeQualitySlider()
+        case .pipRoundness, .pipFeather: control = makeSlider(for: row)
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
+             .photoSaveMode, .volumeButtons:
+            control = makeMenuButton(for: row, list: options(for: row), locked: locked)
+        case .diagnostics, .version: return nil
+        }
+        control.isEnabled = !locked
+        return control
+    }
+
+    private func hasRoom(for title: String, beside control: CGFloat) -> Bool {
+        // Not laid out yet.
+        guard tableView.bounds.width > 0 else { return true }
+        return Self.hasRoom(
+            for: title,
+            beside: control,
+            in: tableView.bounds.width - tableView.layoutMargins.left - tableView.layoutMargins.right,
+            font: .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        )
+    }
+
+    /// Whether every word of a title stays in one piece beside a control, in a cell of this width.
+    static func hasRoom(for title: String, beside control: CGFloat, in width: CGFloat, font: UIFont) -> Bool {
+        let longest = title.split(separator: " ")
+            .map { (String($0) as NSString).size(withAttributes: [.font: font]).width }
+            .max() ?? 0
+        // The margins and gaps of the cell, and the symbol, which grows with the text.
+        return longest <= width - control - 48 - 2 * font.pointSize
+    }
+
+    /// The title with its symbol above, the control below it.
+    private func place(_ content: UIListContentConfiguration, above control: UIControl, in cell: UITableViewCell) {
+        // A switch stays at the end of the row, a slider spans it.
+        let below = UIStackView(arrangedSubviews: control is UISwitch ? [UIView(), control] : [control])
+        below.isLayoutMarginsRelativeArrangement = true
+        below.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16)
+        let stack = UIStackView(arrangedSubviews: [UIListContentView(configuration: content), below])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor),
+        ])
     }
 
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
@@ -813,9 +924,9 @@ final class SettingsViewController: UITableViewController {
         case .diagnostics:
             navigationController?.pushViewController(DiagnosticsViewController(engine: engine), animated: true)
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
-             .photoSaveMode:
+             .photoSaveMode, .volumeButtons:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
-        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos:
+        case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level:
             break
         }
     }

@@ -116,6 +116,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// Queue only; tests read it through the queue.
     private(set) var currentFrameRate = 30
     private(set) var exposures: [CameraPosition: CameraExposure] = [:]
+    private var torchControl = TorchControl()
+    private var isTorchAvailable = true
     var isRunning: Bool {
         timer != nil
     }
@@ -219,6 +221,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 )
             }
             guard let target = usable(request.plan) else {
+                self.reportTorch()
                 completion(nil)
                 return
             }
@@ -236,6 +239,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
+            self.reportTorch()
             completion(AppliedFormat(target: entry(target), running: entry(running)))
         }
     }
@@ -253,6 +257,32 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         queue.async { self.exposures = exposures }
     }
 
+    func setTorch(_ isOn: Bool) {
+        queue.async {
+            self.torchControl.set(isOn)
+            self.reportTorch()
+        }
+    }
+
+    /// Takes the light away, or gives it back, as the heat of a phone does.
+    func setTorchAvailable(_ isAvailable: Bool) {
+        queue.async {
+            self.isTorchAvailable = isAvailable
+            self.reportTorch()
+        }
+    }
+
+    /// Like a phone it has one light, beside the back camera.
+    private func reportTorch() {
+        let state = torchControl.update(
+            hasTorch: true,
+            isInUse: request.map { $0.mode == .dual || $0.singleCamera == .back } ?? false,
+            isRunning: timer != nil,
+            isAvailable: isTorchAvailable
+        )
+        sink?.receive(.torch(state))
+    }
+
     func setPortrait(_ portrait: Bool) {
         queue.async {
             self.portrait = portrait
@@ -264,6 +294,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
+            self.reportTorch()
             completion?()
         }
     }

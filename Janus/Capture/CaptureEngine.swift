@@ -46,6 +46,7 @@ struct EngineSnapshot {
     var isStarting = false
     var recordingStart: Date?
     var thermal = ThermalLevel.nominal
+    var torch = TorchState.absent
     var droppedFrames = 0
     var notice: EngineNotice?
     var noticeID = 0
@@ -95,6 +96,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var runningPreview = false
     private var startPending = false
     private var deferredStart = false
+    /// A recording is coming: the full format runs ahead of it.
+    private var startPrepared = false
     private var photoPending = false
     private var photoTicket = 0
     /// The photo was asked of the photo outputs and has not come back yet.
@@ -263,6 +266,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.isSuspended = true
             self.startPending = false
             self.deferredStart = false
+            self.startPrepared = false
             self.photoPending = false
             self.photoViaOutputs = false
             self.publish { $0.isStarting = false }
@@ -300,6 +304,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         isSuspended = true
+        startPrepared = false
         source.stop(completion: nil)
     }
 
@@ -344,6 +349,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if captureChanged, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
+        }
+    }
+
+    // MARK: Torch
+
+    func setTorch(_ isOn: Bool) {
+        queue.async {
+            guard !self.isSuspended else { return }
+            self.source.setTorch(isOn)
         }
     }
 
@@ -536,7 +550,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
     private var holdsFullFormat: Bool {
-        startPending || (photoPending && !photoViaOutputs)
+        startPending || startPrepared || (photoPending && !photoViaOutputs)
     }
 
     private static func lighterPlan(
@@ -643,6 +657,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         case let .interrupted(reason):
             Diagnostics.shared.log("session", "interrupted: \(reason)")
+            source.setTorch(false)
             if recorder == nil {
                 publish(notice: .interrupted)
             } else {
@@ -662,11 +677,16 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             if restarting {
                 configure()
+            } else {
+                // No light behind a dead picture.
+                source.setTorch(false)
             }
         case let .thermal(level):
             thermalChanged(level)
         case .sceneChanged:
             sceneChanged()
+        case let .torch(state):
+            publish { $0.torch = state }
         }
     }
 
@@ -772,8 +792,33 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     // MARK: Recording
 
+    /// The self-timer runs: switches to the format of a recording now, so that it begins when the time is up.
+    func prepareRecording() {
+        queue.async {
+            guard self.recorder == nil, !self.startPending, !self.isSuspended else { return }
+            self.startPrepared = true
+            if self.runningPreview, !self.isConfiguring {
+                self.configure()
+            }
+        }
+    }
+
+    func cancelPreparedRecording() {
+        queue.async {
+            guard self.startPrepared else { return }
+            self.startPrepared = false
+            if self.isConfiguring {
+                // The full format is still on its way: the lighter one follows it.
+                self.needsConfigure = true
+            } else {
+                self.restorePreview()
+            }
+        }
+    }
+
     func startRecording() {
         queue.async {
+            self.startPrepared = false
             guard self.recorder == nil, !self.startPending else { return }
             self.startPending = true
             self.startAsked = CACurrentMediaTime()
