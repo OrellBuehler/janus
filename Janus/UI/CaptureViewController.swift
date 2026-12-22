@@ -28,7 +28,7 @@ final class CaptureViewController: UIViewController {
     private let lockButton = LockButton()
     private var shownBias: Double?
     private let zoomPill = ZoomPill()
-    /// The camera the running pinch zooms; nil while it resizes or crops a picture.
+    /// The camera of the large picture the running pinch began on; nil while it resizes or crops the small one.
     private var pinchedCamera: CameraPosition?
     /// Crop zooms of pictures that are large for now: they apply again once their picture is small.
     private var parkedCrops: [CameraPosition: Double] = [:]
@@ -726,19 +726,32 @@ final class CaptureViewController: UIViewController {
             setZoom(factor * scale, of: slot, settles: settles)
         }
         view.addSubview(zoomPill)
-        // Above the shutter, where the buttons beside it leave that much room.
+        // Above the shutter, between the buttons beside it and the place where the small picture starts out; its
+        // items narrow where that is not enough.
         let center = zoomPill.centerXAnchor.constraint(equalTo: shutter.centerXAnchor)
-        center.priority = .defaultHigh
+        center.priority = .defaultLow
+        let beforeSmallPicture = NSLayoutConstraint(
+            item: zoomPill,
+            attribute: .trailing,
+            relatedBy: .lessThanOrEqual,
+            toItem: view,
+            attribute: .trailing,
+            multiplier: 1 - LayoutLimits.pipMargin - LayoutLimits.pipDefaultSize,
+            constant: 0
+        )
+        // Gives way on a screen too narrow for the smallest items.
+        beforeSmallPicture.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             center,
+            beforeSmallPicture,
             zoomPill.leadingAnchor.constraint(greaterThanOrEqualTo: sideControls.trailingAnchor, constant: 4),
             zoomPill.centerYAnchor.constraint(equalTo: sideControls.centerYAnchor),
         ])
     }
 
-    /// A recording keeps the lens it runs on.
+    /// A video keeps the lens it runs on, from the start of its countdown. A photo waits for a lens change.
     private var maySwitchLens: Bool {
-        !snapshot.isRecording && !snapshot.isStarting && !countdown.isRunning
+        !snapshot.isRecording && !snapshot.isStarting && countdown.shot != .video
     }
 
     /// The zoom of the picture in a slot. One camera shown twice zooms by the crop of the picture.
@@ -764,9 +777,11 @@ final class CaptureViewController: UIViewController {
         layoutReticle()
     }
 
-    /// The pill is about the large picture, the first one where both are that large.
+    /// The pill is about the large picture, the first one where both are that large; during a pinch about the one
+    /// under the fingers.
     private func updateZoom() {
-        guard snapshot.isReady, exposurePanel.isHidden, let shown = zoom(of: engine.layout.primary),
+        guard snapshot.isReady, exposurePanel.isHidden,
+              let shown = zoom(of: pinchedCamera ?? engine.layout.primary),
               shown.items.count > 1
         else {
             zoomPill.isHidden = true
@@ -1707,11 +1722,12 @@ final class CaptureViewController: UIViewController {
         case .began:
             pinchAxis = axis(of: recognizer)
             pinchedPiP = false
-            pinchedCamera = zoomedCamera(at: canvasPoint(recognizer))
+            pinchedCamera = largePicture(at: canvasPoint(recognizer))
         case .changed:
             let scale = Double(recognizer.scale)
             recognizer.scale = 1
-            if let camera = pinchedCamera {
+            // One camera shown twice has no zoom of its own for each picture: the pinched one is cropped.
+            if let camera = pinchedCamera, snapshot.shownTwice == nil {
                 if let factor = zoom(of: camera)?.factor {
                     setZoom(factor * scale, of: camera, settles: false)
                 }
@@ -1720,10 +1736,11 @@ final class CaptureViewController: UIViewController {
             }
         case .ended, .cancelled, .failed:
             // The back camera changes its lens only now, never in the middle of a pinch.
-            if let camera = pinchedCamera, let factor = zoom(of: camera)?.factor {
+            if let camera = pinchedCamera, snapshot.shownTwice == nil, let factor = zoom(of: camera)?.factor {
                 setZoom(factor, of: camera, settles: true)
             }
             pinchedCamera = nil
+            updateZoom()
             if pinchedPiP {
                 let insets = snapInsets
                 let aspect = snapshot.canvas.aspect
@@ -1735,11 +1752,9 @@ final class CaptureViewController: UIViewController {
         }
     }
 
-    /// The camera a pinch at this place zooms; nil on the small picture, which it resizes or crops, and where one
-    /// camera is shown twice, whose pictures it crops.
-    private func zoomedCamera(at point: LayoutPoint) -> CameraPosition? {
+    /// The camera of the large picture at this place; nil on the small one, which a pinch resizes or crops.
+    private func largePicture(at point: LayoutPoint) -> CameraPosition? {
         let layout = engine.layout
-        guard snapshot.shownTwice == nil else { return nil }
         if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point, margin: LayoutLimits.pipPinchMargin) {
             return nil
         }
