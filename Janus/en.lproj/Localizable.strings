@@ -218,3 +218,6 @@
 "settings.sound.footer" = "Front and back: the sound follows the large picture, and two separate files get one side each. It needs the front and back cameras.";
 "settings.sound.locked.single" = "Not available with one picture.";
 "settings.sound.locked.second" = "Only with the front camera as second picture.";
+"capture.zoom" = "Zoom";
+"capture.zoom.item" = "Zoom %@x";
+"capture.zoom.value" = "%@x";

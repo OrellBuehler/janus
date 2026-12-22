@@ -218,3 +218,6 @@
 "settings.sound.footer" = "Vorne und hinten: Der Ton folgt dem grossen Bild, bei zwei Dateien bekommt jede ihre Seite. Dafür braucht es Front- und Rückkamera.";
 "settings.sound.locked.single" = "Nicht mit nur einem Bild möglich.";
 "settings.sound.locked.second" = "Nur mit der Frontkamera als zweitem Bild.";
+"capture.zoom" = "Zoom";
+"capture.zoom.item" = "Zoom %@-fach";
+"capture.zoom.value" = "%@-fach";

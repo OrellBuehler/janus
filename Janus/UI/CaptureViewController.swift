@@ -27,6 +27,11 @@ final class CaptureViewController: UIViewController {
     private let reticle = FocusReticle()
     private let lockButton = LockButton()
     private var shownBias: Double?
+    private let zoomPill = ZoomPill()
+    /// The camera the running pinch zooms; nil while it resizes or crops a picture.
+    private var pinchedCamera: CameraPosition?
+    /// Crop zooms of pictures that are large for now: they apply again once their picture is small.
+    private var parkedCrops: [CameraPosition: Double] = [:]
     /// The running drag moves the sun beside the tapped place, not a picture.
     private var setsExposure = false
     private var deniedView: UIView?
@@ -90,6 +95,7 @@ final class CaptureViewController: UIViewController {
         buildBadge()
         buildControls()
         buildSideControls()
+        buildZoomPill()
         buildTopButtons()
         buildViewfinder()
         buildCaptureButtons()
@@ -697,10 +703,77 @@ final class CaptureViewController: UIViewController {
         exposurePanel.isHidden = !shows
         sideControls.isHidden = shows
         layoutSectionControls()
+        updateZoom()
         UIAccessibility.post(
             notification: .layoutChanged,
             argument: shows ? exposurePanel.focusElement : exposureButton
         )
+    }
+
+    // MARK: Zoom
+
+    private func buildZoomPill() {
+        zoomPill.translatesAutoresizingMaskIntoConstraints = false
+        zoomPill.isHidden = true
+        zoomPill.onSelect = { [weak self] factor in
+            guard let self else { return }
+            setZoom(factor, of: engine.layout.primary, settles: true, ramps: true)
+        }
+        zoomPill.onScale = { [weak self] scale, settles in
+            guard let self else { return }
+            let slot = engine.layout.primary
+            guard let factor = zoom(of: slot)?.factor else { return }
+            setZoom(factor * scale, of: slot, settles: settles)
+        }
+        view.addSubview(zoomPill)
+        // Above the shutter, where the buttons beside it leave that much room.
+        let center = zoomPill.centerXAnchor.constraint(equalTo: shutter.centerXAnchor)
+        center.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            center,
+            zoomPill.leadingAnchor.constraint(greaterThanOrEqualTo: sideControls.trailingAnchor, constant: 4),
+            zoomPill.centerYAnchor.constraint(equalTo: sideControls.centerYAnchor),
+        ])
+    }
+
+    /// A recording keeps the lens it runs on.
+    private var maySwitchLens: Bool {
+        !snapshot.isRecording && !snapshot.isStarting && !countdown.isRunning
+    }
+
+    /// The zoom of the picture in a slot. One camera shown twice zooms by the crop of the picture.
+    private func zoom(of slot: CameraPosition) -> Zoom? {
+        guard let info = snapshot.zoom[slot] else { return nil }
+        guard info.isShownTwice else { return engine.zoomControl.zoom(for: info, maySwitch: maySwitchLens) }
+        let layout = engine.layout
+        return layout.paneIndex(for: slot).map { index in
+            ZoomPolicy.zoom(layout.panes[index].cropZoom, info: info, maySwitch: true)
+        }
+    }
+
+    private func setZoom(_ factor: Double, of slot: CameraPosition, settles: Bool, ramps: Bool = false) {
+        guard snapshot.shownTwice == nil else {
+            guard let index = engine.layout.paneIndex(for: slot) else { return }
+            update { layout in
+                layout.zoomCrop(paneAt: index, scale: factor / layout.panes[index].cropZoom)
+            }
+            return
+        }
+        engine.setZoom(factor, of: slot, settles: settles, ramps: ramps)
+        updateZoom()
+        layoutReticle()
+    }
+
+    /// The pill is about the large picture, the first one where both are that large.
+    private func updateZoom() {
+        guard snapshot.isReady, exposurePanel.isHidden, let shown = zoom(of: engine.layout.primary),
+              shown.items.count > 1
+        else {
+            zoomPill.isHidden = true
+            return
+        }
+        zoomPill.isHidden = false
+        zoomPill.show(shown)
     }
 
     // MARK: Torch and self-timer
@@ -866,6 +939,7 @@ final class CaptureViewController: UIViewController {
         let cancels = countdown.isRunning ? L10n.tr("capture.selfTimer.cancel") : nil
         shutter.accessibilityLabel = cancels ?? L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
         photoButton.accessibilityLabel = cancels ?? L10n.tr("capture.photo")
+        updateZoom()
     }
 
     // MARK: Viewfinder
@@ -1051,6 +1125,10 @@ final class CaptureViewController: UIViewController {
 
     private func apply(_ snapshot: EngineSnapshot) {
         let wasRecording = self.snapshot.isRecording
+        if snapshot.second != self.snapshot.second {
+            // Other cameras: their pictures start over.
+            parkedCrops = [:]
+        }
         self.snapshot = snapshot
         allowHaptics(!snapshot.isRecording && !snapshot.isStarting)
         // A wait that was begun before the recording showed must not outlive it.
@@ -1126,6 +1204,7 @@ final class CaptureViewController: UIViewController {
         layoutPiPHandle()
         layoutReticle()
         layoutGrid()
+        updateZoom()
         guard !AppEnvironment.isUITest else { return }
         previewView.accessibilityValue = switch engine.layout.preset {
         case .pip: L10n.tr("capture.layout.pip")
@@ -1624,35 +1703,27 @@ final class CaptureViewController: UIViewController {
     }
 
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        guard snapshot.mode == .dual else { return }
         switch recognizer.state {
         case .began:
             pinchAxis = axis(of: recognizer)
             pinchedPiP = false
+            pinchedCamera = zoomedCamera(at: canvasPoint(recognizer))
         case .changed:
             let scale = Double(recognizer.scale)
             recognizer.scale = 1
-            let point = canvasPoint(recognizer)
-            let aspect = snapshot.canvas.aspect
-            // The canvas is turned against the view by an odd number of quarter turns: its axes swap.
-            let turned = mapping.quarterTurns % 2 == 1
-            let viewAxis = pinchAxis
-            let zoomsPiP = isChoosingSection
-            var resizedPiP = false
-            update { layout in
-                resizedPiP = layout.pinch(
-                    scale: scale,
-                    at: point,
-                    axis: viewAxis,
-                    turned: turned,
-                    choosingSection: zoomsPiP,
-                    canvasAspect: aspect
-                )
-            }
-            if resizedPiP {
-                pinchedPiP = true
+            if let camera = pinchedCamera {
+                if let factor = zoom(of: camera)?.factor {
+                    setZoom(factor * scale, of: camera, settles: false)
+                }
+            } else {
+                pinchPicture(recognizer, scale: scale)
             }
         case .ended, .cancelled, .failed:
+            // The back camera changes its lens only now, never in the middle of a pinch.
+            if let camera = pinchedCamera, let factor = zoom(of: camera)?.factor {
+                setZoom(factor, of: camera, settles: true)
+            }
+            pinchedCamera = nil
             if pinchedPiP {
                 let insets = snapInsets
                 let aspect = snapshot.canvas.aspect
@@ -1661,6 +1732,46 @@ final class CaptureViewController: UIViewController {
             pinchedPiP = false
         default:
             break
+        }
+    }
+
+    /// The camera a pinch at this place zooms; nil on the small picture, which it resizes or crops, and where one
+    /// camera is shown twice, whose pictures it crops.
+    private func zoomedCamera(at point: LayoutPoint) -> CameraPosition? {
+        let layout = engine.layout
+        guard snapshot.shownTwice == nil else { return nil }
+        if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point, margin: LayoutLimits.pipPinchMargin) {
+            return nil
+        }
+        return layout.paneIndex(at: point).map { layout.panes[$0].camera }
+    }
+
+    private func pinchPicture(_ recognizer: UIPinchGestureRecognizer, scale: Double) {
+        guard snapshot.mode == .dual else { return }
+        var point = canvasPoint(recognizer)
+        // A pinch that began on the small picture stays with it: the large one must not be cropped on the way out.
+        let layout = engine.layout
+        if snapshot.shownTwice == nil, let pip = layout.pipIndex {
+            point = layout.panes[pip].frame.center
+        }
+        let aspect = snapshot.canvas.aspect
+        // The canvas is turned against the view by an odd number of quarter turns: its axes swap.
+        let turned = mapping.quarterTurns % 2 == 1
+        let viewAxis = pinchAxis
+        let zoomsPiP = isChoosingSection
+        var resizedPiP = false
+        update { layout in
+            resizedPiP = layout.pinch(
+                scale: scale,
+                at: point,
+                axis: viewAxis,
+                turned: turned,
+                choosingSection: zoomsPiP,
+                canvasAspect: aspect
+            )
+        }
+        if resizedPiP {
+            pinchedPiP = true
         }
     }
 
@@ -1691,7 +1802,11 @@ final class CaptureViewController: UIViewController {
 
     @objc private func handleDoubleTap() {
         if snapshot.mode == .dual, snapshot.shownTwice == nil {
-            update { $0.swap() }
+            update { layout in
+                layout.swap()
+                // Each camera keeps its zoom; the crop zoom belongs to the small picture.
+                layout.parkCropZooms(&parkedCrops)
+            }
         } else if snapshot.mode == .dual {
             guard !snapshot.isRecording, !snapshot.isStarting else { return }
             SettingsStore.shared.update { $0.sameCamera = $0.sameCamera.other }
@@ -1725,6 +1840,7 @@ final class CaptureViewController: UIViewController {
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
                 self?.setChoosingLayout(false)
+                self?.parkedCrops = [:]
                 self?.update { $0.choose(preset, style: style, followsFace: followsFace, canvasAspect: aspect) }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
