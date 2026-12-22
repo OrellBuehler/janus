@@ -52,9 +52,14 @@ final class AutoCutExportTests: XCTestCase {
             usleep(100_000)
         }
         let queue = queue
-        return await withCheckedContinuation { continuation in
-            recorder.finish(queue: queue) { continuation.resume(returning: $0) }
+        let finished = Finished()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            recorder.finish(queue: queue) { result in
+                finished.result = result
+                continuation.resume()
+            }
         }
+        return try XCTUnwrap(finished.result)
     }
 
     private func picture(of url: URL, at seconds: Double) async throws -> CVPixelBuffer {
@@ -143,4 +148,8 @@ final class AutoCutExportTests: XCTestCase {
             XCTFail("a cancelled analysis gives no result")
         } catch {}
     }
+}
+
+private final class Finished: @unchecked Sendable {
+    var result: RecordingResult?
 }
