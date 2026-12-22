@@ -91,6 +91,12 @@ struct SourceRequest {
     /// The back lens in the main picture.
     var lens = Lens.wide
     var stabilization = false
+    /// Two cameras too far apart run without it at the frame rates it was found for.
+    var unpairable = UnpairableCameras()
+
+    func stabilizes(_ candidate: Candidate) -> Bool {
+        stabilization && !(mode == .dual && unpairable.includes(second, at: candidate.rung.frameRate))
+    }
 }
 
 protocol FrameSource: AnyObject, Sendable {

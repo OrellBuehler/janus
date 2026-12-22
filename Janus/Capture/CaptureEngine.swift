@@ -112,7 +112,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// queue.
     private(set) var delays = ArrivalDelays()
     /// Second cameras that are too many frames apart from the back camera to run stabilized with it.
-    private var unpairable: Set<SecondSource> = []
+    private var unpairable = UnpairableCameras()
     /// The frame rate of the format the session runs, without the cap of a hot phone.
     private var runningRate = 30
     /// Pictures of the running recording whose two halves are not of the same instant.
@@ -637,7 +637,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             photoPixelLimit: settings.photoResolution.pixelLimit,
             sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source,
             lens: lens,
-            stabilization: settings.stabilization && !(captureMode == .dual && unpairable.contains(second))
+            stabilization: settings.stabilization,
+            unpairable: unpairable
         )
         let cameras = CameraSet(
             mode: mode,
@@ -919,13 +920,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let recording = cappedRate ?? active.rung.frameRate
         guard let frames = delays.framesApart(running: running, recording: recording), !pairing.bridges(frames)
         else { return }
-        if unpairable.insert(second).inserted {
+        if unpairable.insert(second, at: recording) {
             CapabilityCache.save(unpairable: unpairable)
             publish { $0.stabilizationUnavailable = true }
             announceStabilization()
             Diagnostics.shared.log(
                 "stabilization",
-                "off with \(second.rawValue), \(frames) frames apart, arrival delay \(arrivalDelays)"
+                "off with \(second.rawValue) from \(recording) fps, \(frames) frames apart, "
+                    + "arrival delay \(arrivalDelays)"
             )
         }
         if recorder == nil, !photoPending {
@@ -1878,12 +1880,12 @@ enum CapabilityCache {
     }
 
     /// The second cameras that arrive too far apart from the back camera to run stabilized with it.
-    static func loadUnpairable() -> Set<SecondSource> {
-        guard let data = UserDefaults.standard.data(forKey: key("unpairable")) else { return [] }
-        return (try? JSONDecoder().decode(Set<SecondSource>.self, from: data)) ?? []
+    static func loadUnpairable() -> UnpairableCameras {
+        guard let data = UserDefaults.standard.data(forKey: key("unpairable")) else { return UnpairableCameras() }
+        return (try? JSONDecoder().decode(UnpairableCameras.self, from: data)) ?? UnpairableCameras()
     }
 
-    static func save(unpairable: Set<SecondSource>) {
+    static func save(unpairable: UnpairableCameras) {
         if let data = try? JSONEncoder().encode(unpairable) {
             UserDefaults.standard.set(data, forKey: key("unpairable"))
         }

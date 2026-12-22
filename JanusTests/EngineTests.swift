@@ -802,11 +802,12 @@ final class EngineTests: XCTestCase {
     }
 
     func testADelayOnlyTheRecordingFormatCannotBridgeIsSeenBeforeARecording() throws {
+        let store = try makeStore()
         let source = synthetic {
             $0.stabilizationSupport = [.back]
             $0.stabilizationDelay = 5
         }
-        let (engine, _) = try makeEngine(source: source) {
+        let (engine, _) = try makeEngine(source: source, store: store) {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
             $0.stabilization = true
@@ -817,6 +818,11 @@ final class EngineTests: XCTestCase {
         // Five frames of the preview would still meet; the same time is ten frames of a recording at 60.
         XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable })
         XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+        // At 30 the same cameras still meet.
+        store.update { $0.dual.frameRate = .fps30 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.frameRate == 30 })
+        XCTAssertEqual(try stabilized(engine), [.back])
+        XCTAssertFalse(engine.snapshot.stabilizationUnavailable)
     }
 
     func testARecordingKeepsItsSessionWhenTheCamerasTurnOutTooFarApart() throws {

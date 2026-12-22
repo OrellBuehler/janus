@@ -53,6 +53,35 @@ struct StabilizationPolicyTests {
     }
 }
 
+struct UnpairableCamerasTests {
+    private func included(_ cameras: UnpairableCameras, _ second: SecondSource = .front) -> [Bool] {
+        [24, 30, 60].map { cameras.includes(second, at: $0) }
+    }
+
+    @Test func whatFailsAtAHighRateMayStillWorkAtALowerOne() {
+        var cameras = UnpairableCameras()
+        #expect(included(cameras) == [false, false, false])
+        let isNew = cameras.insert(.front, at: 60)
+        #expect(isNew)
+        #expect(included(cameras) == [false, false, true])
+        #expect(included(cameras, .telephoto) == [false, false, false])
+    }
+
+    @Test func whatFailsAtALowRateFailsAtEveryHigherOne() throws {
+        var cameras = UnpairableCameras()
+        let first = cameras.insert(.front, at: 30)
+        let higher = cameras.insert(.front, at: 60)
+        #expect(first)
+        #expect(!higher)
+        #expect(included(cameras) == [false, true, true])
+        let lower = cameras.insert(.front, at: 24)
+        #expect(lower)
+        #expect(included(cameras) == [true, true, true])
+        let stored = try JSONEncoder().encode(cameras)
+        #expect(try JSONDecoder().decode(UnpairableCameras.self, from: stored) == cameras)
+    }
+}
+
 struct StabilizedFormatKeyTests {
     private func key(_ stabilizing: Set<CameraPosition>) -> FormatKey {
         FormatKey(

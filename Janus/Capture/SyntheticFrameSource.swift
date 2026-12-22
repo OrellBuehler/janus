@@ -284,7 +284,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
                 for candidate in candidates {
                     let asked = like ?? StabilizationPolicy.cameras(
-                        wanted: request.stabilization,
+                        wanted: request.stabilizes(candidate),
                         pair: candidate.pair,
                         supports: supports
                     )

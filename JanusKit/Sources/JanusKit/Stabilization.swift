@@ -1,3 +1,22 @@
+/// Second cameras whose frames arrive too far apart from the back camera's to run stabilized with it, from a frame
+/// rate of the recording on: the same delay is more frames at a higher rate.
+public struct UnpairableCameras: Codable, Hashable, Sendable {
+    private var lowestRates: [SecondSource: Int] = [:]
+
+    public init() {}
+
+    public func includes(_ second: SecondSource, at frameRate: Int) -> Bool {
+        lowestRates[second].map { frameRate >= $0 } ?? false
+    }
+
+    /// False when that was known already.
+    public mutating func insert(_ second: SecondSource, at frameRate: Int) -> Bool {
+        guard !includes(second, at: frameRate) else { return false }
+        lowestRates[second] = frameRate
+        return true
+    }
+}
+
 /// Which cameras of a format run stabilized. Only the standard mode is used: the stronger ones cut off more of the
 /// picture and hand it out about a second late.
 public enum StabilizationPolicy {

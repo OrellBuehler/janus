@@ -602,7 +602,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// What a recording of this format would be stabilized with, before the budget has its say.
     private func stabilizable(_ candidate: Candidate, _ request: SourceRequest) -> Set<CameraPosition> {
         StabilizationPolicy.cameras(
-            wanted: request.stabilization,
+            wanted: request.stabilizes(candidate),
             pair: candidate.pair,
             supports: hasStandardStabilization
         )
