@@ -86,12 +86,12 @@ public struct FaceSelector: Sendable {
             // A face that moves gets further from where it was the longer it was not looked at.
             let reach = max(current.width, current.height)
                 + FaceFollow.maxSpeed * min(time - seen, FaceFollow.reachTime)
-            // With a face fewer than before, one that is where another one was is that other one.
+            // With a face fewer than before, one more than twice as near to where another one was is that other one.
             let isShort = faces.count <= others.count
             let same = faces
                 .filter { candidate in
                     let moved = candidate.distance(to: current)
-                    return moved <= reach && !(isShort && others.contains { candidate.distance(to: $0) < moved })
+                    return moved <= reach && !(isShort && others.contains { 2 * candidate.distance(to: $0) < moved })
                 }
                 .min { $0.distance(to: current) < $1.distance(to: current) }
             if let same {

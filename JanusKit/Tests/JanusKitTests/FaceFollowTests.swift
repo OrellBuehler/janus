@@ -94,6 +94,17 @@ struct FaceSelectorTests {
         #expect(selector.select([right], at: 1.8) == right)
     }
 
+    @Test func staysWithItsFaceWhereTheOtherOneWas() {
+        var selector = FaceSelector()
+        _ = selector.select([face(0.3, 0.3, size: 0.11), face(0.45, 0.3, size: 0.1)], at: 0)
+        // The other one leaves and the followed one goes to its place, at 0.4 widths per second.
+        for step in 1 ... 8 {
+            let time = Double(step) * 0.2
+            let moved = face(min(0.3 + time * 0.4, 0.45), 0.3, size: 0.11)
+            #expect(selector.select([moved], at: time) == moved, "at \(time)")
+        }
+    }
+
     @Test func keepsItsFaceWhileTwoMoveTogether() {
         var selector = FaceSelector()
         for step in 0 ... 10 {
