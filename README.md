@@ -19,6 +19,8 @@ Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 2
 - Front and back sound if you want it (Settings > Sound > Microphone): the microphone records one sound facing each way. A composited file follows the large picture and keeps the other side low (both alike side by side), two files get one side each, and the editor can play the front, the back or both. With another back lens, one camera shown twice, single mode or an external microphone the sound comes from all around, as before. It also takes over for the rest of a recording if front and back drop out.
 - The default format is 4K at 30 frames in SDR. 60 frames and 10-bit HLG are choices in Settings.
 - Video quality in five steps, from about 15 to 50 Mbit/s for 4K 30 in SDR.
+- Video stabilization, off by default, for steadier videos with a slightly narrower picture. A camera or a format that cannot take it runs without.
+- Save location, off by default: photos and videos keep where they were taken, in the files, the copy in Photos and later exports. Anyone who gets such a file can see the place.
 - Heat and battery: a lighter preview format while nothing records (a recording switches to the selected format first), cameras that pause after two minutes without a touch and while the library is open, and a hot recording that lowers its frame rate instead of stopping.
 - Single-camera mode for formats that dual capture cannot reach.
 - A torch button for the light beside the back camera, also during a recording, and a self-timer of 3 or 10 seconds before videos and photos.
