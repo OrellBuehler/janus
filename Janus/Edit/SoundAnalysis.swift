@@ -28,12 +28,13 @@ enum SoundAnalysis {
             }
         }
         try Task.checkCancellation()
-        let analysis = SpeakerDetector.analyze(
+        var analysis = SpeakerDetector.analyze(
             front: read[.front] ?? [],
             back: read[.back] ?? [],
             duration: duration,
             pace: pace
         )
+        analysis.lostSides = sidecar.lostSideSoundsEarly(duration: duration)
         let took = String(format: "%.1f s in %.1f s", compared, CACurrentMediaTime() - began)
         Diagnostics.shared.log("cuts", "\(pace.rawValue), read \(took): \(analysis.summary)")
         return analysis
@@ -46,6 +47,7 @@ enum SoundAnalysis {
         until: Double,
         progress: @Sendable (Double) -> Void = { _ in }
     ) async throws -> [Double] {
+        try Task.checkCancellation()
         var meter = LevelMeter(duration: until)
         let asset = AVURLAsset(url: url)
         guard until > 0, let track = try await asset.loadTracks(withMediaType: .audio).first else {

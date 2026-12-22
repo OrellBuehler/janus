@@ -181,10 +181,12 @@
 "editor.autoCut.done.one" = "1 cut";
 "editor.autoCut.done" = "%ld cuts";
 "editor.autoCut.none" = "No clear change of speaker in the sound.";
+"editor.autoCut.lost" = "Front and back sound was lost early in this recording.";
 "editor.autoCut.failed" = "The sound could not be read.";
-"editor.autoCut.replace.title" = "Replace your swaps?";
-"editor.autoCut.replace.message" = "You swapped pictures after the automatic cuts. Those swaps are lost; position and size stay.";
-"editor.autoCut.replace.confirm" = "Replace";
+"editor.autoCut.discard.title" = "Discard your changes to the cuts?";
+"editor.autoCut.discard.message" = "The cuts were changed by hand. Those changes are lost; position and size stay.";
+"editor.autoCut.discard.replace" = "Replace";
+"editor.autoCut.discard.remove" = "Remove";
 "editor.autoCut.unavailable.photo" = "Only for videos.";
 "editor.autoCut.unavailable.oneCamera" = "Needs two cameras. This video shows the same camera twice.";
 "editor.autoCut.unavailable.sound" = "Needs front and back sound. Set the microphone to front and back in Settings before recording.";

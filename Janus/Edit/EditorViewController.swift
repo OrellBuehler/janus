@@ -23,6 +23,10 @@ final class EditorViewController: UIViewController {
     private var cutAnalysis: Task<Void, Never>?
     /// Tells the reports of a cancelled analysis from those of the running one.
     private var cutRun = 0
+    /// What the last analysis was started for: the pace and the large pictures that were agreed to be replaced.
+    private var runningCut: (pace: CutPace, chosenFor: [AutoCut])?
+    /// The analysis that the app going to the background stopped, to start again.
+    private var interruptedCut: (pace: CutPace, chosenFor: [AutoCut])?
     private var video: EditorVideo?
     private var photo: EditorPhoto?
 
@@ -134,6 +138,7 @@ final class EditorViewController: UIViewController {
         exportTask?.cancel()
         exportTask = nil
         stopAnalysis()
+        interruptedCut = nil
         stopCutAnalysis()
         keepAwake()
         save()
@@ -171,14 +176,23 @@ final class EditorViewController: UIViewController {
         )
     }
 
-    /// The search for faces needs the GPU, which an app in the background does not get: it starts over afterwards.
+    /// The analyses start over when the app is back: the search for faces needs the GPU, which an app in the
+    /// background does not get, and a suspended app cannot go on reading sound.
     @objc private func appEnteredBackground() {
         stopAnalysis()
+        if cutAnalysis != nil {
+            interruptedCut = runningCut
+            stopCutAnalysis()
+        }
         updateCanvasValue()
     }
 
     @objc private func appBecameActive() {
         guard view.window != nil else { return }
+        if let cut = interruptedCut {
+            interruptedCut = nil
+            findCuts(cut.pace, chosenFor: cut.chosenFor)
+        }
         analyseFaces()
         updateCanvasValue()
     }
@@ -258,7 +272,12 @@ final class EditorViewController: UIViewController {
     /// While a touch records during playback, its layout shows until the next step of the touch.
     private func layoutToDraw(at time: Double) -> LayoutState {
         if let touch, video?.isPlaying == true, time >= touch.time {
-            return touch.layout
+            var layout = touch.layout
+            // A cut that passes under a held finger shows all the same.
+            if autoCut != nil {
+                layout.showLarge(timeline.layout(at: time).primary)
+            }
+            return layout
         }
         return timeline.layout(at: time)
     }
@@ -295,7 +314,11 @@ final class EditorViewController: UIViewController {
         change(&layout)
         if let video, video.isPlaying {
             let previous = touch?.time ?? now
-            timeline.record(layout, at: now, after: previous, frameDuration: video.frameDuration)
+            if autoCut == nil {
+                timeline.record(layout, at: now, after: previous, frameDuration: video.frameDuration)
+            } else {
+                timeline.recordKeepingLarge(layout, at: now, after: previous, frameDuration: video.frameDuration)
+            }
             if touch != nil {
                 touch = (layout, now)
             }
@@ -514,8 +537,12 @@ final class EditorViewController: UIViewController {
     }
 
     @objc private func everywhereTapped() {
-        timeline.setEverywhere(currentLayout)
-        autoCut = nil
+        // With automatic cuts this is how the small picture is placed for the whole video: who is large stays.
+        if autoCut == nil {
+            timeline.setEverywhere(currentLayout)
+        } else {
+            timeline.setEverywhereKeepingLarge(currentLayout)
+        }
         refresh()
         scheduleSave()
     }
@@ -527,6 +554,7 @@ final class EditorViewController: UIViewController {
             attributes: .destructive
         ) { [weak self] _ in
             guard let self, let sidecar else { return }
+            stopCutAnalysis()
             timeline = sidecar.recordedTimeline
             autoCut = nil
             refresh()
@@ -570,7 +598,8 @@ final class EditorViewController: UIViewController {
     /// A recording that cannot get automatic cuts keeps the tool: its menu says why.
     private func updateAutoCutTool() {
         let blocker = autoCutBlocker
-        autoCutButton.isEnabled = sidecar != nil && !isUnreadable && exportTask == nil && cutAnalysis == nil
+        // Stays usable while the sound is read: its menu cancels.
+        autoCutButton.isEnabled = sidecar != nil && !isUnreadable && exportTask == nil
         autoCutButton.configuration?.baseForegroundColor = blocker == nil ? nil : .tertiaryLabel
         autoCutButton.accessibilityValue = blocker.map { L10n.tr("editor.autoCut.unavailable.\($0.rawValue)") }
             ?? appliedPace.map { L10n.tr("editor.autoCut.\($0.rawValue)") }
@@ -583,6 +612,16 @@ final class EditorViewController: UIViewController {
     }
 
     private func autoCutMenuItems() -> [UIMenuElement] {
+        if cutAnalysis != nil {
+            let cancel = UIAction(
+                title: L10n.tr("common.cancel"),
+                image: UIImage(systemName: "xmark")
+            ) { [weak self] _ in
+                self?.stopCutAnalysis()
+            }
+            cancel.accessibilityIdentifier = "editor.autoCut.cancel"
+            return [cancel]
+        }
         let blocker = autoCutBlocker
         let applied = appliedPace
         let paces = CutPace.allCases.map { pace -> UIMenuElement in
@@ -590,7 +629,9 @@ final class EditorViewController: UIViewController {
                 title: L10n.tr("editor.autoCut.\(pace.rawValue)"),
                 attributes: blocker == nil ? [] : .disabled
             ) { [weak self] _ in
-                self?.replacingOwnSwaps { [weak self] in self?.findCuts(pace) }
+                self?.discardingOwnChanges(button: "editor.autoCut.discard.replace") { [weak self] in
+                    self?.findCuts(pace)
+                }
             }
             action.accessibilityIdentifier = "editor.autoCut.\(pace.rawValue)"
             action.state = applied == pace ? .on : .off
@@ -606,25 +647,27 @@ final class EditorViewController: UIViewController {
             image: UIImage(systemName: "trash"),
             attributes: .destructive
         ) { [weak self] _ in
-            self?.replacingOwnSwaps { [weak self] in self?.removeCuts() }
+            self?.discardingOwnChanges(button: "editor.autoCut.discard.remove") { [weak self] in
+                self?.removeCuts()
+            }
         }
         remove.accessibilityIdentifier = "editor.autoCut.remove"
         return paces + [UIMenu(options: .displayInline, children: [remove])]
     }
 
-    /// Swaps made by hand after the automatic cuts would be lost without a way back: asks first.
-    private func replacingOwnSwaps(_ replace: @escaping @MainActor () -> Void) {
+    /// Cuts changed by hand would be lost without a way back: asks first, with `button` to go ahead.
+    private func discardingOwnChanges(button: String, then proceed: @escaping @MainActor () -> Void) {
         guard let autoCut, timeline.hasOwnSwaps(since: autoCut) else {
-            replace()
+            proceed()
             return
         }
         let alert = UIAlertController(
-            title: L10n.tr("editor.autoCut.replace.title"),
-            message: L10n.tr("editor.autoCut.replace.message"),
+            title: L10n.tr("editor.autoCut.discard.title"),
+            message: L10n.tr("editor.autoCut.discard.message"),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: L10n.tr("editor.autoCut.replace.confirm"), style: .destructive) { _ in
-            replace()
+        alert.addAction(UIAlertAction(title: L10n.tr(button), style: .destructive) { _ in
+            proceed()
         })
         alert.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
         present(alert, animated: true)
@@ -638,12 +681,13 @@ final class EditorViewController: UIViewController {
         scheduleSave()
     }
 
-    private func findCuts(_ pace: CutPace) {
+    private func findCuts(_ pace: CutPace, chosenFor: [AutoCut]? = nil) {
         guard let sidecar, cutAnalysis == nil, exportTask == nil else { return }
         cutRun += 1
         let run = cutRun
         let directory = item.directory
-        let chosenFor = timeline.largePictures
+        let chosenFor = chosenFor ?? timeline.largePictures
+        runningCut = (pace, chosenFor)
         let report: @Sendable (Double) -> Void = { [weak self] value in
             Task { @MainActor [weak self] in
                 self?.cutsProgressed(value, run: run)
@@ -657,7 +701,7 @@ final class EditorViewController: UIViewController {
                     pace: pace,
                     progress: report
                 )
-                await self?.cutsFound(analysis.cuts, pace: pace, run: run, chosenFor: chosenFor)
+                await self?.cutsFound(analysis, pace: pace, run: run, chosenFor: chosenFor)
             } catch {
                 await self?.cutsFailed(error, run: run)
             }
@@ -689,18 +733,21 @@ final class EditorViewController: UIViewController {
         endCutAnalysis()
     }
 
-    private func cutsFound(_ cuts: [AutoCut], pace: CutPace, run: Int, chosenFor: [AutoCut]) {
+    private func cutsFound(_ analysis: SpeakerAnalysis, pace: CutPace, run: Int, chosenFor: [AutoCut]) {
         guard run == cutRun else { return }
         endCutAnalysis()
+        let cuts = analysis.cuts
         guard !cuts.isEmpty else {
-            announce(L10n.tr("editor.autoCut.none"))
+            announce(L10n.tr(analysis.lostSides ? "editor.autoCut.lost" : "editor.autoCut.none"))
             return
         }
         // Pictures swapped while the sound was read: what was agreed to does not cover those.
         if timeline.largePictures == chosenFor {
             apply(cuts, pace: pace)
         } else {
-            replacingOwnSwaps { [weak self] in self?.apply(cuts, pace: pace) }
+            discardingOwnChanges(button: "editor.autoCut.discard.replace") { [weak self] in
+                self?.apply(cuts, pace: pace)
+            }
         }
     }
 
@@ -1272,6 +1319,7 @@ final class EditorViewController: UIViewController {
         autoCutButton.accessibilityLabel = L10n.tr("editor.autoCut")
         autoCutButton.showsMenuAsPrimaryAction = true
         autoCutButton.menu = autoCutMenu()
+        autoCutButton.isHidden = !isVideo
 
         hintLabel.font = .preferredFont(forTextStyle: .footnote)
         hintLabel.adjustsFontForContentSizeCategory = true
@@ -1316,20 +1364,11 @@ final class EditorViewController: UIViewController {
         ])
         tools.axis = .horizontal
         tools.spacing = 8
-        // Equal widths as far as the titles allow: six equal ones would cut off the longer titles on a phone.
-        let shown = tools.arrangedSubviews.filter { !$0.isHidden }
-        for tool in shown {
-            tool.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
-        }
-        for tool in shown.dropFirst() {
-            let equal = tool.widthAnchor.constraint(equalTo: shown[0].widthAnchor)
-            equal.priority = .defaultLow
-            equal.isActive = true
-        }
+        let toolRow = scrolling(tools)
         let exportRow = UIStackView(arrangedSubviews: [exportButton, shareButton])
         exportRow.axis = .horizontal
         exportRow.spacing = 8
-        let controls = UIStackView(arrangedSubviews: [timeRow, tools, hintLabel, statusLabel, exportRow])
+        let controls = UIStackView(arrangedSubviews: [timeRow, toolRow, hintLabel, statusLabel, exportRow])
         controls.axis = .vertical
         controls.spacing = 12
         controls.translatesAutoresizingMaskIntoConstraints = false
@@ -1350,6 +1389,38 @@ final class EditorViewController: UIViewController {
             progressView.leadingAnchor.constraint(equalTo: exportRow.leadingAnchor, constant: 16),
             progressView.trailingAnchor.constraint(equalTo: exportRow.trailingAnchor, constant: -16),
         ])
+    }
+
+    /// The tools as wide as the screen while their titles fit, equal as far as they allow, and wider with the row
+    /// scrolling when they do not, as with larger text.
+    private func scrolling(_ tools: UIStackView) -> UIScrollView {
+        let shown = tools.arrangedSubviews.filter { !$0.isHidden }
+        for tool in shown {
+            tool.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+            tool.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        for tool in shown.dropFirst() {
+            let equal = tool.widthAnchor.constraint(equalTo: shown[0].widthAnchor)
+            equal.priority = .defaultLow
+            equal.isActive = true
+        }
+        let row = UIScrollView()
+        row.addSubview(tools)
+        tools.translatesAutoresizingMaskIntoConstraints = false
+        let content = row.contentLayoutGuide
+        let visible = row.frameLayoutGuide
+        let fill = tools.widthAnchor.constraint(equalTo: visible.widthAnchor)
+        fill.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            tools.topAnchor.constraint(equalTo: content.topAnchor),
+            tools.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            tools.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            tools.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            tools.heightAnchor.constraint(equalTo: visible.heightAnchor),
+            tools.widthAnchor.constraint(greaterThanOrEqualTo: visible.widthAnchor),
+            fill,
+        ])
+        return row
     }
 
     private func buildOverlays() {
