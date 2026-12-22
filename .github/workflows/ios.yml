@@ -41,6 +41,19 @@ jobs:
           python3 -m pip install --quiet pillow
           python3 brand/build.py --check
 
+      # The script judges its own pull request with its new version: one that says
+      # `false` too easily has to fail here, or no macOS job would ever notice.
+      - name: Check which changes need the macOS job
+        run: |
+          set -x
+          mac() { printf '%s\0' "$@" | scripts/ios/needs-mac.sh; }
+          test "$(mac Janus/App/AppDelegate.swift)" = true
+          test "$(mac project.yml)" = true
+          test "$(mac .github/workflows/ios.yml)" = true
+          test "$(mac docs/index.html Janus/App/AppDelegate.swift README.md)" = true
+          test "$(mac docs/index.html)" = false
+          test "$(scripts/ios/needs-mac.sh < /dev/null)" = true
+
   # JanusKit is plain Swift without Apple frameworks: layout, format selection,
   # sidecar, thermal policy. Its tests run on Linux in about a minute, long
   # before a macOS runner is free, and with the Swift version of the pinned Xcode.
@@ -178,8 +191,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             ARCHS=arm64
 
-      # Serial and without retries, so a flaky flow shows up red. A test that
-      # hangs fails on its own time allowance instead of taking the job along.
+      # Serial. A failed test gets two more tries, so only one that keeps failing
+      # shows up red. A test that hangs fails on its own time allowance instead of
+      # taking the job along.
       # Also after failed unit tests, but not after a failed build or check.
       - name: Run UI tests
         if: ${{ !cancelled() && (steps.unit-tests.outcome == 'success' || steps.unit-tests.outcome == 'failure') }}
