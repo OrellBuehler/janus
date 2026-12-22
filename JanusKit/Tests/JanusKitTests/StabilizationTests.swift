@@ -151,4 +151,72 @@ struct FramePairingTests {
         let pairs = pairing.add("b1", at: 1)
         #expect(pairs == ["b1+f4"])
     }
+
+    @Test func aPartnerThatIsMissingIsTold() {
+        var pairing = FramePairing<Int>(tolerance: 0.5)
+        var apart: [Bool] = []
+        for (frame, isMain, time) in [(1, true, 1.0), (2, false, 1.4), (3, true, 3), (4, false, 3.9)] {
+            apart += pairing.add(frame, isMain: isMain, at: time).map(\.isApart)
+        }
+        #expect(apart == [false, true])
+    }
+
+    /// The pairs out of step over 60 frames with one camera `delay` frames late.
+    private func apart(delay: Int, mainIsLate: Bool) -> Int {
+        var pairing = FramePairing<Int>(tolerance: 0.5)
+        var count = 0
+        for tick in 0 ..< 60 {
+            for isMain in [true, false] {
+                let captured = isMain == mainIsLate ? tick - delay : tick
+                guard captured >= 0 else { continue }
+                let pairs = pairing.add(captured, isMain: isMain, at: Double(captured))
+                count += pairs.filter(\.isApart).count
+            }
+        }
+        return count
+    }
+
+    @Test(arguments: [true, false]) func aDelayBeyondTheCapacityLosesThePartners(mainIsLate: Bool) {
+        let pairing = FramePairing<Int>(tolerance: 0.5)
+        #expect(pairing.bridges(6))
+        #expect(!pairing.bridges(7))
+        #expect(apart(delay: 6, mainIsLate: mainIsLate) == 0)
+        #expect(apart(delay: 12, mainIsLate: mainIsLate) > 30)
+    }
+}
+
+struct ArrivalDelaysTests {
+    /// Both cameras capture every `interval`; the back one arrives `late` seconds after the front one.
+    private func delays(late: Double, interval: Double = 1.0 / 30, frames: Int = 10) -> ArrivalDelays {
+        var delays = ArrivalDelays(window: 10)
+        for frame in 0 ..< frames {
+            let captured = Double(frame) * interval
+            delays.add(.back, captured: captured, arrived: captured + 0.01 + late)
+            delays.add(.front, captured: captured, arrived: captured + 0.01)
+        }
+        return delays
+    }
+
+    @Test func theyAreCountedInFramesOfTheCameraThatIsAhead() {
+        #expect(delays(late: 0).framesApart == 0)
+        #expect(delays(late: 0.4).framesApart == 12)
+        #expect(delays(late: -0.4).framesApart == 12)
+        // A camera that delivers a third of the frames holds back a third as many.
+        #expect(delays(late: 0.4, interval: 0.1).framesApart == 4)
+    }
+
+    @Test func nothingIsSaidBeforeEnoughFramesCame() {
+        #expect(delays(late: 0.4, frames: 9).framesApart == nil)
+        #expect(ArrivalDelays().delay(of: .back) == nil)
+    }
+
+    @Test func aFewLateFramesDoNotCount() throws {
+        var delays = delays(late: 0)
+        for frame in 10 ..< 14 {
+            let captured = Double(frame) / 30
+            delays.add(.back, captured: captured, arrived: captured + 0.5)
+        }
+        #expect(try abs(#require(delays.delay(of: .back)) - 0.01) < 0.001)
+        #expect(delays.framesApart == 0)
+    }
 }

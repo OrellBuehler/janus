@@ -153,6 +153,9 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     var stabilizationDelay = 3
     private(set) var stabilized: Set<CameraPosition> = []
     private var held: [CameraPosition: [CameraFrame]] = [:]
+    private var silent: Set<CameraPosition> = []
+    /// When the last frame of each camera that was handed out was captured; tests read it through the queue.
+    private(set) var delivered: [CameraPosition: CMTime] = [:]
     var isRunning: Bool {
         timer != nil
     }
@@ -407,6 +410,11 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         }
     }
 
+    /// Stops or restarts the frames of cameras as a stalled one does; what it holds back stays held.
+    func setSilent(_ cameras: Set<CameraPosition>) {
+        queue.async { self.silent = cameras }
+    }
+
     func stop(completion: (@Sendable () -> Void)?) {
         queue.async {
             self.timer?.cancel()
@@ -423,7 +431,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         let time = CMClockGetTime(CMClockGetHostTimeClock())
         playSound(until: time, into: sink)
         let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
-        for camera in cameras {
+        for camera in cameras where !silent.contains(camera) {
             let width = longSide
             let height = shortSide
             let range = active.pair.range
@@ -456,14 +464,16 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     /// A stabilized camera hands its frames out late, with the time they were captured at.
     private func deliver(_ frame: CameraFrame, to sink: FrameSink) {
-        guard stabilized.contains(frame.camera) else {
-            sink.receive(frame)
-            return
+        var next = frame
+        if stabilized.contains(frame.camera) {
+            held[frame.camera, default: []].append(frame)
+            guard held[frame.camera, default: []].count > stabilizationDelay,
+                  let oldest = held[frame.camera]?.removeFirst()
+            else { return }
+            next = oldest
         }
-        held[frame.camera, default: []].append(frame)
-        if held[frame.camera, default: []].count > stabilizationDelay, let next = held[frame.camera]?.removeFirst() {
-            sink.receive(next)
-        }
+        delivered[next.camera] = next.time
+        sink.receive(next)
     }
 
     /// In the small blocks a microphone delivers, front and back in turn.

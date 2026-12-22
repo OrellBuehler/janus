@@ -14,6 +14,7 @@ final class EngineTests: XCTestCase {
         source: ((DispatchQueue) -> FrameSource)? = nil,
         store: SettingsStore? = nil,
         location: LocationProvider? = nil,
+        drainTimeout: TimeInterval = 1.5,
         _ change: (inout AppSettings) -> Void
     ) throws -> (CaptureEngine, Library) {
         let store = try store ?? makeStore()
@@ -30,7 +31,8 @@ final class EngineTests: XCTestCase {
             queue: queue,
             library: library,
             store: store,
-            location: location
+            location: location,
+            drainTimeout: drainTimeout
         )
         return (engine, library)
     }
@@ -750,10 +752,107 @@ final class EngineTests: XCTestCase {
         }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
+        // The back camera is late, yet the two pictures shown are of the same instant.
+        XCTAssertTrue(wait(engine) { _ in shownTimes(engine).count == 2 })
+        for _ in 0 ..< 10 {
+            let times = shownTimes(engine)
+            XCTAssertNotNil(times[.back])
+            XCTAssertEqual(times[.back], times[.front])
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         record(engine)
         engine.capturePhoto()
         XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
         XCTAssertEqual(library.items().count, 2)
+        XCTAssertEqual(try stabilized(engine), [.back])
+    }
+
+    /// When the pictures on screen were captured; the synthetic cameras capture both at the same time.
+    private func shownTimes(_ engine: CaptureEngine) -> [CameraPosition: Double] {
+        engine.queue.sync { engine.latest.mapValues(\.time.seconds) }
+    }
+
+    func testCamerasTooFarApartRunWithoutStabilizationUntilTheAppRestarts() throws {
+        let store = try makeStore()
+        let source = synthetic {
+            $0.stabilizationSupport = [.back]
+            $0.stabilizationDelay = 12
+        }
+        let (engine, _) = try makeEngine(source: source, store: store) { $0.stabilization = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+        // A new format asks again, and gets none.
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(try stabilized(engine), [])
+    }
+
+    /// Waits until frames captured this long from now have reached the engine.
+    private func waitForPictures(_ engine: CaptureEngine, _ source: SyntheticFrameSource, after seconds: Double) {
+        let target = engine.source.now.seconds + seconds
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.delivered[.back]?.seconds ?? 0 } > target })
+    }
+
+    /// A stabilized recording with pictures in it, stopped while the cameras stall: the last frames from before
+    /// the stop cannot come, so it stays open.
+    private func stalledStop(
+        drainTimeout: TimeInterval = 60
+    ) throws -> (CaptureEngine, Library, SyntheticFrameSource) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(drainTimeout: drainTimeout) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 0.5)
+        source.setSilent([.back, .front])
+        engine.stopRecording()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isRecording)
+        return (engine, library, source)
+    }
+
+    func testAStopEndsTheRecordingWhenTheLastFramesNeverCome() throws {
+        let (engine, library, _) = try stalledStop(drainTimeout: 1.5)
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    func testLeavingTheAppEndsAStopThatStillWaits() throws {
+        let (engine, library, _) = try stalledStop()
+        let saved = expectation(description: "saved")
+        engine.suspend { saved.fulfill() }
+        wait(for: [saved], timeout: 20)
+        // The user had stopped: it was not the interruption that ended the recording.
+        XCTAssertEqual(engine.snapshot.notice, .saved(inPhotos: false))
+        XCTAssertFalse(engine.snapshot.isRecording)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    func testAnInterruptionEndsAStopThatStillWaits() throws {
+        let (engine, library, _) = try stalledStop()
+        engine.queue.async { engine.receive(.interrupted("a call")) }
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    func testASecondTapWhileAStopStillWaitsChangesNothing() throws {
+        let (engine, library, source) = try stalledStop()
+        engine.stopRecording()
+        engine.startRecording()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isRecording)
+        source.setSilent([])
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        engine.queue.sync {}
+        XCTAssertFalse(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+        XCTAssertEqual(library.items().count, 1)
     }
 
     /// Pictures that arrive half a second late: the recording waits for those from before the stop.
@@ -762,19 +861,22 @@ final class EngineTests: XCTestCase {
             let source = MicrophoneSource(queue: queue)
             source.cameras.stabilizationDelay = 15
             return source
-        }) {
+        }, drainTimeout: 60) {
             $0.dual.resolution = .hd720
             $0.stabilization = true
         }
+        let source = try XCTUnwrap(engine.source as? MicrophoneSource).cameras
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording })
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        waitForPictures(engine, source, after: 1.3)
+        // The cameras stall around the stop: what was captured before it is still to come.
+        source.setSilent([.back, .front])
         engine.stopRecording()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        engine.queue.sync {}
         XCTAssertTrue(engine.snapshot.isRecording)
+        source.setSilent([])
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
         return (engine, library)
     }

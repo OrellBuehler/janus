@@ -94,7 +94,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var shownTwice: CameraPosition?
     private var canvas = Canvas(width: 1080, height: 1920)
     private var orientation = SourceOrientation()
-    private var latest: [CameraPosition: CameraFrame] = [:]
+    /// Tests read it through the queue.
+    private(set) var latest: [CameraPosition: CameraFrame] = [:]
     private var recorder: Recorder?
     /// Set while a recording with front and back sound can still lose them.
     private var soundWatch: SoundWatch?
@@ -102,9 +103,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var stabilized: Set<CameraPosition> = []
     /// Brings the two cameras together by the time of capture while one of them is stabilized.
     private var pairing = FramePairing<CameraFrame>(tolerance: 1.0 / 60)
+    /// How late the frames of each camera arrive while one of two cameras is stabilized.
+    private var delays = ArrivalDelays()
+    /// Second cameras that are too many frames apart from the back camera to run stabilized with it.
+    private var unpairable: Set<SecondSource> = []
+    /// Pictures of the running recording whose two halves are not of the same instant.
+    private var picturesApart = 0
+    private var reportsArrival = false
     /// A recording that was stopped and waits for the frames from before the stop.
     private var stopping: PendingStop?
     private var stopTicket = 0
+    /// The longest a stop waits for its last frames.
+    private let drainTimeout: TimeInterval
     private var thermal = ThermalLevel.nominal
     private var ceiling = ThermalCeiling.none
     private var appliedCeiling = ThermalCeiling.none
@@ -156,10 +166,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         library: Library = .shared,
         store: SettingsStore = .shared,
         faceDetector: FaceDetecting = VisionFaceDetector(),
-        location: LocationProvider? = nil
+        location: LocationProvider? = nil,
+        drainTimeout: TimeInterval = 1.5
     ) {
         self.source = source
         self.location = location
+        self.drainTimeout = drainTimeout
         self.queue = queue
         self.compositor = compositor
         self.library = library
@@ -534,6 +546,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         shownTwice ?? (mode == .dual ? .back : settings.singleCamera)
     }
 
+    private var hasTwoCameras: Bool {
+        mode == .dual && shownTwice == nil
+    }
+
     /// The front camera is mirrored when the settings ask for it: as the second picture, or as both.
     private var mirrorFront: Bool {
         settings.mirrorFront && (second.isMirrored || shownTwice == .front)
@@ -612,7 +628,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             photoPixelLimit: settings.photoResolution.pixelLimit,
             sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source,
             lens: lens,
-            stabilization: settings.stabilization
+            stabilization: settings.stabilization && !(captureMode == .dual && unpairable.contains(second))
         )
         let cameras = CameraSet(
             mode: mode,
@@ -680,7 +696,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.appliedCeiling = ceiling
             self.stabilized = applied?.stabilized ?? []
             self.pairing = FramePairing(tolerance: 0.5 / Double(running?.rung.frameRate ?? 30))
-            Diagnostics.shared.set(stabilized: request.stabilization ? self.stabilized : nil)
+            self.delays = ArrivalDelays()
+            Diagnostics.shared.set(stabilized: self.settings.stabilization ? self.stabilized : nil)
             self.applyExposure()
             for (slot, limits) in applied?.zoomLimits ?? [:] {
                 guard let info = self.zoomInfos[slot], !info.isShownTwice,
@@ -847,6 +864,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     func receive(_ frame: CameraFrame) {
         guard !isConfiguring, active != nil else { return }
         let time = frame.time.seconds
+        if reportsArrival {
+            reportsArrival = false
+            // Far off zero or negative: the frames are stamped by another clock than `source.now`.
+            let age = String(format: "%.3f", source.now.seconds - time)
+            Diagnostics.shared.log("record", "first frame arrived \(age) s after its capture")
+        }
         if let recorder, !(recorder is CompositedRecorder), stopping?.drain.includes(time) != false {
             recorder.append(frame)
         }
@@ -854,8 +877,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             shareSound(loss)
         }
         // A stabilized camera delivers later than the other one: a picture shows both at the same instant.
-        if mode == .dual, shownTwice == nil, !stabilized.isEmpty {
+        if hasTwoCameras, !stabilized.isEmpty {
+            delays.add(frame.camera, captured: time, arrived: source.now.seconds)
             for pair in pairing.add(frame, isMain: frame.camera == driver, at: time) {
+                if recorder != nil, pair.isApart, stopping?.drain.includes(pair.main.time.seconds) != false {
+                    picturesApart += 1
+                }
                 show([pair.main, pair.other].compactMap(\.self))
             }
         } else {
@@ -864,6 +891,31 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         if stopping?.drain.add(frame.camera, at: time) == true {
             finishRecording(reason: stopping?.reason)
         }
+        dropUnpairedStabilization()
+    }
+
+    /// The pairing bridges a few frames only. Cameras further apart run without stabilization until the app
+    /// restarts. A recording keeps what it has: the session changes once nothing records.
+    private func dropUnpairedStabilization() {
+        guard hasTwoCameras, !stabilized.isEmpty, !isConfiguring, let frames = delays.framesApart,
+              !pairing.bridges(frames)
+        else { return }
+        if unpairable.insert(second).inserted {
+            Diagnostics.shared.log(
+                "stabilization",
+                "off with \(second.rawValue), \(frames) frames apart, arrival delay \(arrivalDelays)"
+            )
+        }
+        if recorder == nil, !photoPending {
+            configure()
+        }
+    }
+
+    private var arrivalDelays: String {
+        CameraPosition.allCases.map { camera in
+            let delay = delays.delay(of: camera).map { String(format: "%.0f ms", $0 * 1000) } ?? "-"
+            return "\(camera.rawValue) \(delay)"
+        }.joined(separator: ", ")
     }
 
     /// The frames of one instant. The preview and the composited file follow the driver.
@@ -1213,12 +1265,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         guard stopping == nil else { return }
-        let cameras: Set<CameraPosition> = mode == .dual && shownTwice == nil ? [.back, .front] : [driver]
+        let cameras: Set<CameraPosition> = hasTwoCameras ? [.back, .front] : [driver]
         stopTicket += 1
         let ticket = stopTicket
         let drain = StopDrain(stop: source.now.seconds, cameras: cameras)
         stopping = PendingStop(drain: drain, reason: reason, ticket: ticket)
-        queue.asyncAfter(deadline: .now() + 1.5) {
+        queue.asyncAfter(deadline: .now() + drainTimeout) {
             guard self.stopping?.ticket == ticket else { return }
             Diagnostics.shared.log("record", "the last frames did not come")
             self.finishRecording(reason: reason)
@@ -1316,6 +1368,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 recorder?.record(layout, at: now)
                 recorder?.start(at: now)
             }
+            picturesApart = 0
+            reportsArrival = true
             let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
             let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
             Diagnostics.shared.log(
@@ -1345,6 +1399,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         // An interruption while a stop waits for its last frames does not undo that the user stopped.
         let cause: StopReason? = if reason == .interrupted, let stopping { stopping.reason } else { reason }
+        if hasTwoCameras, !stabilized.isEmpty {
+            Diagnostics.shared.log(
+                "record",
+                "\(picturesApart) pictures out of step, arrival delay \(arrivalDelays)"
+            )
+        }
+        reportsArrival = false
         stopping = nil
         self.recorder = nil
         soundWatch = nil
