@@ -171,6 +171,20 @@ struct ViewfinderSettingsTests {
     }
 }
 
+struct StabilizationSettingTests {
+    @Test func isOffUnlessSwitchedOn() throws {
+        #expect(!AppSettings().stabilization)
+        let settings = AppSettings(stabilization: true)
+        var data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data) == settings)
+
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["stabilization"] = nil
+        data = try JSONSerialization.data(withJSONObject: object)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data) == AppSettings())
+    }
+}
+
 struct VideoQualityTests {
     @Test func sliderPositionsRoundTrip() {
         #expect(VideoQuality.allCases.map(\.position) == [0, 0.25, 0.5, 0.75, 1])

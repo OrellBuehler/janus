@@ -7,6 +7,8 @@ public struct FormatKey: Codable, Hashable, Sendable {
     public var candidate: Candidate
     /// The back lens in the main picture; nil for the wide one, as in caches from before there was a choice.
     public var lens: Lens?
+    /// The cameras asked to run stabilized; nil for none, as in formats stored without it.
+    public var stabilizing: Set<CameraPosition>?
 
     public init(
         mode: CaptureMode,
@@ -14,7 +16,8 @@ public struct FormatKey: Codable, Hashable, Sendable {
         second: SecondSource,
         photoPixelLimit: Int?,
         candidate: Candidate,
-        lens: Lens = .wide
+        lens: Lens = .wide,
+        stabilizing: Set<CameraPosition> = []
     ) {
         self.mode = mode
         // The camera only matters in single mode, the second picture only in dual mode, the lens only where the back
@@ -24,6 +27,7 @@ public struct FormatKey: Codable, Hashable, Sendable {
         self.lens = lens == .wide || (mode == .single && singleCamera == .front) ? nil : lens
         self.photoPixelLimit = photoPixelLimit
         self.candidate = candidate
+        self.stabilizing = stabilizing.isEmpty ? nil : stabilizing
     }
 }
 
@@ -33,12 +37,21 @@ public struct FormatVerdict: Codable, Hashable, Sendable {
     public var photoOutputs: Bool
     /// The photo limit that fitted the budget; can be lower than the one asked for.
     public var photoPixelLimit: Int?
+    /// Whether the stabilization that was asked for fitted too; nil when none was asked for.
+    public var stabilized: Bool?
 
-    public init(usable: Bool, hardwareCost: Double? = nil, photoOutputs: Bool = false, photoPixelLimit: Int? = nil) {
+    public init(
+        usable: Bool,
+        hardwareCost: Double? = nil,
+        photoOutputs: Bool = false,
+        photoPixelLimit: Int? = nil,
+        stabilized: Bool? = nil
+    ) {
         self.usable = usable
         self.hardwareCost = hardwareCost
         self.photoOutputs = photoOutputs
         self.photoPixelLimit = photoPixelLimit
+        self.stabilized = stabilized
     }
 
     public static let rejected = FormatVerdict(usable: false)
