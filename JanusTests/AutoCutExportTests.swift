@@ -119,6 +119,17 @@ final class AutoCutExportTests: XCTestCase {
         XCTAssertLessThan(try TestSound.amplitude(of: .front, in: sound, from: 0.3, to: 1.4), 0.04)
         XCTAssertEqual(try TestSound.amplitude(of: .front, in: sound, from: 2.4, to: 3.4), 0.3, accuracy: 0.03)
         XCTAssertLessThan(try TestSound.amplitude(of: .back, in: sound, from: 2.4, to: 3.4), 0.04)
+
+        // From where front and back were lost both files hold the same sound: nothing after that is compared.
+        var lost = sidecar
+        lost.soundSharedFrom = 3.9
+        let until = try await SoundAnalysis.analyze(sidecar: lost, directory: directory, pace: .lively)
+        XCTAssertEqual(until.cuts.map(\.large), [.back, .front], until.summary)
+        XCTAssertFalse(until.lostSides)
+        lost.soundSharedFrom = 1
+        let early = try await SoundAnalysis.analyze(sidecar: lost, directory: directory, pace: .lively)
+        XCTAssertEqual(early.cuts, [], early.summary)
+        XCTAssertTrue(early.lostSides)
     }
 
     func testSoundThatStartsLateOrEndsEarlyHasNoLevelThere() async throws {
@@ -131,25 +142,36 @@ final class AutoCutExportTests: XCTestCase {
         XCTAssertFalse(levels.suffix(8).contains { !$0.isNaN }, "\(levels)")
     }
 
-    func testTheAnalysisStopsWhenItIsCancelled() async throws {
+    func testTheAnalysisStopsWhenItIsCancelledWhileItReads() async throws {
         let result = try await record(frames: 45)
         let url = try XCTUnwrap(result.sidecar)
         let sidecar = try Sidecar.decode(Data(contentsOf: url))
+        let reading = Reading()
         let analysis = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await SoundAnalysis.analyze(
+            try await SoundAnalysis.analyze(
                 sidecar: sidecar,
                 directory: url.deletingLastPathComponent(),
                 pace: .normal
-            )
+            ) { progress in
+                guard reading.cancelledAt == nil else { return }
+                reading.cancelledAt = progress
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
         }
         do {
             _ = try await analysis.value
             XCTFail("a cancelled analysis gives no result")
-        } catch {}
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertLessThan(try XCTUnwrap(reading.cancelledAt), 0.5, "not cancelled while the first file was read")
     }
 }
 
 private final class Finished: @unchecked Sendable {
     var result: RecordingResult?
+}
+
+private final class Reading: @unchecked Sendable {
+    var cancelledAt: Double?
 }

@@ -615,9 +615,14 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
 
         app.buttons["capture.library"].tap()
+        openRecording(app)
+    }
+
+    private func openRecording(_ app: XCUIApplication) {
         let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["editor.canvas"].firstMatch.waitForExistence(timeout: 10))
         // Loading the video redraws the tools and clears the status line: wait until its length shows.
         XCTAssertTrue(waitForLabel(app.staticTexts["editor.time"]) { $0.contains("/") && !$0.hasSuffix("/ 0:00") })
     }
@@ -637,28 +642,59 @@ final class CaptureFlowTests: XCTestCase {
             XCTAssertTrue(button.waitForExistence(timeout: 10))
             button.tap()
         }
+        func cut(_ pace: String, _ name: String) {
+            choose(pace)
+            XCTAssertTrue(waitForValue(autoCut, timeout: 60) { $0 == name })
+            XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
+        }
+        func swapByHand() {
+            let swapped = (canvas.value as? String)?.contains(",front,") == true ? ",back," : ",front,"
+            canvas.doubleTap()
+            XCTAssertTrue(waitForValue(canvas) { $0.contains(swapped) })
+        }
+        func confirm(_ title: String) {
+            let button = app.alerts.buttons[title]
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            button.tap()
+        }
 
         choose("calm")
         XCTAssertTrue(waitForLabel(status, timeout: 60) { $0 == "No clear change of speaker in the sound." })
         XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",1") })
 
-        choose("lively")
-        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0.contains("cut") })
+        cut("lively", "Lively")
+        XCTAssertTrue(waitForLabel(status) { $0.contains("cut") })
+
+        // "Everywhere" places the small picture for the whole video: who is large when stays.
+        app.buttons["editor.everywhere"].tap()
         XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
         XCTAssertTrue(waitForValue(autoCut) { $0 == "Lively" })
 
-        let swapped = (canvas.value as? String)?.contains(",front,") == true ? ",back," : ",front,"
-        canvas.doubleTap()
-        XCTAssertTrue(waitForValue(canvas) { $0.contains(swapped) })
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openRecording(app)
+        XCTAssertTrue(waitForValue(autoCut) { $0 == "Lively" })
+        XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
+
+        // A swap made by hand is not thrown away without asking.
+        swapByHand()
+        choose("remove")
+        confirm("Remove")
+        XCTAssertTrue(waitForValue(canvas) { $0 == "pip,back,1" })
+
+        cut("lively", "Lively")
+        swapByHand()
         choose("normal")
-        // The swap made by hand is not thrown away without asking.
-        let replace = app.alerts.buttons["Replace"]
-        XCTAssertTrue(replace.waitForExistence(timeout: 10))
-        replace.tap()
+        confirm("Replace")
         XCTAssertTrue(waitForValue(autoCut, timeout: 60) { $0 == "Normal" })
 
-        choose("remove")
+        app.buttons["editor.reset"].tap()
+        let original = app.buttons["editor.reset.confirm"]
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
         XCTAssertTrue(waitForValue(canvas) { $0 == "pip,back,1" })
+        autoCut.tap()
+        XCTAssertTrue(app.buttons["editor.autoCut.lively"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["editor.autoCut.remove"].exists)
     }
 
     func testAutomaticCutsSayWhyARecordingCannotHaveThem() {
@@ -688,6 +724,8 @@ final class CaptureFlowTests: XCTestCase {
         let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip") })
+        // A photo has no speakers to cut between.
+        XCTAssertFalse(app.buttons["editor.autoCut"].exists)
         app.buttons["editor.layout"].tap()
         let sideBySide = app.buttons["editor.layout.sideBySide"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
