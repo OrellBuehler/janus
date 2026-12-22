@@ -27,6 +27,10 @@ final class EditorViewController: UIViewController {
     private var runningCut: (pace: CutPace, chosenFor: [AutoCut])?
     /// The analysis that the app going to the background stopped, to start again.
     private var interruptedCut: (pace: CutPace, chosenFor: [AutoCut])?
+    /// What the last action came to; it stays until the next edit, next to what still runs.
+    private var outcome: String?
+    private var facePercent = 0
+    private var cutPercent = 0
     private var video: EditorVideo?
     private var photo: EditorPhoto?
 
@@ -197,9 +201,14 @@ final class EditorViewController: UIViewController {
         updateCanvasValue()
     }
 
+    /// Both change what the export writes, so it waits for both.
+    private var isAnalysing: Bool {
+        analysis != nil || cutAnalysis != nil
+    }
+
     /// A locked screen would cut off the export and the analyses.
     private func keepAwake() {
-        UIApplication.shared.isIdleTimerDisabled = exportTask != nil || analysis != nil || cutAnalysis != nil
+        UIApplication.shared.isIdleTimerDisabled = exportTask != nil || isAnalysing
     }
 
     // MARK: Media
@@ -337,7 +346,8 @@ final class EditorViewController: UIViewController {
         touch = nil
     }
 
-    private func refresh() {
+    /// `keepingStatus` when nothing was edited, as at the end of a search for faces.
+    private func refresh(keepingStatus: Bool = false) {
         analyseFaces()
         video?.setNeedsDisplay()
         photo?.setNeedsDisplay()
@@ -351,7 +361,9 @@ final class EditorViewController: UIViewController {
         }
         resetButton.isEnabled = sidecar.map { timeline != $0.recordedTimeline } ?? false
         updateAutoCutTool()
-        clearStatus()
+        if !keepingStatus {
+            clearStatus()
+        }
         updateHint()
         updateCanvasValue()
         layoutOverlays()
@@ -437,7 +449,8 @@ final class EditorViewController: UIViewController {
 
     private func analysisProgressed(_ value: Double, run: Int) {
         guard run == analysisRun, analysis != nil else { return }
-        showStatus(L10n.format("editor.face.analysing", Int(value * 100)))
+        facePercent = Int(value * 100)
+        updateStatus()
     }
 
     private func endAnalysis() {
@@ -445,8 +458,8 @@ final class EditorViewController: UIViewController {
         analysis = nil
         analysedCamera = nil
         keepAwake()
-        exportButton.isEnabled = exportTask == nil && !isUnreadable
-        clearStatus()
+        exportButton.isEnabled = exportTask == nil && !isUnreadable && !isAnalysing
+        updateStatus()
     }
 
     private func stopAnalysis() {
@@ -467,10 +480,9 @@ final class EditorViewController: UIViewController {
         sidecar = changed
         facePaths = FacePaths(changed)
         write(changed, to: url)
-        refresh()
+        refresh(keepingStatus: true)
         if !merged.hasFaces, analysis == nil {
-            showStatus(L10n.tr("editor.face.none"))
-            UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
+            announceAfter(L10n.tr("editor.face.none"))
         }
     }
 
@@ -479,10 +491,9 @@ final class EditorViewController: UIViewController {
         endAnalysis()
         searched.insert(camera)
         Diagnostics.shared.log("editor", "face search failed: \(error)")
-        refresh()
+        refresh(keepingStatus: true)
         if analysis == nil {
-            showStatus(L10n.tr("editor.face.failed"))
-            UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
+            announceAfter(L10n.tr("editor.face.failed"))
         }
     }
 
@@ -601,8 +612,9 @@ final class EditorViewController: UIViewController {
         // Stays usable while the sound is read: its menu cancels.
         autoCutButton.isEnabled = sidecar != nil && !isUnreadable && exportTask == nil
         autoCutButton.configuration?.baseForegroundColor = blocker == nil ? nil : .tertiaryLabel
-        autoCutButton.accessibilityValue = blocker.map { L10n.tr("editor.autoCut.unavailable.\($0.rawValue)") }
-            ?? appliedPace.map { L10n.tr("editor.autoCut.\($0.rawValue)") }
+        let reason = blocker.map { L10n.tr("editor.autoCut.unavailable.\($0.rawValue)") }
+        let applied = appliedPace.map { L10n.tr("editor.autoCut.\($0.rawValue)") }
+        autoCutButton.accessibilityValue = reason ?? applied
     }
 
     private func autoCutMenu() -> UIMenu {
@@ -688,6 +700,7 @@ final class EditorViewController: UIViewController {
         let directory = item.directory
         let chosenFor = chosenFor ?? timeline.largePictures
         runningCut = (pace, chosenFor)
+        cutPercent = 0
         let report: @Sendable (Double) -> Void = { [weak self] value in
             Task { @MainActor [weak self] in
                 self?.cutsProgressed(value, run: run)
@@ -695,13 +708,13 @@ final class EditorViewController: UIViewController {
         }
         cutAnalysis = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let analysis = try await SoundAnalysis.analyze(
+                let speakers = try await SoundAnalysis.analyze(
                     sidecar: sidecar,
                     directory: directory,
                     pace: pace,
                     progress: report
                 )
-                await self?.cutsFound(analysis, pace: pace, run: run, chosenFor: chosenFor)
+                await self?.cutsFound(speakers, pace: pace, run: run, chosenFor: chosenFor)
             } catch {
                 await self?.cutsFailed(error, run: run)
             }
@@ -709,22 +722,23 @@ final class EditorViewController: UIViewController {
         exportButton.isEnabled = false
         keepAwake()
         updateAutoCutTool()
-        cutsProgressed(0, run: run)
+        clearStatus()
         UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
     }
 
     private func cutsProgressed(_ value: Double, run: Int) {
         guard run == cutRun, cutAnalysis != nil else { return }
-        showStatus(L10n.format("editor.autoCut.listening", Int(value * 100)))
+        cutPercent = Int(value * 100)
+        updateStatus()
     }
 
     private func endCutAnalysis() {
         cutRun += 1
         cutAnalysis = nil
         keepAwake()
-        exportButton.isEnabled = exportTask == nil && !isUnreadable
+        exportButton.isEnabled = exportTask == nil && !isUnreadable && !isAnalysing
         updateAutoCutTool()
-        clearStatus()
+        updateStatus()
     }
 
     private func stopCutAnalysis() {
@@ -733,12 +747,12 @@ final class EditorViewController: UIViewController {
         endCutAnalysis()
     }
 
-    private func cutsFound(_ analysis: SpeakerAnalysis, pace: CutPace, run: Int, chosenFor: [AutoCut]) {
+    private func cutsFound(_ speakers: SpeakerAnalysis, pace: CutPace, run: Int, chosenFor: [AutoCut]) {
         guard run == cutRun else { return }
         endCutAnalysis()
-        let cuts = analysis.cuts
+        let cuts = speakers.cuts
         guard !cuts.isEmpty else {
-            announce(L10n.tr(analysis.lostSides ? "editor.autoCut.lost" : "editor.autoCut.none"))
+            announce(L10n.tr(speakers.lostSides ? "editor.autoCut.lost" : "editor.autoCut.none"))
             return
         }
         // Pictures swapped while the sound was read: what was agreed to does not cover those.
@@ -1006,7 +1020,7 @@ final class EditorViewController: UIViewController {
     // MARK: Export
 
     @objc private func startExport() {
-        guard exportTask == nil, cutAnalysis == nil, let sidecarURL = item.sidecar, let sidecar else { return }
+        guard exportTask == nil, !isAnalysing, let sidecarURL = item.sidecar, let sidecar else { return }
         save()
         video?.pause()
         let timeline = timeline
@@ -1090,7 +1104,7 @@ final class EditorViewController: UIViewController {
     }
 
     private func setExporting(_ exporting: Bool) {
-        exportButton.isEnabled = !exporting && analysis == nil
+        exportButton.isEnabled = !exporting && !isAnalysing
         exportButton.configuration?.title = exporting ? L10n.tr("editor.exporting") : exportTitle
         progressView.progress = 0
         progressView.isHidden = !exporting || !isVideo
@@ -1126,11 +1140,24 @@ final class EditorViewController: UIViewController {
         present(controller, animated: true)
     }
 
-    /// The status takes the place of the hint until the next edit: a row of its own would shrink the picture.
+    /// The status takes the place of the hint until the next edit: a row of its own would shrink the picture. It
+    /// says what the last action came to and what still runs, the analysis of the sound, which was asked for, before
+    /// the search for faces.
+    private func updateStatus() {
+        var parts = outcome.map { [$0] } ?? []
+        if cutAnalysis != nil {
+            parts.append(L10n.format("editor.autoCut.listening", cutPercent))
+        } else if analysis != nil {
+            parts.append(L10n.format("editor.face.analysing", facePercent))
+        }
+        statusLabel.text = parts.joined(separator: " · ")
+        statusLabel.isHidden = parts.isEmpty
+        hintLabel.isHidden = !parts.isEmpty
+    }
+
     private func showStatus(_ text: String) {
-        statusLabel.text = text
-        statusLabel.isHidden = false
-        hintLabel.isHidden = true
+        outcome = text
+        updateStatus()
     }
 
     /// A status that is also spoken.
@@ -1139,16 +1166,22 @@ final class EditorViewController: UIViewController {
         UIAccessibility.post(notification: .announcement, argument: text)
     }
 
+    /// What a search for faces came to follows what may have started it, such as the number of cuts.
+    private func announceAfter(_ text: String) {
+        announce([outcome, text].compactMap(\.self).joined(separator: " · "))
+    }
+
     private func showUnreadable() {
         isUnreadable = true
         showStatus(L10n.tr("editor.unreadable"))
         updateAutoCutTool()
     }
 
+    /// Forgets what the last action came to; what still runs stays.
     private func clearStatus() {
-        guard !isUnreadable, analysis == nil, cutAnalysis == nil, !statusLabel.isHidden else { return }
-        statusLabel.isHidden = true
-        hintLabel.isHidden = false
+        guard !isUnreadable else { return }
+        outcome = nil
+        updateStatus()
     }
 
     // MARK: Views
