@@ -216,8 +216,9 @@ final class VideoWriter: @unchecked Sendable {
         return true
     }
 
-    /// Whether the writer can take sound that is kept for it.
+    /// Whether the writer can take sound that is kept for it. Without a sound track it is done with at once.
     func takesAudio() -> Bool {
+        guard audioInput != nil else { return true }
         if !isAudioReady {
             sound.busy += 1
         }
