@@ -65,6 +65,44 @@ struct FaceSelectorTests {
         let again = face(0.12, 0.1)
         #expect(selector.select([again, face(0.6, 0.6)], at: 0.6) == again)
     }
+
+    @Test func staysWithASmallFaceThatMoves() {
+        var selector = FaceSelector()
+        var found = 0
+        // Far from the phone, 6 % of the width, to and fro at 0.35 widths per second.
+        for step in 0 ... 50 {
+            let time = Double(step) * 0.2
+            let way = (time * 0.35).truncatingRemainder(dividingBy: 1.6)
+            let small = face(way < 0.8 ? 0.05 + way : 1.65 - way, 0.3, size: 0.06)
+            if selector.select([small], at: time) == small {
+                found += 1
+            }
+        }
+        #expect(found == 51)
+    }
+
+    @Test func doesNotTakeTheNeighbourOfAFaceThatIsMissed() {
+        var selector = FaceSelector()
+        let left = face(0.3, 0.3, size: 0.11)
+        let right = face(0.42, 0.3, size: 0.1)
+        #expect(selector.select([left, right], at: 0) == left)
+        #expect(selector.select([right], at: 0.2) == nil)
+        #expect(selector.select([face(0.41, 0.3, size: 0.1)], at: 0.4) == nil)
+        #expect(selector.select([face(0.39, 0.3, size: 0.1)], at: 0.6) == nil)
+        #expect(selector.select([right, left], at: 0.8) == left)
+        #expect(selector.select([right], at: 1) == nil)
+        #expect(selector.select([right], at: 1.8) == right)
+    }
+
+    @Test func keepsItsFaceWhileTwoMoveTogether() {
+        var selector = FaceSelector()
+        for step in 0 ... 10 {
+            let x = 0.05 + Double(step) * 0.07
+            let followed = face(x, 0.3, size: 0.11)
+            let neighbour = face(x + 0.12, 0.3, size: 0.1)
+            #expect(selector.select([neighbour, followed], at: Double(step) * 0.2) == followed)
+        }
+    }
 }
 
 struct FaceMotionTests {
@@ -214,6 +252,49 @@ struct FaceTrackTests {
         #expect(!track.covers(31 ... 40))
         #expect(FaceTrack(samples: samples(nil, from: 0, to: 0)).covers(0 ... 0))
         #expect(!FaceTrack(samples: []).covers(0 ... 0))
+    }
+
+    private let recorded = face(0.6, 0.2)
+    private let analysed = face(0.1, 0.2)
+
+    private func search(from start: Double, to end: Double) -> FaceTrack {
+        FaceTrack(samples: samples(analysed, from: start, to: end, rate: 4))
+    }
+
+    /// Which search the samples strictly inside the stretch are from.
+    private func faces(_ track: FaceTrack, in stretch: Range<Double>) -> Set<LayoutRect?> {
+        Set(track.samples.filter { stretch.contains($0.time) }.map(\.face))
+    }
+
+    @Test func fillsTheTimeBeforeAFollowThatWasSwitchedOnLate() {
+        let live = FaceTrack(samples: samples(recorded, from: 30, to: 60))
+        let merged = live.filled(with: search(from: 0, to: 60))
+        #expect(faces(merged, in: 0 ..< 30) == [analysed])
+        #expect(faces(merged, in: 30 ..< 61) == [recorded])
+        #expect(merged.samples.count == live.samples.count + 120)
+        #expect(merged.covers(0 ... 60))
+    }
+
+    @Test func fillsAGapInTheMiddleAndAtTheEnd() {
+        let live = FaceTrack(samples: samples(recorded, from: 0, to: 10) + samples(recorded, from: 40, to: 50))
+        let merged = live.filled(with: search(from: 0, to: 60))
+        #expect(faces(merged, in: 0 ..< 10.1) == [recorded])
+        #expect(faces(merged, in: 10.1 ..< 40) == [analysed])
+        #expect(faces(merged, in: 40 ..< 50.1) == [recorded])
+        #expect(faces(merged, in: 50.1 ..< 61) == [analysed])
+        #expect(merged.covers(0 ... 60))
+    }
+
+    @Test func keepsARecordingWithoutAGapAsItWas() {
+        // The pauses of a hot phone and samples from before the start are no gaps.
+        let live = FaceTrack(samples: samples(recorded, from: -3, to: 20, rate: 1) + samples(nil, from: 22, to: 60))
+        #expect(live.filled(with: search(from: 0, to: 60)) == live)
+    }
+
+    @Test func mergesWithAnEmptyTrack() {
+        let short = search(from: 0, to: 1)
+        #expect(FaceTrack(samples: []).filled(with: short) == short)
+        #expect(short.filled(with: FaceTrack(samples: [])) == short)
     }
 
     @Test func countsFromTheStartOfTheRecording() throws {
@@ -479,6 +560,8 @@ struct SidecarFaceTests {
         }
         let twice = resolve(sidecar(oneFile: true, faceTracks: tracks))
         let own = resolve(sidecar(faceTracks: tracks))
+        #expect(FacePaths(sidecar(oneFile: true, faceTracks: tracks)).hasFaces(of: .front))
+        #expect(!FacePaths(sidecar(faceTracks: tracks)).hasFaces(of: .front))
         #expect(twice.panes[1].cropCenter.x > 0.55)
         #expect(own.panes[1].cropCenter.x == 0.5)
         #expect(own.panes[1].cropZoom == FaceFollow.minZoom)

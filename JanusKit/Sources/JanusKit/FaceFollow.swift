@@ -24,6 +24,8 @@ public enum FaceFollow {
     static let lostAfter = 1.0
     /// Another face takes over when its area is this much larger.
     static let clearlyLarger = 1.5
+    /// A face not looked at for longer than this is not expected any further from where it was.
+    static let reachTime = 0.4
 
     /// Seconds between two searches for faces while the cameras run; nil stops them.
     public static func detectionInterval(for level: ThermalLevel) -> Double? {
@@ -65,6 +67,8 @@ public struct FaceAim: Hashable, Sendable {
 /// Chooses which of the faces to follow and stays with it.
 public struct FaceSelector: Sendable {
     private var face: LayoutRect?
+    /// The other faces of the last search.
+    private var others: [LayoutRect] = []
     private var seen = 0.0
 
     public init() {}
@@ -73,25 +77,36 @@ public struct FaceSelector: Sendable {
     public mutating func select(_ faces: [LayoutRect], at time: Double) -> LayoutRect? {
         let largest = faces.max { $0.area < $1.area }
         if let current = face {
+            // A face that moves gets further from where it was the longer it was not looked at.
             let reach = max(current.width, current.height)
+                + FaceFollow.maxSpeed * min(time - seen, FaceFollow.reachTime)
+            // With a face fewer than before, one that is where another one was is that other one.
+            let isShort = faces.count <= others.count
             let same = faces
-                .filter { $0.distance(to: current) <= reach }
+                .filter { candidate in
+                    let moved = candidate.distance(to: current)
+                    return moved <= reach && !(isShort && others.contains { candidate.distance(to: $0) < moved })
+                }
                 .min { $0.distance(to: current) < $1.distance(to: current) }
             if let same {
                 if let largest, largest.area > same.area * FaceFollow.clearlyLarger {
-                    return follow(largest, at: time)
+                    return follow(largest, of: faces, at: time)
                 }
-                return follow(same, at: time)
+                return follow(same, of: faces, at: time)
             }
             if time - seen < FaceFollow.lostAfter {
+                if isShort {
+                    others = faces
+                }
                 return nil
             }
         }
-        return follow(largest, at: time)
+        return follow(largest, of: faces, at: time)
     }
 
-    private mutating func follow(_ next: LayoutRect?, at time: Double) -> LayoutRect? {
+    private mutating func follow(_ next: LayoutRect?, of faces: [LayoutRect], at time: Double) -> LayoutRect? {
         face = next
+        others = faces.filter { $0 != next }
         seen = time
         return next
     }
@@ -245,7 +260,7 @@ public struct FaceTrack: Codable, Hashable, Sendable {
     /// Whether faces were looked for all through the stretch, without a longer pause than `maxGap`.
     public func covers(_ stretch: ClosedRange<Double>, maxGap: Double = 2.5) -> Bool {
         var last = stretch.lowerBound
-        for sample in samples where sample.time >= stretch.lowerBound - maxGap {
+        for sample in samples[samples.partitionIndex { $0.time >= stretch.lowerBound - maxGap }...] {
             guard sample.time - last <= maxGap else { return false }
             last = max(last, sample.time)
             if last >= stretch.upperBound - maxGap {
@@ -255,6 +270,23 @@ public struct FaceTrack: Codable, Hashable, Sendable {
         return false
     }
 
+    /// This track with `other` where it has nothing: what the camera followed stays, and only a pause longer than
+    /// `maxGap`, also before its first and after its last sample, is filled from `other`.
+    public func filled(with other: FaceTrack, maxGap: Double = 2.5) -> FaceTrack {
+        guard !samples.isEmpty else { return other }
+        guard let start = other.samples.first?.time, let end = other.samples.last?.time else { return self }
+        let added = other.samples.filter { sample in
+            let next = samples.partitionIndex { $0.time >= sample.time }
+            if next < samples.count, samples[next].time == sample.time {
+                return false
+            }
+            let before = next > 0 ? samples[next - 1].time : min(start, 0)
+            let after = next < samples.count ? samples[next].time : end
+            return after - before > maxGap
+        }
+        return FaceTrack(samples: samples + added)
+    }
+
     public var path: FacePath {
         FacePath(self)
     }
@@ -262,10 +294,12 @@ public struct FaceTrack: Codable, Hashable, Sendable {
 
 /// The motion after every sample of a track, so that any time can be looked up.
 public struct FacePath: Sendable {
+    let hasFaces: Bool
     private var states: [FaceMotion] = []
     private let startsOnFace: Bool
 
     init(_ track: FaceTrack) {
+        hasFaces = track.hasFaces
         startsOnFace = track.samples.first.map { $0.time <= 0.5 && $0.face != nil } ?? false
         var motion = FaceMotion(startsOnFace: startsOnFace)
         states.reserveCapacity(track.samples.count)
@@ -276,18 +310,9 @@ public struct FacePath: Sendable {
     }
 
     public func aim(at time: Double) -> FaceAim? {
-        var low = 0
-        var high = states.count
-        while low < high {
-            let middle = (low + high) / 2
-            if states[middle].time <= time {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        if low > 0 {
-            return states[low - 1].aim(at: time)
+        let next = states.partitionIndex { $0.time > time }
+        if next > 0 {
+            return states[next - 1].aim(at: time)
         }
         return startsOnFace ? states.first.flatMap { $0.aim(at: $0.time) } : nil
     }
@@ -360,6 +385,11 @@ public struct FacePaths: Sendable {
         }
     }
 
+    /// Whether there is a face to follow anywhere in the picture of `camera`.
+    public func hasFaces(of camera: CameraPosition) -> Bool {
+        paths[isOneFile ? .back : camera]?.hasFaces == true
+    }
+
     /// The layout as it is drawn at `time`, with the section of a picture that follows a face. `sourceAspect` is the
     /// aspect of the upright picture of a camera.
     public func resolve(
@@ -427,6 +457,23 @@ public extension LayoutState {
         panes[index].cropZoom = shown.panes[index].cropZoom
         panes[index].cropCenter = shown.panes[index].cropCenter
         panes[index].followsFace = nil
+    }
+}
+
+private extension Array {
+    /// The index of the first element for which `isLater` holds, in an array where it then holds for all after it.
+    func partitionIndex(where isLater: (Element) -> Bool) -> Int {
+        var low = 0
+        var high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if isLater(self[middle]) {
+                high = middle
+            } else {
+                low = middle + 1
+            }
+        }
+        return low
     }
 }
 
