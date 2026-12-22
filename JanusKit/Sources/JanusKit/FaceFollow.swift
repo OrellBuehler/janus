@@ -277,7 +277,8 @@ public struct FaceTrack: Codable, Hashable, Sendable {
     }
 
     /// This track with `other` where it has nothing: what the camera followed stays, and only a pause longer than
-    /// `maxGap`, also before its first and after its last sample, is filled from `other`.
+    /// `maxGap`, also before its first sample, is filled from `other`. After its last sample a somewhat shorter one
+    /// counts: `other` ends a little before the recording does.
     public func filled(with other: FaceTrack, maxGap: Double = 2.5) -> FaceTrack {
         guard !samples.isEmpty else { return other }
         guard let start = other.samples.first?.time, let end = other.samples.last?.time else { return self }
@@ -287,8 +288,8 @@ public struct FaceTrack: Codable, Hashable, Sendable {
                 return false
             }
             let before = next > 0 ? samples[next - 1].time : min(start, 0)
-            let after = next < samples.count ? samples[next].time : end
-            return after - before > maxGap
+            guard next < samples.count else { return end - before > maxGap - 0.5 }
+            return samples[next].time - before > maxGap
         }
         return FaceTrack(samples: samples + added)
     }

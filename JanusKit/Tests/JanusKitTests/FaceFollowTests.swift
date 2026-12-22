@@ -302,6 +302,27 @@ struct FaceTrackTests {
         #expect(live.filled(with: search(from: 0, to: 60)) == live)
     }
 
+    @Test func leavesNothingToLookThroughAgain() {
+        var generator = SeededGenerator(state: 7)
+        for _ in 0 ..< 2000 {
+            let duration = Double.random(in: 0.1 ... 60, using: &generator)
+            // What a search stores: four pictures a second up to the end of the video.
+            let analysed = FaceTrack(samples: stride(from: 0, to: duration, by: 0.25).map {
+                FaceSample(time: $0, face: nil)
+            })
+            // What a camera followed: a few stretches with pauses, from a little before the start.
+            var recorded: [FaceSample] = []
+            var time = Double.random(in: -4 ... duration, using: &generator)
+            while time < duration {
+                let end = min(duration, time + Double.random(in: 0 ... 10, using: &generator))
+                recorded += samples(nil, from: time, to: end)
+                time = end + Double.random(in: 0 ... 5, using: &generator)
+            }
+            let merged = FaceTrack(samples: recorded).filled(with: analysed)
+            #expect(merged.covers(0 ... duration), "\(duration) s, followed until \(recorded.last?.time ?? 0)")
+        }
+    }
+
     @Test func mergesWithAnEmptyTrack() {
         let short = search(from: 0, to: 1)
         #expect(FaceTrack(samples: []).filled(with: short) == short)
