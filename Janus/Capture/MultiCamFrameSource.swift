@@ -1369,7 +1369,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     hardwareCost: cost,
                     photoOutputs: !photoOutputs.isEmpty,
                     photoPixelLimit: limit,
-                    stabilized: asked.isEmpty ? nil : !stabilizedConnections.isEmpty
+                    stabilized: asked.isEmpty ? nil : stabilizedConnections
                 )
                 guard like == nil || stabilizedConnections == like else { continue formats }
                 appliedKey = key
@@ -1415,7 +1415,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         guard case let .known(target, targetVerdict) = known.pick(from: request.plan, key: targetKey)
         else { return nil }
-        let stabilized = targetVerdict.stabilized == true ? stabilizable(target, request) : []
+        // What the connections took, not what was asked: a measured preview is tried and keyed with that.
+        let stabilized = targetVerdict.stabilized ?? []
         var running = target
         var verdict = targetVerdict
         var runningKey = targetKey(target)
@@ -1425,18 +1426,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 stabilizing: stabilized,
                 supports: hasStandardStabilization
             )
-            func previewKey(_ candidate: Candidate) -> FormatKey {
-                key(candidate, request, stabilizing: stabilized)
-            }
-            // One that only fits without the stabilization would jump in crop.
-            let pick = known.pick(from: candidates, key: previewKey) { verdict in
-                stabilized.isEmpty || verdict.stabilized == true
+            let pick = known.preview(from: candidates, stabilizing: stabilized) { candidate, cameras in
+                key(candidate, request, stabilizing: cameras)
             }
             switch pick {
             case let .known(lighter, lighterVerdict):
                 running = lighter
                 verdict = lighterVerdict
-                runningKey = previewKey(lighter)
+                runningKey = key(lighter, request, stabilizing: stabilized)
             case .none:
                 break
             case .unknown:
@@ -1466,7 +1463,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         appliedKey = nil
         session.beginConfiguration()
         detachPhotoOutputs(from: session, reason: nil)
-        let stabilizing = verdict.stabilized == true ? key.stabilizing ?? [] : []
+        let stabilizing = verdict.stabilized ?? []
         let formatSet = set(candidate.pair, on: session, stabilizing: stabilizing)
         if formatSet, verdict.photoOutputs {
             attachPhotoOutputs(to: session)

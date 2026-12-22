@@ -7,13 +7,19 @@ struct KnownFormatsTests {
         Candidate(rung: rung, pair: FormatPair(back: nil, front: nil, frameRate: rung.frameRate, range: .sdr))
     }
 
-    private func key(_ candidate: Candidate, limit: Int? = nil, second: SecondSource = .front) -> FormatKey {
+    private func key(
+        _ candidate: Candidate,
+        limit: Int? = nil,
+        second: SecondSource = .front,
+        stabilizing: Set<CameraPosition> = []
+    ) -> FormatKey {
         FormatKey(
             mode: .dual,
             singleCamera: .back,
             second: second,
             photoPixelLimit: limit,
-            candidate: candidate
+            candidate: candidate,
+            stabilizing: stabilizing
         )
     }
 
@@ -30,18 +36,23 @@ struct KnownFormatsTests {
         #expect(known.pick(from: []) { key($0) } == .none)
     }
 
-    @Test func aVerdictThatDoesNotFitIsPassedOver() {
+    @Test func aPreviewIsLookedUpWithTheCamerasTheRecordingFormatTook() {
         let plan = [Rung(.hd1080, 30), Rung(.hd720, 30)].map(candidate)
-        let without = FormatVerdict(usable: true, stabilized: false)
-        let with = FormatVerdict(usable: true, stabilized: true)
+        let without = FormatVerdict(usable: true, stabilized: [])
+        let with = FormatVerdict(usable: true, stabilized: [.back])
         var known = KnownFormats()
-        known[key(plan[0])] = without
-        known[key(plan[1])] = with
-        func pick(from plan: [Candidate]) -> KnownFormats.Pick {
-            known.pick(from: plan, key: { key($0) }, where: { $0.stabilized == true })
+        func preview(_ plan: [Candidate], stabilizing: Set<CameraPosition>) -> KnownFormats.Pick {
+            known.preview(from: plan, stabilizing: stabilizing) { key($0, stabilizing: $1) }
         }
-        #expect(pick(from: plan) == .known(plan[1], with))
-        #expect(pick(from: [plan[0]]) == .none)
+        // The front camera refused, so the preview was tried with the back one only: its key names that one.
+        known[key(plan[0], stabilizing: [.back])] = without
+        #expect(preview(plan, stabilizing: [.back]) == .unknown)
+        known[key(plan[1], stabilizing: [.back])] = with
+        #expect(preview(plan, stabilizing: [.back]) == .known(plan[1], with))
+        #expect(preview([plan[0]], stabilizing: [.back]) == .none)
+        #expect(preview(plan, stabilizing: [.back, .front]) == .unknown)
+        known[key(plan[0])] = FormatVerdict(usable: true)
+        #expect(preview(plan, stabilizing: []) == .known(plan[0], FormatVerdict(usable: true)))
     }
 
     @Test func anotherPhotoSizeOrSecondCameraIsNotKnown() {

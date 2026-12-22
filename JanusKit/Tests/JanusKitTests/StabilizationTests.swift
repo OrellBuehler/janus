@@ -69,7 +69,7 @@ struct StabilizedFormatKeyTests {
         var known = KnownFormats()
         known[key([])] = FormatVerdict(usable: true)
         #expect(known[key([.back])] == nil)
-        known[key([.back])] = FormatVerdict(usable: true, stabilized: false)
+        known[key([.back])] = FormatVerdict(usable: true, stabilized: [])
         #expect(known[key([])]?.stabilized == nil)
         #expect(try JSONDecoder().decode(KnownFormats.self, from: JSONEncoder().encode(known)) == known)
     }

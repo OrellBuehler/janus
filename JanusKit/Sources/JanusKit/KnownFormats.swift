@@ -37,15 +37,16 @@ public struct FormatVerdict: Codable, Hashable, Sendable {
     public var photoOutputs: Bool
     /// The photo limit that fitted the budget; can be lower than the one asked for.
     public var photoPixelLimit: Int?
-    /// Whether the stabilization that was asked for fitted too; nil when none was asked for.
-    public var stabilized: Bool?
+    /// The cameras that took the stabilization that was asked for; none when it did not fit, nil when none was
+    /// asked for.
+    public var stabilized: Set<CameraPosition>?
 
     public init(
         usable: Bool,
         hardwareCost: Double? = nil,
         photoOutputs: Bool = false,
         photoPixelLimit: Int? = nil,
-        stabilized: Bool? = nil
+        stabilized: Set<CameraPosition>? = nil
     ) {
         self.usable = usable
         self.hardwareCost = hardwareCost
@@ -89,5 +90,15 @@ public struct KnownFormats: Codable, Hashable, Sendable {
             }
         }
         return .none
+    }
+
+    /// The preview of a format whose cameras `taken` are stabilized. It is tried like a measured one, which asks
+    /// for exactly those and takes nothing less.
+    public func preview(
+        from plan: [Candidate],
+        stabilizing taken: Set<CameraPosition>,
+        key: (Candidate, Set<CameraPosition>) -> FormatKey
+    ) -> Pick {
+        pick(from: plan, key: { key($0, taken) }, where: { ($0.stabilized ?? []) == taken })
     }
 }
