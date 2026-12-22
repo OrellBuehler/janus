@@ -4,7 +4,7 @@
 
 A native iOS camera app that records the front and the back camera at the same time: as picture in picture, side by side or stacked, in one composited file or as two files that can be recomposited later. Swift, UIKit, AVFoundation and Metal; no third-party code.
 
-Status: in development, not yet on the App Store. iPhone 15 Pro and newer, iOS 26.
+Free on the App Store as [Janus: Dual Camera](https://apps.apple.com/app/id6847312414). iPhone 15 Pro and newer, iOS 26.
 
 ## What it does
 
@@ -65,7 +65,7 @@ Actions are pinned to commit SHAs with a version comment.
 
 ## Release
 
-Publishing a GitHub release (tag such as `v1.0.0`) builds that version and uploads it to TestFlight. Starting the workflow by hand with a `version` builds the chosen branch, which is how test builds reach a phone. The build number is the workflow run number.
+Publishing a GitHub release (tag such as `v1.0.1`) builds that version and uploads it to TestFlight. Starting the workflow by hand with a `version` builds the chosen branch, which is how test builds reach a phone. Once a version is released, Apple only accepts uploads with a higher one. The build number is the workflow run number.
 
 The job archives with App Store Connect API key cloud signing, revokes the development certificates that created, exports with manual signing (Apple Distribution certificate and the stored profile), verifies the signature and uploads with `altool`.
 
