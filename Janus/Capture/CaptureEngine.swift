@@ -102,7 +102,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// Tests read it through the queue.
     private(set) var latest: [CameraPosition: CameraFrame] = [:]
     private var recorder: Recorder?
-    /// Entered while a recording that has ended is written and saved.
+    /// Entered while a recording that has ended or a photo is written and saved.
     private let writing = DispatchGroup()
     /// Set while a recording with front and back sound can still lose them.
     private var soundWatch: SoundWatch?
@@ -1439,7 +1439,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func finishRecording(reason: StopReason?, then completion: (@Sendable () -> Void)? = nil) {
-        // Also for a recording stopped just before: the app must not be suspended while it is being written.
+        // Also for what was stopped or taken just before: the app must not be suspended while it is being written.
         defer {
             if let completion {
                 writing.notify(queue: queue, execute: completion)
@@ -1695,6 +1695,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         encode: @escaping @Sendable () -> [EncodedPhoto]
     ) {
         let library = library
+        writing.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             var written: [URL] = []
             for file in encode() {
@@ -1711,12 +1712,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             guard !written.isEmpty else {
                 library.removeIfEmpty(folder.url)
                 self.publish(notice: .photoFailed)
+                self.writing.leave()
                 return
             }
             Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
             library.notify()
             Library.saveToPhotos(written, kind: .photo, directory: folder.url, location: position) { saved in
                 self.publish(notice: .photoSaved(inPhotos: saved))
+                self.writing.leave()
             }
         }
     }
@@ -1823,7 +1826,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
             let image = PhotoImage(buffer: output, orientation: .up, suffix: "")
+            writing.enter()
             let rendered = compositor.render(request) { succeeded in
+                // After `savePhoto` has entered for the files.
+                defer { self.writing.leave() }
                 guard succeeded else {
                     self.library.removeIfEmpty(folder.url)
                     self.publish(notice: .photoFailed)
@@ -1832,6 +1838,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.savePhoto([image], folder: folder, sidecar: nil, position: position)
             }
             if !rendered {
+                writing.leave()
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
             }

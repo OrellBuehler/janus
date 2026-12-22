@@ -1075,6 +1075,26 @@ final class EngineTests: XCTestCase {
         wait(for: [saved], timeout: 20)
     }
 
+    func testLeavingTheAppWaitsForAPhotoThatWasJustTaken() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            // No lighter preview format: the picture is grabbed right at the press.
+            $0.dual.frameRate = .fps30
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        waitForPictures(engine, source, after: 0.3)
+        let saved = expectation(description: "saved")
+        engine.capturePhoto()
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoSaved(inPhotos: false))
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 20)
+    }
+
     func testAnInterruptionEndsAStopThatStillWaits() throws {
         let (engine, library, _) = try stalledStop()
         engine.queue.async { engine.receive(.interrupted("a call")) }
