@@ -149,7 +149,8 @@ final class EngineTests: XCTestCase {
             box.sound = try? await TestSound.read(url)
             done.fulfill()
         }
-        wait(for: [done], timeout: 60)
+        // The first sound a simulator decodes can take a minute, while it loads its audio system.
+        wait(for: [done], timeout: 240)
         return try XCTUnwrap(box.sound, context)
     }
 
