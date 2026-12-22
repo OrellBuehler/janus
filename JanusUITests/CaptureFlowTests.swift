@@ -621,6 +621,149 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
     }
 
+    /// Records two files until the timer shows `length` and opens them in the editor.
+    private func recordAndEdit(_ app: XCUIApplication, length: String) {
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("720p") })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        let timer = app.descendants(matching: .any)["capture.timer"].firstMatch
+        XCTAssertTrue(waitForValue(timer, timeout: 60) { $0 >= length })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        openRecording(app)
+    }
+
+    private func openRecording(_ app: XCUIApplication) {
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["editor.canvas"].firstMatch.waitForExistence(timeout: 10))
+        // Loading the video redraws the tools and clears the status line: wait until its length shows.
+        XCTAssertTrue(waitForLabel(app.staticTexts["editor.time"]) { $0.contains("/") && !$0.hasSuffix("/ 0:00") })
+    }
+
+    func testAutomaticCutsFollowWhoeverSpeaks() {
+        // The synthetic speakers take turns of two seconds, with 1.6 s of talking: too short for calm cuts.
+        let app = launch(["-saveMode", "twoFiles", "-sound", "frontAndBack", "-voices", "-resolution", "hd720"])
+        recordAndEdit(app, length: "00:09")
+        let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
+        let status = app.staticTexts["editor.status"]
+        let autoCut = app.buttons["editor.autoCut"]
+        XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip,") && $0.hasSuffix(",1") })
+        func choose(_ item: String) {
+            XCTAssertTrue(waitForValue(canvas) { _ in autoCut.isEnabled })
+            autoCut.tap()
+            let button = app.buttons["editor.autoCut.\(item)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            button.tap()
+        }
+        func cut(_ pace: String, _ name: String) {
+            choose(pace)
+            XCTAssertTrue(waitForValue(autoCut, timeout: 60) { $0 == name })
+            XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
+        }
+        func swapByHand() {
+            let swapped = (canvas.value as? String)?.contains(",front,") == true ? ",back," : ",front,"
+            canvas.doubleTap()
+            XCTAssertTrue(waitForValue(canvas) { $0.contains(swapped) })
+        }
+        func confirm(_ title: String) {
+            let button = app.alerts.buttons[title]
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            button.tap()
+        }
+
+        choose("calm")
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0 == "No clear change of speaker in the sound." })
+        XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",1") })
+
+        cut("lively", "Lively")
+        XCTAssertTrue(waitForLabel(status) { $0.contains("cut") })
+
+        // "Everywhere" places the small picture for the whole video: who is large when stays.
+        app.buttons["editor.everywhere"].tap()
+        XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
+        XCTAssertTrue(waitForValue(autoCut) { $0 == "Lively" })
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openRecording(app)
+        XCTAssertTrue(waitForValue(autoCut) { $0 == "Lively" })
+        XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
+
+        // A swap made by hand is not thrown away without asking.
+        swapByHand()
+        choose("remove")
+        confirm("Remove")
+        XCTAssertTrue(waitForValue(canvas) { $0 == "pip,back,1" })
+
+        cut("lively", "Lively")
+        swapByHand()
+        choose("normal")
+        confirm("Replace")
+        XCTAssertTrue(waitForValue(autoCut, timeout: 60) { $0 == "Normal" })
+
+        app.buttons["editor.reset"].tap()
+        let original = app.buttons["editor.reset.confirm"]
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
+        XCTAssertTrue(waitForValue(canvas) { $0 == "pip,back,1" })
+        autoCut.tap()
+        XCTAssertTrue(app.buttons["editor.autoCut.lively"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["editor.autoCut.remove"].exists)
+    }
+
+    func testCutsAreMadeWhileAFaceIsSearched() throws {
+        // The face search waits while this file is there. The simulator lets the app read it where the test wrote it.
+        let gate = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: gate)
+        defer { try? FileManager.default.removeItem(at: gate) }
+        let app = launch([
+            "-saveMode", "twoFiles", "-sound", "frontAndBack", "-voices", "-holdFaces", gate.path,
+            "-resolution", "hd720",
+        ])
+        recordAndEdit(app, length: "00:05")
+        let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
+        let status = app.staticTexts["editor.status"]
+        let export = app.buttons["editor.export"]
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.81, dy: 0.83)).tap()
+        let follow = app.buttons["capture.section.face"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 10))
+        follow.tap()
+        app.buttons["capture.section.done"].tap()
+        XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",analysing") })
+        XCTAssertFalse(export.isEnabled)
+
+        app.buttons["editor.autoCut"].tap()
+        let lively = app.buttons["editor.autoCut.lively"]
+        XCTAssertTrue(lively.waitForExistence(timeout: 10))
+        lively.tap()
+        // The number of cuts stays readable beside the search that goes on, and the export still waits.
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0.contains("cut") && $0.contains("Looking for faces") })
+        XCTAssertFalse(export.isEnabled)
+
+        // The other camera is looked through as well, then the export is free.
+        try FileManager.default.removeItem(at: gate)
+        XCTAssertTrue(waitForValue(canvas, timeout: 120) { _ in export.isEnabled })
+        XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",face,tracked") })
+        XCTAssertTrue(waitForLabel(status) { $0.contains("cut") && !$0.contains("Looking") })
+        export.tap()
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0 == "Exported" })
+    }
+
+    func testAutomaticCutsSayWhyARecordingCannotHaveThem() {
+        let app = launch(["-saveMode", "twoFiles", "-resolution", "hd720"])
+        recordAndEdit(app, length: "00:02")
+        let autoCut = app.buttons["editor.autoCut"]
+        XCTAssertTrue(waitForValue(autoCut) { $0.hasPrefix("Needs front and back sound.") })
+        autoCut.tap()
+        let lively = app.buttons["editor.autoCut.lively"]
+        XCTAssertTrue(lively.waitForExistence(timeout: 10))
+        XCTAssertFalse(lively.isEnabled)
+    }
+
     func testTwoFilePhotoIsEditedAndExported() {
         let app = launch(["-saveMode", "twoFiles"])
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
@@ -637,6 +780,8 @@ final class CaptureFlowTests: XCTestCase {
         let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip") })
+        // A photo has no speakers to cut between.
+        XCTAssertFalse(app.buttons["editor.autoCut"].exists)
         app.buttons["editor.layout"].tap()
         let sideBySide = app.buttons["editor.layout.sideBySide"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))

@@ -1231,6 +1231,7 @@ final class CaptureViewController: UIViewController {
         guard let start = snapshot.recordingStart else { return }
         let seconds = Int(Date().timeIntervalSince(start))
         timerLabel.text = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        timerLabel.accessibilityValue = timerLabel.text
     }
 
     private func updatePreviewValue() {
