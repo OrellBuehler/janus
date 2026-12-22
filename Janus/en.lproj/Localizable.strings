@@ -189,7 +189,7 @@
 "editor.autoCut.discard.remove" = "Remove";
 "editor.autoCut.unavailable.photo" = "Only for videos.";
 "editor.autoCut.unavailable.oneCamera" = "Needs two cameras. This video shows the same camera twice.";
-"editor.autoCut.unavailable.sound" = "Needs front and back sound. Set the microphone to front and back in Settings before recording.";
+"editor.autoCut.unavailable.sound" = "Needs front and back sound. Before recording, set Settings > Sound > Microphone to Front and back.";
 "editor.autoCut.unavailable.layout" = "Only for picture in picture.";
 "editor.export.video" = "Export video";
 "editor.export.photo" = "Export photo";

@@ -189,7 +189,7 @@
 "editor.autoCut.discard.remove" = "Entfernen";
 "editor.autoCut.unavailable.photo" = "Nur für Videos.";
 "editor.autoCut.unavailable.oneCamera" = "Braucht zwei Kameras. Dieses Video zeigt dieselbe Kamera zweimal.";
-"editor.autoCut.unavailable.sound" = "Braucht Ton von vorne und hinten. Stelle vor der Aufnahme in den Einstellungen beim Mikrofon vorne und hinten ein.";
+"editor.autoCut.unavailable.sound" = "Braucht Ton von vorne und hinten. Stelle vor der Aufnahme Einstellungen > Ton > Mikrofon auf Vorne und hinten.";
 "editor.autoCut.unavailable.layout" = "Nur für Bild im Bild.";
 "editor.export.video" = "Video exportieren";
 "editor.export.photo" = "Foto exportieren";
