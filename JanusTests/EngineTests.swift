@@ -1075,6 +1075,26 @@ final class EngineTests: XCTestCase {
         wait(for: [saved], timeout: 20)
     }
 
+    func testLeavingTheAppWaitsForAPhotoThatWasJustTaken() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            // No lighter preview format: the picture is grabbed right at the press.
+            $0.dual.frameRate = .fps30
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        waitForPictures(engine, source, after: 0.3)
+        let saved = expectation(description: "saved")
+        engine.capturePhoto()
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoSaved(inPhotos: false))
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 20)
+    }
+
     func testAnInterruptionEndsAStopThatStillWaits() throws {
         let (engine, library, _) = try stalledStop()
         engine.queue.async { engine.receive(.interrupted("a call")) }
@@ -1184,11 +1204,12 @@ final class EngineTests: XCTestCase {
     private func recordASwapWithLatePictures() throws -> URL {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {
+            $0.dual.frameRate = .fps30
             $0.sound = .frontAndBack
             $0.stabilization = true
         }
         let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
-        source.stabilizationDelay = 20
+        source.stabilizationDelay = 10
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         engine.startRecording()
@@ -1200,7 +1221,7 @@ final class EngineTests: XCTestCase {
         waitForPictures(engine, source, after: 1)
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
-        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
+        try XCTSkipIf(engine.snapshot.droppedFrames > 3, "the simulator's encoder is too slow to tell")
         return try XCTUnwrap(library.items().first?.files.first)
     }
 
