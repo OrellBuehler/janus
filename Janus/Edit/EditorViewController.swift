@@ -259,7 +259,7 @@ final class EditorViewController: UIViewController {
         } ?? []
         everywhereButton.isEnabled = !timeline.isSingle
         if hasSideSounds {
-            video?.setSound(SoundCurve(timeline: timeline, mix: soundMix))
+            video?.setSound(SoundCurve(timeline: timeline, mix: soundMix, sharedFrom: sidecar?.soundSharedFrom))
             soundButton.accessibilityValue = L10n.tr("editor.sound.\(soundMix.rawValue)")
         }
         resetButton.isEnabled = sidecar.map { timeline != $0.recordedTimeline } ?? false

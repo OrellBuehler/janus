@@ -487,6 +487,7 @@ struct SidecarSoundTests {
         let root = try jsonObject(makeSidecar().encoded())
         #expect(root["sound"] == nil)
         #expect(root["soundMix"] == nil)
+        #expect(root["soundSharedFrom"] == nil)
     }
 
     @Test func eachSideIsInItsOwnFile() throws {
@@ -499,6 +500,14 @@ struct SidecarSoundTests {
         #expect(!sidecar(sound: .everything).hasSideSounds)
         #expect(!sidecar(sound: .frontAndBack, oneFile: true).hasSideSounds)
         #expect(Sidecar.currentVersion == 1)
+    }
+
+    @Test func whereFrontAndBackWereLostIsKept() throws {
+        var lost = sidecar(sound: .frontAndBack)
+        lost.soundSharedFrom = 12.5
+        let decoded = try Sidecar.decode(lost.encoded())
+        #expect(decoded.soundSharedFrom == 12.5)
+        #expect(decoded.hasSideSounds)
     }
 
     @Test func unknownSoundValuesAreIgnored() throws {

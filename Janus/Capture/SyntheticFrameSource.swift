@@ -154,6 +154,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// Queue only: the sound that is asked for and where it continues.
     private var sound: SoundSource?
     private var soundPosition: Int?
+    private var sidesAreSilent = false
     private let demo: DemoPictures?
     private let longSide: Int
     private let shortSide: Int
@@ -317,6 +318,16 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         }
     }
 
+    /// The front and back microphones stop delivering; the sound from all around still works.
+    func silenceSides() {
+        queue.async { self.sidesAreSilent = true }
+    }
+
+    /// As when AirPods connect: the route gets another microphone.
+    func connectMicrophone() {
+        queue.async { self.sink?.receive(.externalMicrophone) }
+    }
+
     func setPortrait(_ portrait: Bool) {
         queue.async {
             self.portrait = portrait
@@ -370,7 +381,10 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         let now = SoundBlock.position(at: time.seconds)
         var from = soundPosition ?? now
         soundPosition = now
-        let sides: [CameraPosition?] = sound == .frontAndBack ? [.back, .front] : [nil]
+        var sides: [CameraPosition?] = [nil]
+        if sound == .frontAndBack {
+            sides = sidesAreSilent ? [] : [.back, .front]
+        }
         while from < now {
             let range = from ..< min(from + 1024, now)
             for side in sides {

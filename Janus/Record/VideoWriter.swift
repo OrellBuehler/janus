@@ -184,15 +184,20 @@ final class VideoWriter: @unchecked Sendable {
         return true
     }
 
-    func append(audio sample: CMSampleBuffer) {
-        guard !isFinished, !audioFinished, let audioInput, let startTime, writer.status == .writing else { return }
+    /// False when the writer did not take it.
+    @discardableResult
+    func append(audio sample: CMSampleBuffer) -> Bool {
+        guard !isFinished, !audioFinished, let audioInput, let startTime, writer.status == .writing else {
+            return false
+        }
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
-        guard time >= startTime else { return }
+        guard time >= startTime else { return false }
         guard audioInput.isReadyForMoreMediaData, audioInput.append(sample) else {
             sound.dropped += 1
-            return
+            return false
         }
         sound.add(from: (time - startTime).seconds, duration: CMSampleBufferGetDuration(sample).seconds)
+        return true
     }
 
     /// No more pictures: an offline writer stops waiting for them.

@@ -13,23 +13,37 @@ private func isClose(_ lhs: Float, _ rhs: Float, tolerance: Float = 1e-4) -> Boo
     abs(lhs - rhs) <= tolerance
 }
 
+/// What the stream hands to a writer that takes everything.
+private func add(_ samples: [Float], at position: Int, to stream: inout SoundStream) -> [SoundBlock] {
+    var taken: [SoundBlock] = []
+    stream.add(samples, at: position) { block in
+        taken.append(block)
+        return true
+    }
+    return taken
+}
+
 /// Drains after every block and collects what comes out, as a recording does.
 private struct Recording {
     var mixer: SoundMixer
     var mixed: [Float] = []
     var start: Int?
 
-    init(_ levels: SoundLevels = loud, origin: Int = 0, wait: Double = 0.1) {
+    init(_ levels: SoundLevels = loud, origin: Int = 0, wait: Double = 0.5) {
         mixer = SoundMixer(curve: SoundCurve(levels), origin: origin, wait: wait)
     }
 
     mutating func add(_ value: Float, _ count: Int, at position: Int, side: CameraPosition) {
         mixer.add(constant(value, count), at: position, side: side)
-        collect(mixer.drain())
+        while let block = mixer.drain() {
+            collect(block)
+        }
     }
 
     mutating func finish() {
-        collect(mixer.finish())
+        while let block = mixer.finish() {
+            collect(block)
+        }
     }
 
     /// Both sides as a microphone delivers them, block by block: 0.4 at the back, 0.2 at the front.
@@ -41,8 +55,7 @@ private struct Recording {
         }
     }
 
-    private mutating func collect(_ block: SoundBlock?) {
-        guard let block else { return }
+    private mutating func collect(_ block: SoundBlock) {
         if let start {
             #expect(block.start == start + mixed.count, "a hole in the mix")
         } else {
@@ -79,13 +92,13 @@ struct SoundMixerTests {
         #expect(recording.mixer.stats(of: .back).gaps == 0)
     }
 
-    @Test func doesNotWaitLongerThanAHundredMillisecondsForThePartner() {
+    @Test func doesNotWaitLongerThanHalfASecondForThePartner() {
         var recording = Recording()
-        for block in 0 ..< 4 {
+        for block in 0 ..< 20 {
             recording.add(0.4, 1200, at: block * 1200, side: .back)
         }
         #expect(recording.mixed.isEmpty)
-        recording.add(0.4, 1200, at: 4800, side: .back)
+        recording.add(0.4, 1200, at: 24000, side: .back)
         #expect(recording.mixed.count == 1200)
         #expect(recording.mixed.allSatisfy { isClose($0, 0.4) })
         // What arrives after its place was mixed is too late.
@@ -96,6 +109,7 @@ struct SoundMixerTests {
         #expect(recording.mixed[1200...].allSatisfy { isClose($0, 0.45) })
         #expect(recording.mixer.stats(of: .front).missingSamples == 1200)
         #expect(recording.mixer.stats(of: .front).gaps == 1)
+        #expect(recording.mixer.stats(of: .front).skippedSamples == 1200)
     }
 
     @Test func aSwapFadesAlsoInsideABlock() {
@@ -209,26 +223,205 @@ struct SoundMixerTests {
         #expect(abs((front.decibels ?? 0) + 20) < 0.01)
         #expect(back.summary == "-6.0 dBFS, missing 0 times (0.00 s)")
     }
+
+    @Test func aSideThatStoppedForGoodIsMissedUntilTheEnd() {
+        var recording = Recording()
+        recording.run(0 ..< rate)
+        recording.finish()
+        // The last buffers can be a little short of the last picture: that is no stop.
+        recording.mixer.miss(until: rate + 4800)
+        #expect(recording.mixer.stats(of: .back).gaps == 0)
+        recording.mixer.miss(until: rate * 3)
+        for side in CameraPosition.allCases {
+            #expect(recording.mixer.stats(of: side).missingSamples == rate * 2)
+            #expect(recording.mixer.stats(of: side).gaps == 1)
+        }
+    }
+
+    @Test func aLongHoleComesOutInPiecesOfASecond() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        var end = 0
+        var longest = 0
+        var holes = 0
+        func collect(_ block: SoundBlock) {
+            holes += block.start == end ? 0 : 1
+            end = block.end
+            longest = max(longest, block.samples.count)
+        }
+        for position in [0, rate * 600] {
+            for side in CameraPosition.allCases {
+                mixer.add(constant(0.5, 1024), at: position, side: side)
+                while let block = mixer.drain() {
+                    collect(block)
+                }
+            }
+        }
+        while let block = mixer.finish() {
+            collect(block)
+        }
+        #expect(holes == 0)
+        #expect(end == rate * 600 + 1024)
+        #expect(longest == SoundBlock.longest)
+        for side in CameraPosition.allCases {
+            #expect(mixer.stats(of: side).missingSamples == rate * 600 - 1024)
+            #expect(mixer.stats(of: side).gaps == 1)
+        }
+    }
+
+    @Test func theSoundFromAllAroundTakesThePlaceOfBothSides() {
+        var recording = Recording()
+        recording.run(0 ..< rate)
+        recording.finish()
+        recording.mixer.takeOver()
+        // It starts half a second later: that stays silent, so that nothing after it moves forward.
+        recording.add(0.6, 4800, at: rate * 3 / 2, side: .back)
+        recording.add(0.9, 4800, at: rate * 3 / 2, side: .front)
+        recording.mixer.change(to: swapped, at: 0.1)
+        recording.finish()
+        #expect(recording.mixed.count == rate * 3 / 2 + 4800)
+        #expect(recording.mixed[rate ..< rate * 3 / 2].allSatisfy { $0 == 0 })
+        #expect(recording.mixed[(rate * 3 / 2)...].allSatisfy { isClose($0, 0.6) })
+        #expect(recording.mixer.stats(of: .front).gaps == 0)
+    }
+
+    /// Two minutes of a microphone at 44.1 kHz: no sample of the mix is silence and none is thrown away.
+    @Test(arguments: [940, 1024, 4096])
+    func twoMicrophonesAtAnotherRateLoseNothing(frames: Int) {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        let source = constant(0.5, frames)
+        let count = 120 * 44100 / frames
+        var end = 0
+        var wrong = 0
+        func collect(_ block: SoundBlock) {
+            wrong += block.start == end && block.samples.allSatisfy { isClose($0, 0.625) } ? 0 : 1
+            end = block.end
+        }
+        for index in 0 ..< count {
+            let block = PCMSamples.block(source, rate: 44100, at: Double(index * frames) / 44100)
+            for side in CameraPosition.allCases {
+                mixer.add(block.samples, at: block.start, side: side)
+                while let mixed = mixer.drain() {
+                    collect(mixed)
+                }
+            }
+        }
+        while let mixed = mixer.finish() {
+            collect(mixed)
+        }
+        #expect(wrong == 0)
+        #expect(end == SoundBlock.position(at: Double(count * frames) / 44100))
+        for side in CameraPosition.allCases {
+            #expect(mixer.stats(of: side).gaps == 0)
+            #expect(mixer.stats(of: side).skippedSamples == 0)
+        }
+    }
+}
+
+struct SoundTrackTests {
+    /// A clock that runs 50 millionths apart from the samples is 90 ms off after half an hour. The track follows it one
+    /// sample at a time: no hole, nothing thrown away, never more than 1 ms from the timestamps.
+    @Test(arguments: [1 + 50e-6, 1 - 50e-6])
+    func followsADriftingClock(clock: Double) {
+        var track = SoundTrack()
+        var stats = SoundStats()
+        let samples = constant(0.5, 1024)
+        var end = 0
+        var holes = 0
+        var furthest = 0
+        for index in 0 ..< 30 * 60 * rate / 1024 {
+            let position = SoundBlock.position(at: Double(index * 1024) / SoundBlock.sampleRate * clock)
+            guard let block = track.place(samples, at: position, notBefore: nil, stats: &stats) else { continue }
+            holes += block.start == end ? 0 : 1
+            furthest = max(furthest, abs(block.start - position))
+            end = block.end
+        }
+        #expect(holes == 0)
+        #expect(furthest <= SoundTrack.drift + 1)
+        #expect(stats.skippedSamples == 0)
+        #expect(abs(end - SoundBlock.position(at: 30 * 60 * clock)) <= SoundTrack.drift + 1)
+    }
 }
 
 struct SoundStreamTests {
     @Test func fillsAHoleWithSilence() {
         var stream = SoundStream()
-        #expect(stream.add(constant(0.5, 100), at: 1000)?.start == 1000)
-        let next = stream.add(constant(0.5, 100), at: 2100)
-        #expect(next?.start == 1100)
-        #expect(next?.samples == constant(0, 1000) + constant(0.5, 100))
+        #expect(add(constant(0.5, 100), at: 1000, to: &stream).map(\.start) == [1000])
+        let next = add(constant(0.5, 100), at: 2100, to: &stream)
+        #expect(next.map(\.start) == [1100, 2100])
+        #expect(next.first?.samples == constant(0, 1000))
         #expect(stream.stats.gaps == 1)
         #expect(stream.stats.missingSamples == 1000)
     }
 
     @Test func dropsWhatItHasAlready() {
         var stream = SoundStream()
-        _ = stream.add(constant(0.5, 1000), at: 0)
-        #expect(stream.add(constant(0.5, 100), at: 100) == nil)
-        let next = stream.add(constant(0.5, 1000), at: 400)
-        #expect(next?.start == 1000)
-        #expect(next?.samples.count == 400)
+        _ = add(constant(0.5, 1000), at: 0, to: &stream)
+        #expect(add(constant(0.5, 100), at: 100, to: &stream).isEmpty)
+        let next = add(constant(0.5, 1000), at: 400, to: &stream)
+        #expect(next.map(\.start) == [1000])
+        #expect(next.first?.samples.count == 400)
+        #expect(stream.stats.skippedSamples == 700)
+        #expect(stream.stats.summary.hasSuffix(", skipped 700 samples"))
+    }
+
+    @Test func whatTheWriterRefusesKeepsItsPlace() {
+        var stream = SoundStream()
+        _ = add(constant(0.5, 1000), at: 0, to: &stream)
+        stream.add(constant(0.5, 1000), at: 1000) { _ in false }
+        #expect(stream.end == 1000)
+        let next = add(constant(0.5, 1000), at: 2000, to: &stream)
+        #expect(next.map(\.start) == [1000, 2000])
+        #expect(next.first?.samples == constant(0, 1000))
+    }
+
+    @Test func aLongHoleIsFilledInPiecesOfASecond() {
+        var stream = SoundStream()
+        _ = add(constant(0.5, 1000), at: 0, to: &stream)
+        var end = 1000
+        var longest = 0
+        var holes = 0
+        stream.add(constant(0.5, 1000), at: rate * 600) { block in
+            holes += block.start == end ? 0 : 1
+            longest = max(longest, block.samples.count)
+            end = block.end
+            return true
+        }
+        #expect(holes == 0)
+        #expect(longest == SoundBlock.longest)
+        #expect(end == rate * 600 + 1000)
+        #expect(stream.stats.gaps == 1)
+        #expect(stream.stats.missingSamples == rate * 600 - 1000)
+    }
+
+    @Test func aSideThatStoppedForGoodIsMissedUntilTheEnd() {
+        var stream = SoundStream()
+        _ = add(constant(0.5, 1000), at: 0, to: &stream)
+        stream.miss(until: 1000 + 4800)
+        #expect(stream.stats.gaps == 0)
+        stream.miss(until: rate * 10)
+        #expect(stream.stats.gaps == 1)
+        #expect(stream.stats.missingSamples == rate * 10 - 1000)
+    }
+
+    @Test(arguments: [512, 940, 941, 1024, 4096])
+    func aMicrophoneAtAnotherRateLosesNothing(frames: Int) {
+        var stream = SoundStream()
+        let source = constant(0.5, frames)
+        let count = 120 * 44100 / frames
+        var end = 0
+        var holes = 0
+        for index in 0 ..< count {
+            let block = PCMSamples.block(source, rate: 44100, at: Double(index * frames) / 44100)
+            stream.add(block.samples, at: block.start) { taken in
+                holes += taken.start == end ? 0 : 1
+                end = taken.end
+                return true
+            }
+        }
+        #expect(holes == 0)
+        #expect(end == SoundBlock.position(at: Double(count * frames) / 44100))
+        #expect(stream.stats.gaps == 0)
+        #expect(stream.stats.skippedSamples == 0)
     }
 
     @Test func keepsTheBlocksOfASteadyMicrophoneTogether() {
@@ -236,12 +429,12 @@ struct SoundStreamTests {
         var end: Int?
         for index in 0 ..< 100 {
             // Timestamps that run a little fast against the samples.
-            let block = stream.add(constant(0.5, 1024), at: index * 1025)
-            #expect(block != nil)
+            let blocks = add(constant(0.5, 1024), at: index * 1025, to: &stream)
+            #expect(blocks.count == 1)
             if let end {
-                #expect(block?.start == end)
+                #expect(blocks.first?.start == end)
             }
-            end = block?.end
+            end = blocks.first?.end
         }
         #expect(stream.stats.gaps == 0)
     }
@@ -282,9 +475,24 @@ struct PCMSamplesTests {
 
     @Test func resamplesWithoutChangingTheDuration() {
         let samples = (0 ..< 441).map { Float($0) / 441 }
-        let resampled = PCMSamples.resample(samples, from: 44100, to: 48000)
-        #expect(resampled.count == 480)
-        #expect(isClose(resampled[240], samples[220], tolerance: 0.01))
-        #expect(PCMSamples.resample(samples, from: 48000, to: 48000) == samples)
+        let resampled = PCMSamples.block(samples, rate: 44100, at: 1)
+        #expect(resampled.start == 48000)
+        #expect(resampled.samples.count == 480)
+        #expect(isClose(resampled.samples[240], samples[220], tolerance: 0.01))
+        #expect(PCMSamples.block(samples, rate: 48000, at: 0).samples == samples)
+    }
+
+    /// 1024 frames at 44.1 kHz are 1114.56 samples: rounded one buffer at a time that would add up.
+    @Test(arguments: [512, 940, 941, 1024, 4096])
+    func buffersOfAnotherRateJoinWithoutGapOrOverlap(frames: Int) {
+        let samples = constant(0.5, frames)
+        var end = 0
+        var holes = 0
+        for index in 0 ..< 120 * 44100 / frames {
+            let block = PCMSamples.block(samples, rate: 44100, at: Double(index * frames) / 44100)
+            holes += block.start == end ? 0 : 1
+            end = block.end
+        }
+        #expect(holes == 0)
     }
 }

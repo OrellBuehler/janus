@@ -87,6 +87,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var orientation = SourceOrientation()
     private var latest: [CameraPosition: CameraFrame] = [:]
     private var recorder: Recorder?
+    /// Set while a recording with front and back sound can still lose them.
+    private var soundWatch: SoundWatch?
     private var thermal = ThermalLevel.nominal
     private var ceiling = ThermalCeiling.none
     private var appliedCeiling = ThermalCeiling.none
@@ -632,6 +634,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             recorder.append(frame)
         }
         guard frame.camera == driver else { return }
+        if let loss = soundWatch?.see(at: frame.time.seconds) {
+            shareSound(loss)
+        }
         render(at: frame.time)
         if let failure = recorder?.failure {
             Diagnostics.shared.log("record", "writer failed: \(failure)")
@@ -641,7 +646,16 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     func receive(_ audio: AudioSample) {
+        if audio.side != nil {
+            soundWatch?.hear()
+        }
         recorder?.append(audio)
+    }
+
+    /// The rest of the recording gets the sound from all around: both files the same, a composited one once.
+    private func shareSound(_ loss: SoundWatch.Loss) {
+        Diagnostics.shared.log("sound", "front and back lost, \(loss.rawValue): all around from here on")
+        source.setAudio(.everything)
     }
 
     func receive(_ event: SourceEvent) {
@@ -688,6 +702,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             sceneChanged()
         case let .torch(state):
             publish { $0.torch = state }
+        case .externalMicrophone:
+            if let loss = soundWatch?.meetExternalMicrophone() {
+                shareSound(loss)
+            }
         }
     }
 
@@ -933,6 +951,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             } else {
                 recorder = try TwoFileRecorder(setup: setup, formats: formats, layout: layout)
             }
+            soundWatch = setup.audio && setup.sound == .frontAndBack ? SoundWatch() : nil
             let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
             let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
             Diagnostics.shared.log(
@@ -961,6 +980,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         self.recorder = nil
+        soundWatch = nil
         source.setAudio(nil)
         let library = library
         recorder.finish(queue: queue) { result in

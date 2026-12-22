@@ -161,7 +161,12 @@ enum Recompositor {
             let start = CMSampleBufferGetPresentationTimeStamp(first)
             try writer.start(at: start)
             if sidecar.hasSideSounds {
-                sounds.mix(SoundCurve(timeline: timeline, mix: sidecar.soundMix ?? .follow), from: start)
+                let curve = SoundCurve(
+                    timeline: timeline,
+                    mix: sidecar.soundMix ?? .follow,
+                    sharedFrom: sidecar.soundSharedFrom
+                )
+                sounds.mix(curve, from: start)
             }
             var sound = sounds.next()
             var waitingSince: Date?

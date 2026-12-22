@@ -156,9 +156,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     var hasSideSounds: Bool {
-        guard hasAudio, stateLock.withLock({ sidePorts }) else { return false }
-        // AirPods, a headset or a USB microphone have no front and back.
-        return AVAudioSession.sharedInstance().currentRoute.inputs.allSatisfy { $0.portType == .builtInMic }
+        guard hasAudio, stateLock.withLock({ sidePorts }), !hasExternalMicrophone else { return false }
+        // Without any input there is no front and back either.
+        return !AVAudioSession.sharedInstance().currentRoute.inputs.isEmpty
+    }
+
+    /// AirPods, a headset or a USB microphone: those have no front and back.
+    private var hasExternalMicrophone: Bool {
+        AVAudioSession.sharedInstance().currentRoute.inputs.contains { $0.portType != .builtInMic }
     }
 
     var orientation: SourceOrientation {
@@ -386,6 +391,17 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 sessionQueue.async { self.applyTorch() }
             })
         }
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            let inputs = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue)
+            Diagnostics.shared.log("sound", "route changed to \(inputs)")
+            guard let self else { return }
+            guard hasExternalMicrophone else { return }
+            queue.async { self.sink?.receive(.externalMicrophone) }
+        })
         for device in sessionDevices {
             observers.append(center.addObserver(
                 forName: AVCaptureDevice.subjectAreaDidChangeNotification,
@@ -473,7 +489,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// those the sound stays all around.
     private func wireAudio(_ session: AVCaptureSession, split: Bool) {
         guard let input = microphoneInput else { return }
-        let split = split && hasSideSounds
+        // A session that does not run yet may list no input: only another microphone speaks against the two.
+        let split = split && stateLock.withLock { sidePorts } && !hasExternalMicrophone
         guard split != isAudioSplit || audioPaths.isEmpty else { return }
         session.beginConfiguration()
         defer { session.commitConfiguration() }

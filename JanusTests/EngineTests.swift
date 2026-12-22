@@ -161,6 +161,62 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    /// Records with front and back sound, loses the two after a second and goes on long enough to hear what follows.
+    private func recordLosingSides(
+        _ saveMode: SaveMode,
+        lose: (SyntheticFrameSource) -> Void
+    ) throws -> LibraryItem {
+        var made: SyntheticFrameSource?
+        let (engine, library) = try makeEngine(source: { queue in
+            let source = SyntheticFrameSource(queue: queue, audio: true)
+            made = source
+            return source
+        }) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.saveMode = saveMode
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        try lose(XCTUnwrap(made))
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        return try XCTUnwrap(library.items().first)
+    }
+
+    /// The tone from all around at the end of a file, and no more of the two sides.
+    private func assertEndsAllAround(_ url: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let sound = try readSound(url)
+        let end = Double(sound.count) / SoundBlock.sampleRate
+        let around = try TestSound.amplitude(of: nil, in: sound, from: end - 0.8, to: end - 0.3)
+        XCTAssertEqual(around, 0.3, accuracy: 0.05, file: file, line: line)
+        for side in CameraPosition.allCases {
+            let left = try TestSound.amplitude(of: side, in: sound, from: end - 0.8, to: end - 0.3)
+            XCTAssertLessThan(left, 0.02, file: file, line: line)
+        }
+    }
+
+    func testSidesThatFallSilentAreReplacedByTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let video = try recordLosingSides(.composited) { $0.silenceSides() }
+        try assertEndsAllAround(video.files[0])
+    }
+
+    func testAnotherMicrophoneDuringARecordingPutsTheSameSoundIntoBothFiles() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let video = try recordLosingSides(.twoFiles) { $0.connectMicrophone() }
+        try assertEndsAllAround(video.files[0])
+        try assertEndsAllAround(video.files[1])
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertTrue(sidecar.hasSideSounds)
+        XCTAssertNotNil(sidecar.soundSharedFrom)
+    }
+
     func testFrontAndBackSoundGoIntoTheirOwnFiles() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {

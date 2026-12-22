@@ -23,11 +23,8 @@ enum SoundBuffers {
             return PCMSamples.mono(planes, format: format)
         }
         guard let mono, !mono.isEmpty else { return nil }
-        return Content(
-            samples: PCMSamples.resample(mono, from: format.sampleRate, to: SoundBlock.sampleRate),
-            position: SoundBlock.position(at: time.seconds),
-            format: format
-        )
+        let block = PCMSamples.block(mono, rate: format.sampleRate, at: time.seconds)
+        return Content(samples: block.samples, position: block.start, format: format)
     }
 
     private static func format(of stream: AudioStreamBasicDescription) -> PCMFormat? {
@@ -139,7 +136,7 @@ struct SoundMixdown {
     private var log = SoundSideLog()
 
     /// Nothing before `start` is heard.
-    init(curve: SoundCurve, start: CMTime, wait: Double = 0.1) {
+    init(curve: SoundCurve, start: CMTime, wait: Double = 0.5) {
         let rate = CMTimeScale(SoundBlock.sampleRate)
         let origin = CMTimeConvertScale(start, timescale: rate, method: .roundAwayFromZero)
         mixer = SoundMixer(curve: curve, origin: Int(origin.value), wait: wait)
@@ -163,12 +160,22 @@ struct SoundMixdown {
         mixer.close(side)
     }
 
+    mutating func takeOver() {
+        mixer.takeOver()
+    }
+
+    /// The next piece, at most a second of it: call until there is none.
     mutating func drain() -> CMSampleBuffer? {
         mixer.drain().flatMap(SoundBuffers.make)
     }
 
+    /// The next piece of what is left.
     mutating func finish() -> CMSampleBuffer? {
         mixer.finish().flatMap(SoundBuffers.make)
+    }
+
+    mutating func miss(until time: CMTime) {
+        mixer.miss(until: SoundBlock.position(at: time.seconds))
     }
 
     /// Nil when neither side delivered anything.
@@ -182,15 +189,26 @@ struct SideSounds {
     private var streams: [CameraPosition: SoundStream] = [:]
     private var log = SoundSideLog()
 
-    /// The buffer to write for a side: without holes, or the captured one itself when it cannot be read.
-    mutating func buffer(for captured: CMSampleBuffer, side: CameraPosition) -> CMSampleBuffer? {
-        guard CMSampleBufferGetNumSamples(captured) > 0 else { return nil }
-        guard let content = SoundBuffers.read(captured) else { return captured }
+    /// Offers `write` what belongs into the file of a side: without holes, or the captured buffer itself when it
+    /// cannot be read. What is refused does not count, so that the rest keeps its place.
+    mutating func add(_ captured: CMSampleBuffer, side: CameraPosition, write: (CMSampleBuffer) -> Bool) {
+        guard CMSampleBufferGetNumSamples(captured) > 0 else { return }
+        guard let content = SoundBuffers.read(captured) else {
+            _ = write(captured)
+            return
+        }
         log.note(content.format, side: side)
-        var stream = streams[side] ?? SoundStream()
-        let block = stream.add(content.samples, at: content.position)
-        streams[side] = stream
-        return block.flatMap(SoundBuffers.make)
+        streams[side, default: SoundStream()].add(content.samples, at: content.position) { block in
+            guard let buffer = SoundBuffers.make(block) else { return false }
+            return write(buffer)
+        }
+    }
+
+    mutating func miss(until time: CMTime) {
+        let end = SoundBlock.position(at: time.seconds)
+        for side in streams.keys {
+            streams[side]?.miss(until: end)
+        }
     }
 
     var summary: String? {

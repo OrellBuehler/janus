@@ -74,6 +74,9 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     private var sides = SideSounds()
     /// Set once the files get their own side each; the sidecar says so.
     private var hasSideSounds = false
+    /// From where on, in seconds, both files get the sound from all around.
+    private var sharedFrom: Double?
+    private var endTime = CMTime.zero
 
     var failure: String? {
         startFailure ?? writers.values.compactMap(\.error).first
@@ -106,6 +109,9 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
             }
             startTime = frame.time
         }
+        if frame.camera == setup.driver {
+            endTime = frame.time
+        }
         guard let writer = writers[frame.camera] else { return }
         if !writer.append(frame.buffer, at: frame.time) {
             droppedFrames += 1
@@ -113,17 +119,32 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     }
 
     func append(_ audio: AudioSample) {
-        guard let side = audio.side else {
+        guard setup.sound == .frontAndBack else {
             for writer in writers.values {
                 writer.append(audio: audio.buffer)
             }
             return
         }
-        hasSideSounds = true
-        // Before the start the writer takes nothing: a hole must not be filled from there.
-        guard isStarted, let writer = writers[side], let buffer = sides.buffer(for: audio.buffer, side: side)
-        else { return }
-        writer.append(audio: buffer)
+        // Before the start the writers take nothing: a hole must not be filled from there.
+        guard let startTime else { return }
+        if let side = audio.side {
+            // What still arrives from a side after the source fell back is not wanted.
+            guard sharedFrom == nil else { return }
+            hasSideSounds = true
+            write(audio.buffer, to: side)
+        } else {
+            if sharedFrom == nil {
+                sharedFrom = max((CMSampleBufferGetPresentationTimeStamp(audio.buffer) - startTime).seconds, 0)
+            }
+            for side in CameraPosition.allCases {
+                write(audio.buffer, to: side)
+            }
+        }
+    }
+
+    private func write(_ sound: CMSampleBuffer, to side: CameraPosition) {
+        guard let writer = writers[side] else { return }
+        sides.add(sound, side: side) { writer.append(audio: $0) }
     }
 
     func record(_ layout: LayoutState, at time: CMTime) {
@@ -150,6 +171,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let counts = ordered.map(\.1.frameCount)
         var errors = ordered.compactMap(\.1.error)
+        sides.miss(until: endTime)
+        let lostAt = hasSideSounds ? sharedFrom : nil
         // With one sound both files carry it; the export takes it from the first.
         let tracks = hasSideSounds ? ordered : Array(ordered.prefix(1))
         let summaries = tracks.compactMap(\.1.soundSummary) + [sides.summary].compactMap(\.self)
@@ -171,7 +194,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
                     secondSource: setup.second,
                     files: SidecarFiles(back: back, front: front),
                     layoutEvents: events,
-                    sound: source
+                    sound: source,
+                    soundSharedFrom: lostAt
                 )
                 let url = setup.directory.appendingPathComponent("\(setup.name).json")
                 do {
@@ -208,6 +232,9 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     private var pendingFinish: (() -> Void)?
     /// Front and back sound on their way into the one track; nil with the sound from all around.
     private var mixdown: SoundMixdown?
+    /// The sound from all around has taken the place of front and back.
+    private var isShared = false
+    private var endTime = CMTime.zero
     private var levels = SoundLevels(back: 1, front: SoundLevels.lowered)
 
     var failure: String? {
@@ -238,28 +265,46 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     func append(_: CameraFrame) {}
 
     func append(_ audio: AudioSample) {
-        guard let side = audio.side else {
+        guard setup.sound == .frontAndBack else {
             writer.append(audio: audio.buffer)
             return
         }
         // Before the start there is nothing to mix into, as for the writer itself.
         guard mixdown != nil else { return }
-        if mixdown?.add(audio.buffer, side: side) == true {
-            write(mixdown?.drain())
+        if let side = audio.side {
+            guard !isShared else { return }
+            mix(audio.buffer, side: side)
+        } else {
+            if !isShared {
+                // What waits for its partner goes first. The mixer then fills the way to the sound from all around,
+                // which the writer would otherwise close.
+                writeRest()
+                mixdown?.takeOver()
+                isShared = true
+            }
+            mix(audio.buffer, side: .back)
+        }
+    }
+
+    private func mix(_ sound: CMSampleBuffer, side: CameraPosition) {
+        if mixdown?.add(sound, side: side) == true {
+            while let mixed = mixdown?.drain() {
+                writer.append(audio: mixed)
+            }
         } else if side == .back {
-            writer.append(audio: audio.buffer)
+            writer.append(audio: sound)
+        }
+    }
+
+    private func writeRest() {
+        while let mixed = mixdown?.finish() {
+            writer.append(audio: mixed)
         }
     }
 
     func record(_ layout: LayoutState, at time: CMTime) {
         levels = SoundLevels(.follow, layout: layout)
         mixdown?.change(to: levels, at: time)
-    }
-
-    private func write(_ sound: CMSampleBuffer?) {
-        if let sound {
-            writer.append(audio: sound)
-        }
     }
 
     /// A buffer to render the frame for `time` into, or nil when the encoder is behind and the frame is dropped.
@@ -285,8 +330,11 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     func commit(_ buffer: CVPixelBuffer, at time: CMTime) {
         inFlight -= 1
-        if !isFinished, !writer.append(buffer, at: time) {
-            droppedFrames += 1
+        if !isFinished {
+            endTime = time
+            if !writer.append(buffer, at: time) {
+                droppedFrames += 1
+            }
         }
         finishIfDrained()
     }
@@ -329,7 +377,8 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         let count = writer.frameCount
         let writerError = writer.error
         // What still waits for the other side belongs in the file.
-        write(mixdown?.finish())
+        writeRest()
+        mixdown?.miss(until: endTime)
         let summaries = [writer.soundSummary, mixdown?.summary].compactMap(\.self)
         let sound = summaries.isEmpty ? nil : summaries.joined(separator: ", ")
         writer.finish { result in

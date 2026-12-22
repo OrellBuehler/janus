@@ -35,6 +35,8 @@ enum SourceEvent {
     /// What a camera with a tapped place sees is no longer what was tapped.
     case sceneChanged
     case torch(TorchState)
+    /// The audio route has a microphone other than the built-in one.
+    case externalMicrophone
 }
 
 /// Receives everything on the queue the source was created with.

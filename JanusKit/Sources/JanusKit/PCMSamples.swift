@@ -57,13 +57,20 @@ public enum PCMSamples {
         }
     }
 
-    /// Another sample rate by drawing lines between the samples: a route that changes while recording must not
-    /// lose the sound.
-    public static func resample(_ samples: [Float], from source: Double, to target: Double) -> [Float] {
-        guard source > 0, source != target, !samples.isEmpty else { return samples }
-        let count = Int((Double(samples.count) * target / source).rounded())
-        let step = source / target
-        return (0 ..< count).map { index in
+    /// A buffer of `rate` that starts at `time`, at the rate of the mix. It gets as many samples as its time spans, so
+    /// that buffer after buffer neither runs ahead of the timestamps nor falls behind.
+    public static func block(_ samples: [Float], rate: Double, at time: Double) -> SoundBlock {
+        let start = SoundBlock.position(at: time)
+        guard rate > 0, rate != SoundBlock.sampleRate else { return SoundBlock(start: start, samples: samples) }
+        let end = SoundBlock.position(at: time + Double(samples.count) / rate)
+        return SoundBlock(start: start, samples: resample(samples, count: end - start))
+    }
+
+    /// `count` samples over the time of the given ones, by drawing lines between them.
+    public static func resample(_ samples: [Float], count: Int) -> [Float] {
+        guard count != samples.count, !samples.isEmpty else { return samples }
+        let step = Double(samples.count) / Double(count)
+        return (0 ..< max(count, 0)).map { index in
             let place = Double(index) * step
             let first = min(Int(place), samples.count - 1)
             let second = min(first + 1, samples.count - 1)

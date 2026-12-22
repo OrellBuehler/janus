@@ -32,6 +32,53 @@ struct SoundPlanTests {
     }
 }
 
+struct SoundWatchTests {
+    /// Pictures at 30 a second, numbered; returns the numbers at which a loss was told.
+    private func run(_ watch: inout SoundWatch, _ pictures: Range<Int>, heard: Bool) -> [Int] {
+        pictures.filter { picture in
+            if heard {
+                watch.hear()
+            }
+            return watch.see(at: Double(picture) / 30) != nil
+        }
+    }
+
+    @Test func aSoundThatComesIsNoLoss() {
+        var watch = SoundWatch()
+        #expect(run(&watch, 0 ..< 300, heard: true).isEmpty)
+    }
+
+    @Test func silenceOfAboutASecondIsALossToldOnce() {
+        var watch = SoundWatch()
+        _ = run(&watch, 0 ..< 30, heard: true)
+        let told = run(&watch, 30 ..< 300, heard: false)
+        #expect(told.count == 1)
+        #expect((59 ... 61).contains(told.first ?? 0))
+    }
+
+    @Test func theMicrophonesGetLongerToComeUp() {
+        var watch = SoundWatch()
+        let told = run(&watch, 0 ..< 300, heard: false)
+        #expect(told.count == 1)
+        #expect((59 ... 61).contains(told.first ?? 0))
+    }
+
+    @Test func aStallOfThePicturesIsNoSilence() {
+        var watch = SoundWatch()
+        watch.hear()
+        #expect(watch.see(at: 0) == nil)
+        #expect(watch.see(at: 5) == nil)
+        #expect(watch.see(at: 10) == nil)
+    }
+
+    @Test func anotherMicrophoneIsALossAtOnce() {
+        var watch = SoundWatch()
+        #expect(watch.meetExternalMicrophone() == .externalMicrophone)
+        #expect(watch.meetExternalMicrophone() == nil)
+        #expect(run(&watch, 0 ..< 300, heard: false).isEmpty)
+    }
+}
+
 struct SoundLevelsTests {
     @Test func theLargePictureIsInFrontAndTheOtherOneTwelveDecibelsDown() {
         #expect(SoundLevels(.follow, layout: layout(.pip)) == SoundLevels(back: 1, front: 0.25))
@@ -128,6 +175,18 @@ struct SoundCurveTests {
         let fixed = SoundCurve(timeline: timeline, mix: .front)
         #expect(fixed.ramps(for: .front).isEmpty)
         #expect(fixed.levels(at: 3) == SoundLevels(back: 0, front: 1))
+    }
+
+    @Test func oneSidePlaysAloneFromWhereBothHoldTheSame() {
+        var timeline = LayoutTimeline(layout(.pip, primary: .front))
+        timeline.record(layout(.pip), at: 8, after: 8, frameDuration: 1.0 / 30)
+        let alone = SoundLevels(back: 1, front: 0)
+        let curve = SoundCurve(timeline: timeline, mix: .follow, sharedFrom: 5)
+        #expect(curve.levels(at: 4.7) == front)
+        #expect(curve.levels(at: 5 + 1e-9) == alone)
+        #expect(curve.levels(at: 20) == alone)
+
+        #expect(SoundCurve(timeline: timeline, mix: .both, sharedFrom: 0) == SoundCurve(alone))
     }
 
     @Test func movingTheSmallPictureChangesNothing() {

@@ -45,6 +45,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var sound: SoundSource?
     /// What the editor was told to play of the two; nil follows the large picture.
     public var soundMix: SoundMix?
+    /// Set when front and back were lost while recording: from here on, in seconds, both files hold the same sound.
+    public var soundSharedFrom: Double?
 
     public init(
         canvas: Canvas,
@@ -57,7 +59,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
         layoutEvents: [LayoutEvent],
         editedEvents: [LayoutEvent]? = nil,
         sound: SoundSource? = nil,
-        soundMix: SoundMix? = nil
+        soundMix: SoundMix? = nil,
+        soundSharedFrom: Double? = nil
     ) {
         version = Sidecar.currentVersion
         self.canvas = canvas
@@ -71,6 +74,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         self.editedEvents = editedEvents
         self.sound = sound
         self.soundMix = soundMix
+        self.soundSharedFrom = soundSharedFrom
     }
 
     /// True when front and back sound are kept apart, one in each file.
@@ -85,7 +89,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case version, canvas, dynamicRange, frameRate, mirrorFront, mirrorBack, secondSource, files, layoutEvents
-        case editedEvents, sound, soundMix
+        case editedEvents, sound, soundMix, soundSharedFrom
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,6 +113,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         editedEvents = try? container.decodeIfPresent([LayoutEvent].self, forKey: .editedEvents)
         sound = try? container.decodeIfPresent(SoundSource.self, forKey: .sound)
         soundMix = try? container.decodeIfPresent(SoundMix.self, forKey: .soundMix)
+        soundSharedFrom = try? container.decodeIfPresent(Double.self, forKey: .soundSharedFrom)
     }
 
     public func encoded() throws -> Data {

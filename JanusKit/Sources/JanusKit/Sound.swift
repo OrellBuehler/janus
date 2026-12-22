@@ -28,6 +28,59 @@ public struct SoundPlan: Hashable, Sendable {
     }
 }
 
+/// Watches the sound of a recording with front and back: when another microphone takes over, or when neither side
+/// delivers while pictures keep coming, the sound from all around has to replace them for the rest of it.
+public struct SoundWatch: Sendable {
+    public enum Loss: String, Sendable {
+        case externalMicrophone = "another microphone is the input"
+        case silence = "neither side delivers"
+    }
+
+    /// How long both sides may be silent, in seconds of pictures; longer before the first sound, while the
+    /// microphones come up.
+    public static let patience = 1.0
+    static let startPatience = 2.0
+    /// The most one picture counts: a stall of the cameras is not silence of the microphone.
+    static let longestStep = 0.1
+
+    private var loss: Loss?
+    private var isHeard = false
+    private var hasHeard = false
+    private var quiet = 0.0
+    private var picture: Double?
+
+    public init() {}
+
+    /// A side delivered.
+    public mutating func hear() {
+        isHeard = true
+        hasHeard = true
+    }
+
+    /// A picture arrived at `time`, in seconds. The loss is told once.
+    public mutating func see(at time: Double) -> Loss? {
+        if isHeard {
+            quiet = 0
+        } else if let picture {
+            quiet += min(max(time - picture, 0), Self.longestStep)
+        }
+        isHeard = false
+        picture = time
+        return quiet < (hasHeard ? Self.patience : Self.startPatience) ? nil : lose(.silence)
+    }
+
+    /// The audio route has a microphone that is not the built-in one.
+    public mutating func meetExternalMicrophone() -> Loss? {
+        lose(.externalMicrophone)
+    }
+
+    private mutating func lose(_ reason: Loss) -> Loss? {
+        guard loss == nil else { return nil }
+        loss = reason
+        return reason
+    }
+}
+
 /// Which of the two sounds of a recording plays.
 public enum SoundMix: String, Codable, CaseIterable, Sendable {
     /// The sound of the large picture in front, the other one low.
@@ -109,10 +162,17 @@ public struct SoundCurve: Hashable, Sendable {
         self.initial = initial
     }
 
-    public init(timeline: LayoutTimeline, mix: SoundMix) {
-        self.init(SoundLevels(mix, layout: timeline.events[0].layout))
-        for event in timeline.events.dropFirst() {
+    /// From `sharedFrom` on both files hold the same sound: the back one plays alone, or it would be twice as loud.
+    public init(timeline: LayoutTimeline, mix: SoundMix, sharedFrom: Double? = nil) {
+        // The fade is over when the shared sound begins.
+        let shared = sharedFrom.map { max($0 - Self.fade, 0) }
+        let alone = SoundLevels(back: 1, front: 0)
+        self.init(shared == 0 ? alone : SoundLevels(mix, layout: timeline.events[0].layout))
+        for event in timeline.events.dropFirst() where event.time < shared ?? .infinity {
             change(to: SoundLevels(mix, layout: event.layout), at: event.time)
+        }
+        if let shared {
+            change(to: alone, at: shared)
         }
     }
 
