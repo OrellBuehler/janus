@@ -147,7 +147,6 @@ struct SpeakerDetectorTests {
         for voice in [front, back] {
             let analysis = Room().analysis([voice(8), pause(2), voice(5), pause(1), voice(20)])
             #expect(analysis.cuts.isEmpty, "\(analysis.summary)")
-            #expect(analysis.separation == nil)
         }
     }
 
@@ -155,6 +154,21 @@ struct SpeakerDetectorTests {
         for seed in 1 ... 8 {
             let room = Room(noise: -40, seed: UInt64(seed))
             #expect(room.cuts([front(3), pause(1), front(30)], pace: .lively).isEmpty)
+        }
+    }
+
+    /// Holes in a track are filled with zeros: they must not pass for the noise of the room.
+    @Test func digitalSilenceDoesNotPullTheNoiseFloorDown() {
+        for seed in 1 ... 20 {
+            let room = Room(noise: -40, seed: UInt64(seed))
+            var levels = room.levels([front(3), pause(1), front(30)])
+            for index in levels.front.indices where index % 25 < 3 {
+                levels.front[index] = LevelMeter.silence
+                levels.back[index] = LevelMeter.silence
+            }
+            let analysis = SpeakerDetector.analyze(front: levels.front, back: levels.back, duration: 34, pace: .lively)
+            #expect(analysis.cuts.isEmpty, "seed \(seed): \(analysis.summary)")
+            #expect((analysis.front?.floor ?? -100) > -50, "seed \(seed): \(analysis.summary)")
         }
     }
 
@@ -286,6 +300,17 @@ struct SpeakerDetectorTests {
         let cuts = Room().cuts(segments, pace: .lively)
         #expect(cuts.count == 450)
         #expect(cuts.last.map { $0.time > 3580 } == true)
+    }
+
+    /// Why nothing was cut has to be in the log.
+    @Test func whatIsNotEnoughForTwoVoicesIsStillMeasured() throws {
+        let analysis = Room().analysis([front(8), pause(2), front(20)])
+        #expect(analysis.cuts.isEmpty)
+        let separation = try #require(analysis.separation)
+        let dip = try #require(analysis.dip)
+        #expect(separation < SpeakerDetector.minimumSeparation || dip > SpeakerDetector.deepestDip)
+        #expect(analysis.summary.contains("dB apart, dip"), "\(analysis.summary)")
+        #expect(Room().analysis([pause(30)]).summary.contains("too little speech"))
     }
 
     @Test func theSummaryHasNumbersAndNoSound() {

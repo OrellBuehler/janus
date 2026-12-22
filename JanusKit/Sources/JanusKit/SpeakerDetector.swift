@@ -12,16 +12,26 @@ public struct SpeakerAnalysis: Hashable, Sendable {
     public var cuts: [AutoCut] = []
     public var front: Side?
     public var back: Side?
-    /// How far apart the two voices lie in the difference of the sides, in dB; nil with only one voice.
+    /// How far apart the two places lie where the differences of the sides gather, in dB, also when that is too little
+    /// for two voices; nil without enough speech.
     public var separation: Double?
+    /// How thick the differences are between the two places, as a share of what gathers at them: two voices leave it
+    /// thin, one is thickest there.
+    public var dip: Double?
+    /// Front and back sound ended so near the start that there was nothing to compare.
+    public var lostSides = false
 
     public var summary: String {
         func describe(_ side: Side?) -> String {
             guard let side else { return "no sound" }
             return String(format: "floor %.1f dB spread %.1f dB", side.floor, side.spread)
         }
-        let voices = separation.map { String(format: "voices %.1f dB apart", $0) } ?? "no two voices"
-        return "front \(describe(front)), back \(describe(back)), \(voices), \(max(cuts.count - 1, 0)) cuts"
+        var voices = "too little speech"
+        if let separation, let dip {
+            voices = String(format: "voices %.1f dB apart, dip %.2f", separation, dip)
+        }
+        let lost = lostSides ? ", front and back lost early" : ""
+        return "front \(describe(front)), back \(describe(back)), \(voices), \(max(cuts.count - 1, 0)) cuts\(lost)"
     }
 }
 
@@ -38,6 +48,8 @@ public enum SpeakerDetector {
     static let minimumSeparation = 3.5
     /// The least speech of a second voice, in seconds.
     static let minimumVoice = 0.6
+    /// The most the differences between two voices may gather, as a share of what gathers at each.
+    static let deepestDip = 0.75
     /// The cut comes this much before the first word.
     static let lead = 0.2
     /// No cut this close to the end.
@@ -66,7 +78,9 @@ public enum SpeakerDetector {
         }
         (speech, differences) = steady(differences, at: speech)
         guard let voices = voices(differences) else { return analysis }
-        analysis.separation = voices.back.distance(to: voices.front)
+        analysis.separation = voices.front - voices.back
+        analysis.dip = voices.dip
+        guard voices.front - voices.back >= minimumSeparation, voices.dip <= deepestDip else { return analysis }
 
         let middle = (voices.front + voices.back) / 2
         let doubt = pace.doubt * (voices.front - voices.back)
@@ -83,7 +97,8 @@ public enum SpeakerDetector {
     // MARK: Levels
 
     private static func profile(_ levels: [Double]) -> (side: SpeakerAnalysis.Side, gate: Double)? {
-        let sorted = levels.filter(\.isFinite).sorted()
+        // Exact zeros fill the holes of a track: they are not the noise of the room.
+        let sorted = levels.filter { $0.isFinite && $0 > LevelMeter.silence }.sorted()
         guard !sorted.isEmpty else { return nil }
         let floor = percentile(sorted, 0.1)
         let loud = Array(sorted.drop { $0 < floor + gate })
@@ -126,9 +141,10 @@ public enum SpeakerDetector {
 
     // MARK: Voices
 
-    /// Where the differences of the two voices gather, or nil when they gather in one place only: one person, music
-    /// or noise. The split is the one that leaves the two parts the furthest apart (Otsu's method).
-    private static func voices(_ differences: [Double]) -> (back: Double, front: Double)? {
+    /// The two places where the differences gather, and how much lies between them: one person, music or noise gather
+    /// in one place only, which shows as two places close together or thick in between. The split is the one that
+    /// leaves the two parts the furthest apart (Otsu's method). Nil with too little speech.
+    private static func voices(_ differences: [Double]) -> (back: Double, front: Double, dip: Double)? {
         let minimum = windows(minimumVoice)
         guard differences.count >= 2 * minimum else { return nil }
         var sorted = differences.sorted()
@@ -149,15 +165,13 @@ public enum SpeakerDetector {
         }
         let back = percentile(Array(sorted[..<best.split]), 0.5)
         let front = percentile(Array(sorted[best.split...]), 0.5)
-        guard front - back >= minimumSeparation else { return nil }
-        // Two voices leave a dip between them; one voice is thickest there.
         let width = (front - back) / 8
         func count(near center: Double) -> Int {
             position(of: center + width, in: sorted) - position(of: center - width, in: sorted)
         }
-        let dip = count(near: (back + front) / 2)
-        guard Double(dip) <= 0.75 * Double(min(count(near: back), count(near: front))) else { return nil }
-        return (back, front)
+        let gathered = min(count(near: back), count(near: front))
+        let dip = gathered > 0 ? Double(count(near: (back + front) / 2)) / Double(gathered) : 1
+        return (back, front, dip)
     }
 
     /// How many of the sorted values are smaller.
