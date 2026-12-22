@@ -853,6 +853,40 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
     }
 
+    func testTheEndOfARecordingChangesLensAndStabilizationAtOnce() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(box.source)
+        source.inner.stabilizationSupport = [.back]
+        source.inner.stabilizationDelay = 12
+        // No frames before the recording: its delays are the first to be measured.
+        source.inner.setSilent([.back, .front])
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        source.inner.setSilent([])
+        // The telephoto lens takes this over once the recording has ended.
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable })
+        // Its frames come in time.
+        engine.queue.sync { source.inner.stabilizationDelay = 1 }
+        let before = engine.queue.sync { source.lighterAsked.count }
+        engine.stopRecording()
+        // What was found for the wide lens says nothing about this one.
+        XCTAssertTrue(wait(engine) {
+            !$0.isRecording && $0.isReady && $0.zoom[.back]?.running == .telephoto && !$0.stabilizationUnavailable
+        })
+        waitForPictures(engine, source.inner, after: 0.5)
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, before + 1)
+        XCTAssertEqual(engine.queue.sync { source.inner.stabilized }, [.back])
+    }
+
     func testDelaysAreMeasuredAnewWheneverTheHeatCapChanges() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, _) = try makeEngine {

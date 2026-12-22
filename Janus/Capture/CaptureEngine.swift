@@ -932,7 +932,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     + "\(frames) frames apart, arrival delay \(arrivalDelays)"
             )
         }
-        if recorder == nil, !photoPending {
+        // Not while the last recording is still being written: the session changes once after it, together with a
+        // lens the zoom asks for by then.
+        if recorder == nil, !photoPending, !snapshot.isRecording {
             configure()
         }
     }

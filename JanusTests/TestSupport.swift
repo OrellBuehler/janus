@@ -439,7 +439,7 @@ final class MicrophoneSource: FrameSource, @unchecked Sendable {
 
 /// The synthetic cameras with photo outputs: delivers HEIC photos like `AVCapturePhotoOutput` would.
 final class PhotoOutputSource: FrameSource, @unchecked Sendable {
-    private let inner: SyntheticFrameSource
+    let inner: SyntheticFrameSource
     private let queue: DispatchQueue
     private(set) var photoRequests = 0
     /// For each format asked for: whether a lighter one was asked for beside it, to run while nothing records.
