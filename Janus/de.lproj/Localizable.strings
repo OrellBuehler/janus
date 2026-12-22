@@ -130,6 +130,8 @@
 "settings.pipRoundness" = "Eckenrundung";
 "settings.pipFeather" = "Weicher Rand";
 "settings.pip.footer" = "Rundung und weicher Rand gelten auch für Aufnahmen, Fotos und Exporte.";
+"settings.followFace" = "Gesicht folgen";
+"settings.followFace.footer" = "Gesicht folgen hält das Gesicht im Bild, bis du den Ausschnitt von Hand verschiebst.";
 "capture.pipHandle" = "Kleines Bild skalieren";
 "capture.layout.pipSquare" = "Bild im Bild, quadratisch";
 "settings.videoQuality" = "Videoqualität";

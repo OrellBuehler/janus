@@ -54,23 +54,34 @@ final class SettingsScreenTests: XCTestCase {
             "settings.resolution", "settings.frameRate", "settings.dynamicRange", "settings.videoQuality",
             "settings.sound",
             "settings.photoSize", "settings.photoSaveMode",
-            "settings.layout", "settings.pipRoundness", "settings.pipFeather",
+            "settings.layout", "settings.followFace", "settings.pipRoundness", "settings.pipFeather",
             "settings.grid", "settings.level", "settings.volumeButtons", "settings.lowPower",
             "settings.saveMode", "settings.deleteFromPhotos",
             "settings.diagnostics", "settings.version",
         ])
     }
 
-    /// The row of the microphone and the footer of its section.
-    private func sound(of screen: SettingsViewController) throws -> (cell: UITableViewCell, footer: String) {
+    /// A row of a section and the footer under that section.
+    private func row(
+        _ identifier: String,
+        in header: String,
+        of screen: SettingsViewController
+    ) throws -> (cell: UITableViewCell, footer: String) {
         let table: UITableView = screen.tableView
-        let title = L10n.tr("settings.section.sound")
+        let title = L10n.tr(header)
         let section = try XCTUnwrap((0 ..< screen.numberOfSections(in: table)).first {
             screen.tableView(table, titleForHeaderInSection: $0) == title
         })
-        let cell = screen.tableView(table, cellForRowAt: IndexPath(row: 0, section: section))
-        XCTAssertEqual(cell.accessibilityIdentifier, "settings.sound")
+        let cells = (0 ..< screen.tableView(table, numberOfRowsInSection: section)).map {
+            screen.tableView(table, cellForRowAt: IndexPath(row: $0, section: section))
+        }
+        let cell = try XCTUnwrap(cells.first { $0.accessibilityIdentifier == identifier })
         return try (cell, XCTUnwrap(screen.tableView(table, titleForFooterInSection: section)))
+    }
+
+    /// The row of the microphone and the footer of its section.
+    private func sound(of screen: SettingsViewController) throws -> (cell: UITableViewCell, footer: String) {
+        try row("settings.sound", in: "settings.section.sound", of: screen)
     }
 
     func testTheMicrophoneOffersBothSoundsWithTwoCameras() throws {
@@ -104,6 +115,46 @@ final class SettingsScreenTests: XCTestCase {
             XCTAssertEqual(button.accessibilityValue, L10n.tr("settings.sound.everything"), reason)
             XCTAssertTrue(row.footer.contains(L10n.tr(reason)), reason)
         }
+    }
+
+    func testFollowingTheFaceIsASwitchOfTheSmallPicture() throws {
+        let stored = SettingsStore.shared.settings
+        let storedLayout = SettingsStore.shared.layout
+        let queue = DispatchQueue(label: "settings-tests")
+        defer {
+            SettingsStore.shared.settings = stored
+            queue.sync {}
+            SettingsStore.shared.layout = storedLayout
+        }
+        SettingsStore.shared.settings = AppSettings()
+        // On the store the screen writes to, so that the engine takes up what the switch does.
+        let engine = try CaptureEngine(
+            source: SyntheticFrameSource(queue: queue),
+            queue: queue,
+            library: Library(root: temporaryDirectory()),
+            store: .shared
+        )
+        engine.layout = .preset(.pip)
+        let screen = SettingsViewController(engine: engine)
+        screen.loadViewIfNeeded()
+        let face = try row("settings.followFace", in: "settings.section.pip", of: screen)
+        XCTAssertTrue(face.footer.contains(L10n.tr("settings.followFace.footer")))
+        let toggle = try XCTUnwrap(face.cell.accessoryView as? UISwitch)
+        XCTAssertFalse(toggle.isOn)
+
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertTrue(SettingsStore.shared.settings.followFace)
+        queue.sync {}
+        XCTAssertTrue(engine.layout.followsFace)
+
+        // The presets chosen next, as the layout menu of the cameras chooses them.
+        var layout = engine.layout
+        let followsFace = SettingsStore.shared.settings.followFace
+        layout.choose(.sideBySide, style: PiPStyle(), followsFace: followsFace, canvasAspect: 9.0 / 16)
+        XCTAssertFalse(layout.followsFace)
+        layout.choose(.pip, style: PiPStyle(), followsFace: followsFace, canvasAspect: 9.0 / 16)
+        XCTAssertTrue(layout.followsFace)
     }
 
     /// The table as the phones of these widths lay it out: every title gets the width its longest word needs.
@@ -196,5 +247,6 @@ final class SettingsScreenTests: XCTestCase {
         let identifiers = try rows(of: screen)
         XCTAssertTrue(identifiers.contains("settings.camera"))
         XCTAssertFalse(identifiers.contains("settings.layout"))
+        XCTAssertFalse(identifiers.contains("settings.followFace"))
     }
 }

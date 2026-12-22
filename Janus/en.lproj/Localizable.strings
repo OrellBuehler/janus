@@ -130,6 +130,8 @@
 "settings.pipRoundness" = "Corner rounding";
 "settings.pipFeather" = "Soft edge";
 "settings.pip.footer" = "Rounding and soft edge also apply to recordings, photos and exports.";
+"settings.followFace" = "Follow the face";
+"settings.followFace.footer" = "Follow the face keeps the face in view until you drag the section by hand.";
 "capture.pipHandle" = "Resize small picture";
 "capture.layout.pipSquare" = "Picture in picture, square";
 "settings.videoQuality" = "Video quality";
