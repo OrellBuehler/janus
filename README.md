@@ -28,6 +28,7 @@ Free on the App Store as [Janus: Dual Camera](https://apps.apple.com/app/id68473
 - The volume buttons and Camera Control start and stop a recording or take a photo. A grid of thirds and a level can be switched on over the preview; neither shows in what is recorded.
 - The small picture has a resize handle on its corner, shape shortcuts (vertical, square, horizontal), and a configurable look: corner rounding from a rectangle to a circle and a soft, fading edge.
 - Dual photos from one photo output per camera, composed in the layout on screen or saved as two files, independent of the video save mode, in a selectable size (largest, up to 12, 8 or 2 MP).
+- A photo that is not there yet when the app is left is saved from the video picture of the press: smaller, but of the same moment.
 
 ## Layout
 
@@ -60,7 +61,7 @@ cd JanusKit && swift test
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `ios.yml` | pull requests, pushes to `main` | SwiftFormat lint and brand file check, JanusKit tests on Linux, simulator and device builds, unit and UI tests on a simulator. `ios-gate` is the always-reporting required check. |
+| `ios.yml` | pull requests, pushes to `main`, manual run | SwiftFormat lint and brand file check and JanusKit tests on Linux, then one macOS job, `ios-tests`: simulator and device builds, unit and UI tests on a simulator. A change of only `docs/`, `brand/`, `store/` or Markdown files in the root runs no macOS job in this workflow (a push to `main` is compared with the last green push run). `ios-gate` is the always-reporting required check. |
 | `release.yml` | published GitHub release, manual run | Signed build to TestFlight, see below. |
 | `codeql-swift.yml` | pushes to `main`, weekly | CodeQL for Swift. |
 | `security.yml` | pull requests, pushes to `main`, weekly | Gitleaks and Trivy. |

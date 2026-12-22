@@ -23,6 +23,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
     }
 
+    func sceneWillResignActive(_: UIScene) {
+        // Nothing can be rendered in the background: a photo that is not saved yet gets its fallback now.
+        engine?.prepareToLeave()
+    }
+
     func sceneDidEnterBackground(_: UIScene) {
         // Finishing the file and saving it to Photos must not be cut off by suspension.
         endBackgroundTask()
@@ -33,6 +38,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             endBackgroundTask()
             return
         }
+        // Rendering is allowed until this returns, and the lock button leaves no time between the two calls.
+        _ = engine.prepareToLeave().wait(timeout: .now() + 2)
         engine.suspend { [weak self] in
             Task { @MainActor [weak self] in self?.endBackgroundTask() }
         }

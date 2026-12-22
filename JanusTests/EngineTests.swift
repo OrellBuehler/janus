@@ -1132,6 +1132,233 @@ final class EngineTests: XCTestCase {
         wait(for: [saved], timeout: 20)
     }
 
+    /// The sizes tell a photo of the outputs from one made of video pictures, composed at the size of the canvas.
+    private let outputPhoto = CGSize(width: 450, height: 800)
+    private let videoPhoto = CGSize(width: 1080, height: 1920)
+
+    private func photoSizes(_ library: Library) throws -> [CGSize] {
+        try library.items().filter { $0.kind == .photo }.map { try photoSize(XCTUnwrap($0.primaryFile)) }
+    }
+
+    private func isRunning(_ engine: CaptureEngine, _ source: PhotoOutputSource) -> Bool {
+        // A stop that was asked for on the queue has run by the second turn.
+        engine.queue.sync {}
+        return engine.queue.sync { source.inner.isRunning }
+    }
+
+    /// A photo the outputs were asked for and have not answered yet.
+    private func photoUnderWay(
+        location: LocationProvider? = nil,
+        _ change: (inout AppSettings) -> Void = { _ in }
+    ) throws -> (CaptureEngine, Library, PhotoOutputSource) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make, location: location, change)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        // The video has both pictures, for a photo that has to be made of them.
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { engine.latest.count == 2 } })
+        engine.queue.sync { source.holdsPhotos = true }
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.photoRequests } == 1 })
+        return (engine, library, source)
+    }
+
+    /// As the scene delegate leaves the app: done once what was taken is saved.
+    private func leave(_ engine: CaptureEngine) -> XCTestExpectation {
+        let done = expectation(description: "left")
+        engine.prepareToLeave()
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoSaved(inPhotos: false))
+            done.fulfill()
+        }
+        return done
+    }
+
+    /// Returns once everything that was to be written is.
+    private func waitForWriting(_ engine: CaptureEngine) {
+        let done = expectation(description: "written")
+        engine.suspend { done.fulfill() }
+        wait(for: [done], timeout: 20)
+    }
+
+    func testAPhotoThatDoesNotArriveIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay(location: FixedLocation()) { $0.location = true }
+        let left = leave(engine)
+        XCTAssertFalse(isRunning(engine, source))
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+        let file = try XCTUnwrap(library.items().first?.primaryFile)
+        try assertPlace(of: file)
+        let middle = try color(inPhoto: file, x: 0.5, y: 0.25)
+        XCTAssertGreaterThan(middle.blue, middle.red)
+        let small = engine.layout.panes[1].frame
+        let front = try color(inPhoto: file, x: small.x + small.width / 2, y: small.y + small.height / 2)
+        XCTAssertGreaterThan(front.red, front.blue)
+        // An answer that comes after all changes nothing.
+        engine.queue.sync { source.answer() }
+        waitForWriting(engine)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    /// The grab of the video that replaces it needs the full format first, which does not come in time either.
+    func testAPhotoThatFailsAsTheAppIsLeftIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        XCTAssertTrue(wait(engine) { $0.previewRung != nil })
+        let canvas = engine.snapshot.canvas
+        engine.prepareToLeave()
+        engine.queue.sync {
+            source.photoFailure = "cut off"
+            source.answer()
+            source.holdsFormats = true
+        }
+        wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [CGSize(width: canvas.width, height: canvas.height)])
+    }
+
+    func testAPhotoThatArrivesAsTheAppIsLeftIsSavedInFull() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.prepareToLeave()
+        engine.queue.sync { source.answer() }
+        wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [outputPhoto])
+    }
+
+    func testAPhotoThatCannotBeComposedIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.prepareToLeave()
+        engine.queue.sync {
+            source.garblesPhotos = true
+            source.answer()
+        }
+        wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testAPhotoThatCannotBeComposedInFrontIsSavedFromTheVideoToo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.queue.sync {
+            source.garblesPhotos = true
+            source.answer()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testLeavingCanWaitForTheFallback() throws {
+        let (engine, library, _) = try photoUnderWay()
+        XCTAssertEqual(engine.prepareToLeave().wait(timeout: .now() + 20), .success)
+        // Nothing is left to render or encode: the file is there as soon as the app has left.
+        let left = expectation(description: "left")
+        engine.suspend { left.fulfill() }
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testBeingInactiveAloneSavesTheFullPhotoAndNoSecondOne() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.prepareToLeave()
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertTrue(isRunning(engine, source))
+        // Leaving later finds nothing to make up for.
+        waitForWriting(engine)
+        XCTAssertEqual(try photoSizes(library), [outputPhoto])
+    }
+
+    func testTwoFilesSavedFromTheVideoKeepTheirSidecar() throws {
+        let (engine, library, _) = try photoUnderWay {
+            $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
+        }
+        wait(for: [leave(engine)], timeout: 20)
+        let photo = try XCTUnwrap(library.items().first)
+        let size = CGSize(width: 360, height: 640)
+        XCTAssertEqual(try photo.files.map { try photoSize($0) }, [size, size])
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(photo.sidecar)))
+        XCTAssertEqual([sidecar.files.back, sidecar.files.front], photo.files.map(\.lastPathComponent))
+    }
+
+    func testAPhotoFromBeforeTheAppWasLeftIsSavedOnceAndTheShutterWorksAtOnce() throws {
+        let (engine, library, source) = try photoUnderWay()
+        let left = leave(engine)
+        engine.resume()
+        engine.queue.sync { source.holdsPhotos = false }
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { _ in library.items().count == 2 })
+        wait(for: [left], timeout: 20)
+        engine.queue.sync { source.answer() }
+        waitForWriting(engine)
+        XCTAssertEqual(library.items().count, 2)
+        XCTAssertEqual(try Set(photoSizes(library).map(\.width)), [videoPhoto.width, outputPhoto.width])
+    }
+
+    func testAHotPhoneTakesThePhotoUnderWayFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.queue.async { engine.receive(.thermal(.shutdown)) }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+        XCTAssertFalse(isRunning(engine, source))
+    }
+
+    func testLeavingTheAppWithoutAPhotoUnderWayStopsTheCamerasAndMakesNothing() throws {
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.prepareToLeave()
+        waitForWriting(engine)
+        XCTAssertFalse(isRunning(engine, source))
+        XCTAssertTrue(library.items().isEmpty)
+        XCTAssertNil(engine.snapshot.notice)
+    }
+
+    /// Without photo outputs a photo switches to the full format first: left before that is done, it is made from
+    /// the preview.
+    func testAPhotoStillSwitchingFormatsIsSavedFromThePreview() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { engine.latest.count == 2 } })
+        let canvas = engine.snapshot.canvas
+        // Asked from the queue itself, so that all of it is there before the source answers.
+        let left = engine.queue.sync {
+            engine.capturePhoto()
+            return leave(engine)
+        }
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [CGSize(width: canvas.width, height: canvas.height)])
+    }
+
+    func testAPhotoWithoutPicturesYetFailsWithANotice() throws {
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.capturePhoto()
+        engine.prepareToLeave()
+        let left = expectation(description: "left")
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoFailed)
+            left.fulfill()
+        }
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(engine.queue.sync { source.photoRequests }, 0)
+        XCTAssertTrue(library.items().isEmpty)
+    }
+
     func testAnInterruptionEndsAStopThatStillWaits() throws {
         let (engine, library, _) = try stalledStop()
         engine.queue.async { engine.receive(.interrupted("a call")) }
@@ -1153,8 +1380,23 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(library.items().count, 1)
     }
 
+    private struct StabilizedTake {
+        let engine: CaptureEngine
+        let library: Library
+        /// The time of the stop in seconds of the file, none too early.
+        let stop: Double
+        /// How many pictures the cameras took for it at least.
+        let pictures: Int
+        /// How long before the stop the last of them was taken.
+        let stall: Double
+    }
+
+    /// The encoder of a simulator takes five pictures and then none for about two seconds, also when nothing is
+    /// stabilized. What is measured in a file has to come after that.
+    private static let encoderStart = 5.0
+
     /// Pictures that arrive half a second late: the recording waits for those from before the stop.
-    private func recordStabilized() throws -> (CaptureEngine, Library) {
+    private func recordStabilized() throws -> StabilizedTake {
         let (engine, library) = try makeEngine(source: { queue in
             let source = MicrophoneSource(queue: queue)
             source.cameras.stabilizationDelay = 8
@@ -1163,37 +1405,61 @@ final class EngineTests: XCTestCase {
             $0.dual.resolution = .hd720
             $0.stabilization = true
         }
-        let source = try XCTUnwrap(engine.source as? MicrophoneSource).cameras
+        let microphone = try XCTUnwrap(engine.source as? MicrophoneSource)
+        let source = microphone.cameras
         engine.start()
-        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
         engine.startRecording()
-        XCTAssertTrue(wait(engine) { $0.isRecording })
-        waitForPictures(engine, source, after: 1.3)
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
+        let recording = engine.queue.sync { engine.source.now.seconds }
+        waitForPictures(engine, source, after: EngineTests.encoderStart)
         // The cameras stall around the stop: what was captured before it is still to come.
         source.setSilent([.back, .front])
         engine.stopRecording()
-        engine.queue.sync {}
-        XCTAssertTrue(engine.snapshot.isRecording)
+        // Read after the engine took the stop: none too early.
+        let stopped = engine.queue.sync { engine.source.now.seconds }
+        XCTAssertTrue(engine.snapshot.isRecording, soundLog(since: began))
         source.setSilent([])
         assertSaved(engine)
-        return (engine, library)
+        // Also those a stop that does not wait would leave out.
+        waitForPictures(engine, source, after: 0)
+        let (asked, times) = engine.queue.sync { (microphone.soundStart.seconds, microphone.pictureTimes) }
+        let taken = times.filter { $0 > recording && $0 <= stopped }
+        return StabilizedTake(
+            engine: engine,
+            library: library,
+            // The file starts a moment after its sound was asked for.
+            stop: stopped - asked,
+            pictures: taken.count,
+            stall: stopped - (taken.last ?? recording)
+        )
     }
 
     func testAStabilizedRecordingKeepsItsSoundAtBothEnds() async throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let (engine, library) = try recordStabilized()
-        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
-        let url = try XCTUnwrap(library.items().first?.files.first)
-        let asset = AVURLAsset(url: url)
-        let pictureTracks = try await asset.loadTracks(withMediaType: .video)
-        let soundTracks = try await asset.loadTracks(withMediaType: .audio)
-        let pictures = try await XCTUnwrap(pictureTracks.first).load(.timeRange)
-        let sound = try await XCTUnwrap(soundTracks.first).load(.timeRange)
-        let log = soundLog(since: began)
-        XCTAssertGreaterThan(pictures.end.seconds, 1.2, log)
-        XCTAssertEqual(pictures.end.seconds, sound.end.seconds, accuracy: 0.25, log)
+        let take = try recordStabilized()
+        let url = try XCTUnwrap(take.library.items().first?.files.first, soundLog(since: began))
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio)
+        let sound = try await XCTUnwrap(tracks.first, soundLog(since: began)).load(.timeRange).end.seconds
+        let times = try await pictures(in: url).map(\.time)
+        let last = try XCTUnwrap(times.last, soundLog(since: began))
         let start = try await firstTone(in: url)
-        XCTAssertLessThan(try XCTUnwrap(start, log), 0.25, log)
+        let dropped = take.engine.snapshot.droppedFrames
+        let summary = "first tone at \(start ?? -1) s, sound to \(sound) s, last picture at \(last) s, stop asked for at "
+            + "\(take.stop) s; \(times.count) pictures, \(take.pictures) or more taken, \(dropped) dropped\n"
+            + soundLog(since: began)
+        // All of this holds whatever the encoder dropped.
+        XCTAssertLessThan(try XCTUnwrap(start, summary), 0.25, summary)
+        XCTAssertGreaterThan(sound, EngineTests.encoderStart - 0.1, summary)
+        XCTAssertLessThan(sound, take.stop + 0.1, summary)
+        XCTAssertGreaterThanOrEqual(times.count + dropped, take.pictures, summary)
+        try XCTSkipIf(take.stall > 0.2, "no picture taken in the last \(take.stall) s before the stop\n\(summary)")
+        // With the pictures right before the stop dropped, where the two end says nothing.
+        try XCTSkipIf(
+            dropped > 0 && sound - last > 0.25,
+            "\(sound - last) s of sound after the last picture\n\(summary)"
+        )
+        XCTAssertEqual(last, sound, accuracy: 0.25, summary)
     }
 
     func testAStabilizedRecordingMixesFrontAndBackSoundFromItsStart() throws {
@@ -1243,7 +1509,7 @@ final class EngineTests: XCTestCase {
     }
 
     /// Front and back sound with a swap in the middle, from pictures that arrive a third of a second late.
-    private func recordASwapWithLatePictures() throws -> URL {
+    private func recordASwapWithLatePictures() throws -> (url: URL, dropped: Int) {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {
             $0.dual.frameRate = .fps30
@@ -1253,25 +1519,30 @@ final class EngineTests: XCTestCase {
         let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
         source.stabilizationDelay = 5
         engine.start()
-        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
         engine.startRecording()
-        XCTAssertTrue(wait(engine) { $0.isRecording })
-        waitForPictures(engine, source, after: 1)
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
+        waitForPictures(engine, source, after: EngineTests.encoderStart)
         var layout = engine.layout
         layout.swap()
         engine.layout = layout
         waitForPictures(engine, source, after: 1)
         engine.stopRecording()
         assertSaved(engine)
-        try XCTSkipIf(engine.snapshot.droppedFrames > 3, "the simulator's encoder is too slow to tell")
-        return try XCTUnwrap(library.items().first?.files.first)
+        let url = try XCTUnwrap(library.items().first?.files.first, soundLog(since: began))
+        return (url, engine.snapshot.droppedFrames)
     }
 
     func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
-        let url = try recordASwapWithLatePictures()
-        let picture = try await firstFrontPicture(in: url)
-        let seen = try XCTUnwrap(picture)
-        let sound = try await TestSound.read(url)
+        let take = try recordASwapWithLatePictures()
+        let shown = try await pictures(in: take.url)
+        let front = try XCTUnwrap(
+            shown.firstIndex(where: \.isFront),
+            "no front picture among \(shown.count), \(take.dropped) dropped\n\(soundLog(since: began))"
+        )
+        let seen = shown[front].time
+        let before = shown[max(front - 1, 0)].time
+        let sound = try await TestSound.read(take.url)
         func level(_ side: CameraPosition, at time: Double) throws -> Double {
             try TestSound.amplitude(of: side, in: sound, from: time, to: time + 0.02)
         }
@@ -1281,29 +1552,87 @@ final class EngineTests: XCTestCase {
             let back = try level(.back, at: $0)
             return front > 0.1 && front > back
         }
-        // Half way through the fade both are as loud.
-        let log = soundLog(since: began)
-        XCTAssertEqual(try XCTUnwrap(heard, log) - seen, SoundCurve.fade / 2, accuracy: 0.15, log)
+        let summary = "front seen at \(seen) s, the picture before at \(before) s, front heard from \(heard ?? -1) s; "
+            + "\(shown.count) pictures, \(take.dropped) dropped\n" + soundLog(since: began)
+        // The first picture of a file is stamped with its start, whenever it was taken.
+        try XCTSkipIf(front == 0 && take.dropped > 0, "no picture from before the swap\n\(summary)")
+        // The swap lies between the two pictures, however many are missing; half a fade later both are as loud.
+        let swapped = try XCTUnwrap(heard, summary) - SoundCurve.fade / 2
+        XCTAssertGreaterThan(swapped, before - 0.15, summary)
+        XCTAssertLessThan(swapped, seen + 0.15, summary)
+        // Further apart, they no longer tell sound that follows the pictures from sound that follows the tap.
+        try XCTSkipIf(seen - before > 0.18, "\(seen - before) s between the pictures around the swap\n\(summary)")
     }
 
-    /// When the middle of the picture first shows the front camera, whose pattern is the reddish one.
-    private func firstFrontPicture(in url: URL) async throws -> Double? {
+    /// A composited recording in which the front camera is silent for a while: what the back camera takes meanwhile
+    /// waits for its partner and comes all at once when it is back.
+    private func recordAStalledCamera() throws -> (url: URL, stalled: [Double], dropped: Int) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(source: { MicrophoneSource(queue: $0) }) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let microphone = try XCTUnwrap(engine.source as? MicrophoneSource)
+        let source = microphone.cameras
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
+        waitForPictures(engine, source, after: EngineTests.encoderStart)
+        source.setSilent([.front])
+        let silenced = engine.queue.sync { engine.source.now.seconds }
+        waitForPictures(engine, source, after: 0.3)
+        let resumed = engine.queue.sync { engine.source.now.seconds }
+        source.setSilent([])
+        // What the stabilized front camera still held comes first, then its first picture since the stall.
+        waitForPictures(engine, source, after: 0.5, of: .front)
+        let (start, taken) = engine.queue.sync {
+            ((engine.recorder as? CompositedRecorder)?.startTime?.seconds, microphone.pictureTimes)
+        }
+        engine.stopRecording()
+        assertSaved(engine)
+        let zero = try XCTUnwrap(start, soundLog(since: began))
+        let url = try XCTUnwrap(library.items().first?.files.first, soundLog(since: began))
+        let stalled = taken.filter { $0 > silenced && $0 < resumed }.map { $0 - zero }
+        return (url, stalled, engine.snapshot.droppedFrames)
+    }
+
+    func testEveryPictureOfAStalledCameraIsRecorded() async throws {
+        let take = try recordAStalledCamera()
+        let times = try await pictures(in: take.url).map(\.time)
+        let missing = take.stalled.filter { stalled in !times.contains { abs($0 - stalled) < 0.01 } }
+        let summary = "\(missing.count) of \(take.stalled.count) pictures of the stall missing, at \(missing) s; "
+            + "\(times.count) pictures, \(take.dropped) dropped\n" + soundLog(since: began)
+        XCTAssertTrue(soundLog(since: began).contains("pictures at once"), summary)
+        // More than are rendered at a time otherwise.
+        XCTAssertGreaterThan(take.stalled.count, 3, summary)
+        XCTAssertEqual(missing, [], summary)
+    }
+
+    /// Every picture of a file: when it shows, and whether its middle shows the front camera, whose pattern is the
+    /// reddish one.
+    private func pictures(in url: URL) async throws -> [(time: Double, isFront: Bool)] {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let reader = try AVAssetReader(asset: asset)
-        let output = try AVAssetReaderTrackOutput(track: XCTUnwrap(tracks.first), outputSettings: [
+        let track = try XCTUnwrap(tracks.first, soundLog(since: began))
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
         ])
         reader.add(output)
-        XCTAssertTrue(reader.startReading())
+        XCTAssertTrue(reader.startReading(), "\(String(describing: reader.error))\n\(soundLog(since: began))")
+        var pictures: [(time: Double, isFront: Bool)] = []
         while let sample = output.copyNextSampleBuffer() {
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let color = try TestBuffers.color(in: buffer, x: 0.5, y: 0.5)
-            if color.red > color.blue {
-                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
-            }
+            pictures.append((CMSampleBufferGetPresentationTimeStamp(sample).seconds, color.red > color.blue))
         }
-        return nil
+        XCTAssertEqual(
+            reader.status,
+            .completed,
+            "\(String(describing: reader.error)) after \(pictures.count) pictures\n\(soundLog(since: began))"
+        )
+        return pictures
     }
 
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {
