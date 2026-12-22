@@ -63,7 +63,7 @@ Launched with `-uitest` (default settings, empty library, no Photos access). The
 
 ## Privacy manifest
 
-A new use of a required reason API (user defaults, file timestamps, boot time, disk space, active keyboards), also in `JanusKit`, needs its entry and reason in `Janus/PrivacyInfo.xcprivacy`.
+A new use of a required reason API (user defaults, file timestamps, boot time, disk space, active keyboards), also in `JanusKit`, needs its entry and reason in `Janus/PrivacyInfo.xcprivacy`. File dates and the amount of free space do not go into the diagnostics log, which can be exported.
 
 ## Git
 
