@@ -216,7 +216,10 @@ enum TestSound {
             end <= sound.count ? SoundBlock.position(at: from) ..< end : nil,
             "the sound ends at \(Double(sound.count) / SoundBlock.sampleRate) s"
         )
-        return amplitude(of: side, in: sound, at: range)
+        // In short pieces: sound that is being fitted to its timestamps slips against the pure tone.
+        let pieces = stride(from: range.lowerBound, to: end, by: 4800).map { $0 ..< min($0 + 4800, end) }
+        let sum = pieces.reduce(0) { $0 + amplitude(of: side, in: sound, at: $1) * Double($1.count) }
+        return sum / Double(range.count)
     }
 
     /// The usual strength of a tone over a file: a window around a gap does not matter.
