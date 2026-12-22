@@ -1132,6 +1132,233 @@ final class EngineTests: XCTestCase {
         wait(for: [saved], timeout: 20)
     }
 
+    /// The sizes tell a photo of the outputs from one made of video pictures, composed at the size of the canvas.
+    private let outputPhoto = CGSize(width: 450, height: 800)
+    private let videoPhoto = CGSize(width: 1080, height: 1920)
+
+    private func photoSizes(_ library: Library) throws -> [CGSize] {
+        try library.items().filter { $0.kind == .photo }.map { try photoSize(XCTUnwrap($0.primaryFile)) }
+    }
+
+    private func isRunning(_ engine: CaptureEngine, _ source: PhotoOutputSource) -> Bool {
+        // A stop that was asked for on the queue has run by the second turn.
+        engine.queue.sync {}
+        return engine.queue.sync { source.inner.isRunning }
+    }
+
+    /// A photo the outputs were asked for and have not answered yet.
+    private func photoUnderWay(
+        location: LocationProvider? = nil,
+        _ change: (inout AppSettings) -> Void = { _ in }
+    ) throws -> (CaptureEngine, Library, PhotoOutputSource) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make, location: location, change)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        // The video has both pictures, for a photo that has to be made of them.
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { engine.latest.count == 2 } })
+        engine.queue.sync { source.holdsPhotos = true }
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.photoRequests } == 1 })
+        return (engine, library, source)
+    }
+
+    /// As the scene delegate leaves the app: done once what was taken is saved.
+    private func leave(_ engine: CaptureEngine) -> XCTestExpectation {
+        let done = expectation(description: "left")
+        engine.prepareToLeave()
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoSaved(inPhotos: false))
+            done.fulfill()
+        }
+        return done
+    }
+
+    /// Returns once everything that was to be written is.
+    private func waitForWriting(_ engine: CaptureEngine) {
+        let done = expectation(description: "written")
+        engine.suspend { done.fulfill() }
+        wait(for: [done], timeout: 20)
+    }
+
+    func testAPhotoThatDoesNotArriveIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay(location: FixedLocation()) { $0.location = true }
+        let left = leave(engine)
+        XCTAssertFalse(isRunning(engine, source))
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+        let file = try XCTUnwrap(library.items().first?.primaryFile)
+        try assertPlace(of: file)
+        let middle = try color(inPhoto: file, x: 0.5, y: 0.25)
+        XCTAssertGreaterThan(middle.blue, middle.red)
+        let small = engine.layout.panes[1].frame
+        let front = try color(inPhoto: file, x: small.x + small.width / 2, y: small.y + small.height / 2)
+        XCTAssertGreaterThan(front.red, front.blue)
+        // An answer that comes after all changes nothing.
+        engine.queue.sync { source.answer() }
+        waitForWriting(engine)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    /// The grab of the video that replaces it needs the full format first, which does not come in time either.
+    func testAPhotoThatFailsAsTheAppIsLeftIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        XCTAssertTrue(wait(engine) { $0.previewRung != nil })
+        let canvas = engine.snapshot.canvas
+        engine.prepareToLeave()
+        engine.queue.sync {
+            source.photoFailure = "cut off"
+            source.answer()
+            source.holdsFormats = true
+        }
+        wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [CGSize(width: canvas.width, height: canvas.height)])
+    }
+
+    func testAPhotoThatArrivesAsTheAppIsLeftIsSavedInFull() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.prepareToLeave()
+        engine.queue.sync { source.answer() }
+        wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [outputPhoto])
+    }
+
+    func testAPhotoThatCannotBeComposedIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.prepareToLeave()
+        engine.queue.sync {
+            source.garblesPhotos = true
+            source.answer()
+        }
+        wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testAPhotoThatCannotBeComposedInFrontIsSavedFromTheVideoToo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.queue.sync {
+            source.garblesPhotos = true
+            source.answer()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testLeavingCanWaitForTheFallback() throws {
+        let (engine, library, _) = try photoUnderWay()
+        XCTAssertEqual(engine.prepareToLeave().wait(timeout: .now() + 20), .success)
+        // Nothing is left to render or encode: the file is there as soon as the app has left.
+        let left = expectation(description: "left")
+        engine.suspend { left.fulfill() }
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testBeingInactiveAloneSavesTheFullPhotoAndNoSecondOne() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.prepareToLeave()
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertTrue(isRunning(engine, source))
+        // Leaving later finds nothing to make up for.
+        waitForWriting(engine)
+        XCTAssertEqual(try photoSizes(library), [outputPhoto])
+    }
+
+    func testTwoFilesSavedFromTheVideoKeepTheirSidecar() throws {
+        let (engine, library, _) = try photoUnderWay {
+            $0.saveMode = .twoFiles
+            $0.photoSaveMode = .twoFiles
+        }
+        wait(for: [leave(engine)], timeout: 20)
+        let photo = try XCTUnwrap(library.items().first)
+        let size = CGSize(width: 360, height: 640)
+        XCTAssertEqual(try photo.files.map { try photoSize($0) }, [size, size])
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(photo.sidecar)))
+        XCTAssertEqual([sidecar.files.back, sidecar.files.front], photo.files.map(\.lastPathComponent))
+    }
+
+    func testAPhotoFromBeforeTheAppWasLeftIsSavedOnceAndTheShutterWorksAtOnce() throws {
+        let (engine, library, source) = try photoUnderWay()
+        let left = leave(engine)
+        engine.resume()
+        engine.queue.sync { source.holdsPhotos = false }
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { _ in library.items().count == 2 })
+        wait(for: [left], timeout: 20)
+        engine.queue.sync { source.answer() }
+        waitForWriting(engine)
+        XCTAssertEqual(library.items().count, 2)
+        XCTAssertEqual(try Set(photoSizes(library).map(\.width)), [videoPhoto.width, outputPhoto.width])
+    }
+
+    func testAHotPhoneTakesThePhotoUnderWayFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.queue.async { engine.receive(.thermal(.shutdown)) }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+        XCTAssertFalse(isRunning(engine, source))
+    }
+
+    func testLeavingTheAppWithoutAPhotoUnderWayStopsTheCamerasAndMakesNothing() throws {
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.prepareToLeave()
+        waitForWriting(engine)
+        XCTAssertFalse(isRunning(engine, source))
+        XCTAssertTrue(library.items().isEmpty)
+        XCTAssertNil(engine.snapshot.notice)
+    }
+
+    /// Without photo outputs a photo switches to the full format first: left before that is done, it is made from
+    /// the preview.
+    func testAPhotoStillSwitchingFormatsIsSavedFromThePreview() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { engine.latest.count == 2 } })
+        let canvas = engine.snapshot.canvas
+        // Asked from the queue itself, so that all of it is there before the source answers.
+        let left = engine.queue.sync {
+            engine.capturePhoto()
+            return leave(engine)
+        }
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [CGSize(width: canvas.width, height: canvas.height)])
+    }
+
+    func testAPhotoWithoutPicturesYetFailsWithANotice() throws {
+        let box = SourceBox()
+        let (engine, library) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.capturePhoto()
+        engine.prepareToLeave()
+        let left = expectation(description: "left")
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoFailed)
+            left.fulfill()
+        }
+        wait(for: [left], timeout: 20)
+        XCTAssertEqual(engine.queue.sync { source.photoRequests }, 0)
+        XCTAssertTrue(library.items().isEmpty)
+    }
+
     func testAnInterruptionEndsAStopThatStillWaits() throws {
         let (engine, library, _) = try stalledStop()
         engine.queue.async { engine.receive(.interrupted("a call")) }

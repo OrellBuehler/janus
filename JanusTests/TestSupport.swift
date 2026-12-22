@@ -328,6 +328,21 @@ func gps(in url: URL) throws -> [CFString: Any]? {
     return properties[kCGImagePropertyGPSDictionary] as? [CFString: Any]
 }
 
+/// The colour at a place of a saved photo, from the top left.
+func color(inPhoto url: URL, x: Double, y: Double) throws -> RGB {
+    let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
+    let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let point = CGRect(
+        x: (x * image.extent.width).rounded(.down),
+        y: ((1 - y) * image.extent.height).rounded(.down),
+        width: 1,
+        height: 1
+    )
+    CIContext().render(image, toBitmap: &pixel, rowBytes: 4, bounds: point, format: .RGBA8, colorSpace: space)
+    return RGB(red: Double(pixel[0]) / 255, green: Double(pixel[1]) / 255, blue: Double(pixel[2]) / 255)
+}
+
 /// The place a movie file names; nil without one.
 func place(in url: URL) async throws -> String? {
     let metadata = try await AVURLAsset(url: url).load(.metadata)
@@ -489,6 +504,10 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     /// While set, a format or a photo is answered only by `answer`.
     var holdsFormats = false
     var holdsPhotos = false
+    /// While set, a photo is answered with this failure.
+    var photoFailure: String?
+    /// While set, the photos of an answer cannot be read.
+    var garblesPhotos = false
     private var held: [() -> Void] = []
     /// What the last request asked to write into the photos.
     private(set) var requestedPosition: Position?
@@ -618,10 +637,16 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
                 self.delivered[camera] = data
                 photos.append(CapturedPhoto(camera: camera, data: data))
             }
+            let reply = {
+                let taken = photos.map { photo in
+                    self.garblesPhotos ? CapturedPhoto(camera: photo.camera, data: Data([0])) : photo
+                }
+                completion(self.photoFailure.map(PhotoOutcome.failed) ?? .captured(taken))
+            }
             if self.holdsPhotos {
-                self.held.append { completion(.captured(photos)) }
+                self.held.append(reply)
             } else {
-                completion(.captured(photos))
+                reply()
             }
         }
     }

@@ -28,6 +28,7 @@ Free on the App Store as [Janus: Dual Camera](https://apps.apple.com/app/id68473
 - The volume buttons and Camera Control start and stop a recording or take a photo. A grid of thirds and a level can be switched on over the preview; neither shows in what is recorded.
 - The small picture has a resize handle on its corner, shape shortcuts (vertical, square, horizontal), and a configurable look: corner rounding from a rectangle to a circle and a soft, fading edge.
 - Dual photos from one photo output per camera, composed in the layout on screen or saved as two files, independent of the video save mode, in a selectable size (largest, up to 12, 8 or 2 MP).
+- A photo that is not there yet when the app is left is saved from the video picture of the press: smaller, but of the same moment.
 
 ## Layout
 
