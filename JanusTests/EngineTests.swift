@@ -914,6 +914,31 @@ final class EngineTests: XCTestCase {
         return (engine, library, source)
     }
 
+    func testSidesThatFallSilentWhileAStopWaitsBringNoFallback() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine(source: { SyntheticFrameSource(queue: $0, audio: true) }, drainTimeout: 60) {
+            $0.dual.resolution = .hd720
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 0.5)
+        // The front camera stalls: the stop stays open while the back one delivers, and the sides are gone.
+        source.setSilent([.front])
+        engine.stopRecording()
+        engine.queue.sync {}
+        source.silenceSides()
+        waitForPictures(engine, source, after: 2.5)
+        XCTAssertTrue(engine.snapshot.isRecording)
+        XCTAssertEqual(engine.queue.sync { source.sound }, .frontAndBack)
+        source.setSilent([])
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+    }
+
     func testAStopEndsTheRecordingWhenTheLastFramesNeverCome() throws {
         let (engine, library, _) = try stalledStop(drainTimeout: 1.5)
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })

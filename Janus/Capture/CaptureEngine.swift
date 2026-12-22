@@ -194,7 +194,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         sharedLayout = initial
         source.sink = self
         faces.onSample = { [weak self] sample, camera in
-            self?.recorder?.record(sample, of: camera)
+            // While a stop waits for its last frames the preview is still searched: that is no part of the files.
+            guard let self, stopping?.drain.includes(sample.time) != false else { return }
+            recorder?.record(sample, of: camera)
         }
         settingsObserver = NotificationCenter.default.addObserver(
             forName: SettingsStore.didChange,
@@ -1305,6 +1307,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let ticket = stopTicket
         let drain = StopDrain(stop: source.now.seconds, cameras: cameras)
         stopping = PendingStop(drain: drain, reason: reason, ticket: ticket)
+        // Sound from after the stop is dropped: that none counts must not rewire the session under the last frames.
+        soundWatch = nil
         queue.asyncAfter(deadline: .now() + drainTimeout) {
             guard self.stopping?.ticket == ticket else { return }
             Diagnostics.shared.log("record", "the last frames did not come")

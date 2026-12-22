@@ -170,8 +170,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     private var frame = 0
-    /// Queue only: the sound that is asked for and where it continues.
-    private var sound: SoundSource?
+    /// Queue only: the sound that is asked for and where it continues. Tests read it through the queue.
+    private(set) var sound: SoundSource?
     private var soundPosition: Int?
     private var sidesAreSilent = false
     private let demo: DemoPictures?
