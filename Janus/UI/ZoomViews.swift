@@ -1,8 +1,8 @@
 import JanusKit
 import UIKit
 
-/// The zoom above the shutter: a round item for each factor of the lenses, the active one larger and with the factor
-/// in use. A drag sideways zooms through them.
+/// The zoom above the shutter: a round item for each factor that can be had now, the active one larger and with the
+/// factor in use. A drag sideways zooms through them.
 final class ZoomPill: UIView {
     private static let height: CGFloat = 44
     private static let padding: CGFloat = 2
@@ -19,7 +19,8 @@ final class ZoomPill: UIView {
     private let adjuster = ZoomAdjuster()
     private var buttons: [(button: UIButton, circle: UIView)] = []
     private var shown: Zoom?
-    private var widths: [NSLayoutConstraint] = []
+    private lazy var preferredWidth = widthAnchor.constraint(equalToConstant: 0)
+    private lazy var narrowestWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
 
     init() {
         super.init(frame: .zero)
@@ -34,7 +35,10 @@ final class ZoomPill: UIView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            preferredWidth,
+            narrowestWidth,
             heightAnchor.constraint(equalToConstant: Self.height),
             background.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             background.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
@@ -63,15 +67,24 @@ final class ZoomPill: UIView {
         for (entry, item) in zip(buttons, zoom.items) {
             style(entry.button, circle: entry.circle, item: item, factor: zoom.factor)
         }
+        let offered = buttons.map(\.button).filter { !$0.isHidden }
+        let count = CGFloat(offered.count)
+        preferredWidth.constant = count * Self.itemWidth + 2 * Self.padding
+        narrowestWidth.constant = count * Self.narrowestItem + 2 * Self.padding
+        // Buttons after the pill: where they overlap it, a finger finds them.
+        var elements: [UIView] = [adjuster]
+        elements.append(contentsOf: offered)
+        accessibilityElements = elements
         adjuster.accessibilityValue = L10n.format("capture.zoom.value", text(zoom.factor))
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let shown, !buttons.isEmpty else { return }
-        let slot = (bounds.width - 2 * Self.padding) / CGFloat(buttons.count)
-        for (index, (entry, item)) in zip(buttons, shown.items).enumerated() {
+        guard let shown else { return }
+        let offered = zip(buttons, shown.items).filter { !$0.0.button.isHidden }
+        let slot = (bounds.width - 2 * Self.padding) / CGFloat(max(offered.count, 1))
+        for (index, (entry, item)) in offered.enumerated() {
             let x = Self.padding + slot * CGFloat(index)
             entry.button.frame = CGRect(x: x, y: 0, width: slot, height: bounds.height)
             // A circle may reach a little beyond a narrow touch area, never into the circle beside it.
@@ -98,17 +111,6 @@ final class ZoomPill: UIView {
             addSubview(button)
             return (button, circle)
         }
-        let count = CGFloat(factors.count)
-        NSLayoutConstraint.deactivate(widths)
-        let preferred = widthAnchor.constraint(equalToConstant: count * Self.itemWidth + 2 * Self.padding)
-        preferred.priority = .defaultHigh
-        let narrowest = count * Self.narrowestItem + 2 * Self.padding
-        widths = [preferred, widthAnchor.constraint(greaterThanOrEqualToConstant: narrowest)]
-        NSLayoutConstraint.activate(widths)
-        // Buttons after the pill: where they overlap it, a finger finds them.
-        var elements: [UIView] = [adjuster]
-        elements.append(contentsOf: buttons.map(\.button))
-        accessibilityElements = elements
     }
 
     private func style(_ button: UIButton, circle: UIView, item: ZoomItem, factor: Double) {
@@ -126,17 +128,14 @@ final class ZoomPill: UIView {
         configuration.contentInsets = .zero
         configuration.baseForegroundColor = isActive ? .systemYellow : .white
         button.configuration = configuration
-        button.isEnabled = item.state != .unavailable
-        button.alpha = button.isEnabled ? 1 : 0.35
+        // Left out, not removed: a drag that began on it goes on.
+        button.isHidden = item.state == .unavailable
+        circle.isHidden = button.isHidden
         circle.backgroundColor = UIColor.black.withAlphaComponent(isActive ? 0.65 : 0.4)
-        circle.alpha = button.alpha
         button.accessibilityValue = isActive ? L10n.format("capture.zoom.value", text(factor)) : nil
         var traits: UIAccessibilityTraits = .button
         if isActive {
             traits.insert(.selected)
-        }
-        if !button.isEnabled {
-            traits.insert(.notEnabled)
         }
         button.accessibilityTraits = traits
     }
@@ -152,8 +151,9 @@ final class ZoomPill: UIView {
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         switch recognizer.state {
         case .changed:
-            let distance = recognizer.translation(in: self).x
-            recognizer.setTranslation(.zero, in: self)
+            // In the window: the pill itself moves when items come or go.
+            let distance = recognizer.translation(in: nil).x
+            recognizer.setTranslation(.zero, in: nil)
             onScale?(pow(2, Double(distance) / Self.pointsPerDoubling), false)
         case .ended, .cancelled, .failed:
             onScale?(1, true)
