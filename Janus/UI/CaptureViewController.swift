@@ -747,9 +747,9 @@ final class CaptureViewController: UIViewController {
             toItem: view,
             attribute: .trailing,
             multiplier: 1 - LayoutLimits.pipMargin - LayoutLimits.pipDefaultSize,
-            constant: 0
+            constant: -8
         )
-        // Gives way on a screen too narrow for the smallest items.
+        // The gap gives way on a screen too narrow for the smallest items.
         beforeSmallPicture.priority = UILayoutPriority(999)
         zoomPillLimit = beforeSmallPicture
         NSLayoutConstraint.activate([
