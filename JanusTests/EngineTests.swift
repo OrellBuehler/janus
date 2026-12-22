@@ -161,9 +161,11 @@ final class EngineTests: XCTestCase {
         }
     }
 
-    /// Records with front and back sound, loses the two after a second and goes on long enough to hear what follows.
+    /// Records with front and back sound, loses the two after a second, or has none of them from the start, and goes
+    /// on long enough to hear what follows.
     private func recordLosingSides(
         _ saveMode: SaveMode,
+        fromTheStart: Bool = false,
         lose: (SyntheticFrameSource) -> Void
     ) throws -> LibraryItem {
         var made: SyntheticFrameSource?
@@ -179,10 +181,15 @@ final class EngineTests: XCTestCase {
         }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
+        if fromTheStart {
+            try lose(XCTUnwrap(made))
+        }
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording })
         RunLoop.current.run(until: Date().addingTimeInterval(1))
-        try lose(XCTUnwrap(made))
+        if !fromTheStart {
+            try lose(XCTUnwrap(made))
+        }
         RunLoop.current.run(until: Date().addingTimeInterval(3))
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
@@ -204,6 +211,12 @@ final class EngineTests: XCTestCase {
     func testSidesThatFallSilentAreReplacedByTheSoundFromAllAround() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let video = try recordLosingSides(.composited) { $0.silenceSides() }
+        try assertEndsAllAround(video.files[0])
+    }
+
+    func testSidesThatNeverDeliverAreReplacedByTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let video = try recordLosingSides(.composited, fromTheStart: true) { $0.silenceSides() }
         try assertEndsAllAround(video.files[0])
     }
 

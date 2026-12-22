@@ -104,8 +104,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var audioPaths: [AudioPath] = []
     private var isAudioSplit = false
     private var audioWanted = false
-    /// Behind `stateLock`: the way each of those two faces, and whether the microphone has both.
-    private var outputSides: [ObjectIdentifier: CameraPosition] = [:]
+    /// Behind `stateLock`: the audio outputs on the session with the way each faces, nil for the one all around, and
+    /// whether the microphone has a front and a back one.
+    private var outputSides: [ObjectIdentifier: CameraPosition?] = [:]
     private var sidePorts = false
     private var observers: [NSObjectProtocol] = []
     private var pressureObservers: [NSKeyValueObservation] = []
@@ -155,10 +156,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         microphone != nil && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
 
+    /// Asked before the first sound is switched on, when the route may still list no input: only another microphone
+    /// speaks against the two. A wrong guess ends in the fallback of the recording.
     var hasSideSounds: Bool {
-        guard hasAudio, stateLock.withLock({ sidePorts }), !hasExternalMicrophone else { return false }
-        // Without any input there is no front and back either.
-        return !AVAudioSession.sharedInstance().currentRoute.inputs.isEmpty
+        guard hasAudio, stateLock.withLock({ sidePorts }) else { return false }
+        return !hasExternalMicrophone
     }
 
     /// AirPods, a headset or a USB microphone: those have no front and back.
@@ -489,14 +491,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// those the sound stays all around.
     private func wireAudio(_ session: AVCaptureSession, split: Bool) {
         guard let input = microphoneInput else { return }
-        // A session that does not run yet may list no input: only another microphone speaks against the two.
-        let split = split && stateLock.withLock { sidePorts } && !hasExternalMicrophone
+        let split = split && hasSideSounds
         guard split != isAudioSplit || audioPaths.isEmpty else { return }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         removeAudio(from: session)
         if split {
-            var sides: [ObjectIdentifier: CameraPosition] = [:]
+            var sides: [ObjectIdentifier: CameraPosition?] = [:]
             for camera in CameraPosition.allCases {
                 let port = audioPort(camera == .back ? .back : .front, of: input)
                 guard let path = addAudio(from: port, to: session) else { break }
@@ -516,6 +517,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let port = audioPort(.unspecified, of: input) ?? input.ports.first { $0.mediaType == .audio }
         if let path = addAudio(from: port, to: session) {
             audioPaths = [path]
+            stateLock.withLock { outputSides = [ObjectIdentifier(path.output): nil] }
         }
     }
 
@@ -1301,7 +1303,9 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
 {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from _: AVCaptureConnection) {
         if output is AVCaptureAudioDataOutput {
-            let side = stateLock.withLock { outputSides[ObjectIdentifier(output)] }
+            // An output that a new wiring replaces delivers until the change is committed: its sound must not count as
+            // the one from all around.
+            guard let side = stateLock.withLock({ outputSides[ObjectIdentifier(output)] }) else { return }
             sink?.receive(AudioSample(buffer: sampleBuffer, side: side))
             return
         }
