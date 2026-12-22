@@ -102,6 +102,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// Tests read it through the queue.
     private(set) var latest: [CameraPosition: CameraFrame] = [:]
     private var recorder: Recorder?
+    /// Entered while a recording that has ended is written and saved.
+    private let writing = DispatchGroup()
     /// Set while a recording with front and back sound can still lose them.
     private var soundWatch: SoundWatch?
     /// The cameras whose frames arrive stabilized, and with that later than they were captured.
@@ -1437,10 +1439,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func finishRecording(reason: StopReason?, then completion: (@Sendable () -> Void)? = nil) {
-        guard let recorder else {
-            completion?()
-            return
+        // Also for a recording stopped just before: the app must not be suspended while it is being written.
+        defer {
+            if let completion {
+                writing.notify(queue: queue, execute: completion)
+            }
         }
+        guard let recorder else { return }
         // An interruption while a stop waits for its last frames does not undo that the user stopped.
         let cause: StopReason? = if reason == .interrupted, let stopping { stopping.reason } else { reason }
         if hasTwoCameras, !stabilized.isEmpty {
@@ -1457,6 +1462,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         reportFaces()
         let library = library
         let position = recorder.setup.position
+        writing.enter()
         recorder.finish(queue: queue) { result in
             Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)
             Diagnostics.shared.log(
@@ -1483,7 +1489,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             if nothing {
                 library.removeIfEmpty(result.directory)
-                completion?()
+                self.writing.leave()
                 self.afterRecording()
                 return
             }
@@ -1497,7 +1503,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 if stopped == nil {
                     self.publish(notice: .saved(inPhotos: saved))
                 }
-                completion?()
+                self.writing.leave()
             }
             self.afterRecording()
         }

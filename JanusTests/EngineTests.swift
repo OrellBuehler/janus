@@ -1054,6 +1054,27 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(library.items().count, 1)
     }
 
+    func testLeavingTheAppWaitsForARecordingThatWasJustStopped() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        let saved = expectation(description: "saved")
+        engine.stopRecording()
+        engine.suspend {
+            XCTAssertFalse(engine.snapshot.isRecording)
+            XCTAssertEqual(engine.snapshot.notice, .saved(inPhotos: false))
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 20)
+    }
+
     func testAnInterruptionEndsAStopThatStillWaits() throws {
         let (engine, library, _) = try stalledStop()
         engine.queue.async { engine.receive(.interrupted("a call")) }
