@@ -35,6 +35,7 @@ enum SoundAnalysis {
             pace: pace
         )
         analysis.lostSides = sidecar.lostSideSoundsEarly(duration: duration)
+        analysis.sidesEnd = sidecar.sideSoundsEnd(duration: duration)
         let took = String(format: "%.1f s in %.1f s", compared, CACurrentMediaTime() - began)
         Diagnostics.shared.log("cuts", "\(pace.rawValue), read \(took): \(analysis.summary)")
         return analysis

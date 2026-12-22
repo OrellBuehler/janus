@@ -20,6 +20,8 @@ public struct SpeakerAnalysis: Hashable, Sendable {
     public var dip: Double?
     /// Front and back sound ended so near the start that there was nothing to compare.
     public var lostSides = false
+    /// Where front and back sound ends before the recording does, in seconds: nothing after it was compared.
+    public var sidesEnd: Double?
 
     public var summary: String {
         func describe(_ side: Side?) -> String {

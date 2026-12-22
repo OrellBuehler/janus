@@ -451,7 +451,8 @@ final class EditorViewController: UIViewController {
         exportButton.isEnabled = false
         keepAwake()
         analysisProgressed(0, run: run)
-        UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
+        // Not the status line: while the sound is read that says so instead.
+        UIAccessibility.post(notification: .announcement, argument: L10n.format("editor.face.analysing", 0))
     }
 
     private func analysisProgressed(_ value: Double, run: Int) {
@@ -757,22 +758,26 @@ final class EditorViewController: UIViewController {
     private func cutsFound(_ speakers: SpeakerAnalysis, pace: CutPace, run: Int, chosenFor: [AutoCut]) {
         guard run == cutRun else { return }
         endCutAnalysis()
-        let cuts = speakers.cuts
-        guard !cuts.isEmpty else {
-            announce(L10n.tr(speakers.lostSides ? "editor.autoCut.lost" : "editor.autoCut.none"))
+        guard !speakers.cuts.isEmpty else {
+            let result = L10n.tr(speakers.lostSides ? "editor.autoCut.lost" : "editor.autoCut.none")
+            announce(statusLine(result, soundEndNote(speakers), outcome))
             return
         }
-        // Pictures swapped while the sound was read: what was agreed to does not cover those.
+        // Pictures swapped while the sound was read were not agreed to. It asks only where there are earlier cuts:
+        // without them the record keeps those swaps, and removing the cuts brings them back.
         if timeline.largePictures == chosenFor {
-            apply(cuts, pace: pace)
+            apply(speakers, pace: pace)
         } else {
             discardingOwnChanges(button: "editor.autoCut.discard.replace") { [weak self] in
-                self?.apply(cuts, pace: pace)
+                self?.apply(speakers, pace: pace)
             }
         }
     }
 
-    private func apply(_ cuts: [AutoCut], pace: CutPace) {
+    private func apply(_ speakers: SpeakerAnalysis, pace: CutPace) {
+        let cuts = speakers.cuts
+        // What a search for faces said while the sound was read, which the refresh forgets.
+        let faces = outcome
         let applied = timeline.cut(cuts, pace: pace, replacing: autoCut)
         timeline = applied.timeline
         autoCut = applied.record
@@ -780,14 +785,22 @@ final class EditorViewController: UIViewController {
         scheduleSave()
         // A stretch side by side has no large picture to change.
         let count = cuts.dropFirst().count(where: { timeline.layout(at: $0.time).pipIndex != nil })
-        announce(count == 1 ? L10n.tr("editor.autoCut.done.one") : L10n.format("editor.autoCut.done", count))
+        let result = count == 1 ? L10n.tr("editor.autoCut.done.one") : L10n.format("editor.autoCut.done", count)
+        announce(statusLine(result, soundEndNote(speakers), faces))
+    }
+
+    /// The cuts stop where front and back sound does.
+    private func soundEndNote(_ speakers: SpeakerAnalysis) -> String? {
+        speakers.sidesEnd
+            .flatMap { timeFormatter.string(from: $0.rounded(.down)) }
+            .map { L10n.format("editor.autoCut.soundEnds", $0) }
     }
 
     private func cutsFailed(_ error: Error, run: Int) {
         guard run == cutRun else { return }
         endCutAnalysis()
         Diagnostics.shared.log("cuts", "failed: \(error)")
-        announce(L10n.tr("editor.autoCut.failed"))
+        announce(statusLine(L10n.tr("editor.autoCut.failed"), outcome))
     }
 
     private func setChoosingSection(_ choosing: Bool) {
@@ -1175,7 +1188,12 @@ final class EditorViewController: UIViewController {
 
     /// What a search for faces came to follows what may have started it, such as the number of cuts.
     private func announceAfter(_ text: String) {
-        announce([outcome, text].compactMap(\.self).joined(separator: " · "))
+        // The searches of the two cameras may come to the same.
+        announce(outcome?.hasSuffix(text) == true ? statusLine(outcome) : statusLine(outcome, text))
+    }
+
+    private func statusLine(_ parts: String?...) -> String {
+        parts.compactMap(\.self).joined(separator: " · ")
     }
 
     private func showUnreadable() {

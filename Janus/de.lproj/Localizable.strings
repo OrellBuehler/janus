@@ -180,6 +180,7 @@
 "editor.autoCut.listening" = "Höre den Ton an… %ld %%";
 "editor.autoCut.done.one" = "1 Schnitt";
 "editor.autoCut.done" = "%ld Schnitte";
+"editor.autoCut.soundEnds" = "Der Ton von vorne und hinten endet bei %@.";
 "editor.autoCut.none" = "Der Ton zeigt keinen klaren Sprecherwechsel.";
 "editor.autoCut.lost" = "Der Ton von vorne und hinten ging früh in der Aufnahme verloren.";
 "editor.autoCut.failed" = "Der Ton konnte nicht gelesen werden.";

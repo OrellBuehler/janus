@@ -162,6 +162,14 @@ public extension Sidecar {
         soundSharedFrom.map { $0 < min(10, duration / 2) } ?? false
     }
 
+    /// Where front and back sound ends early enough to stop the cuts, but not so early that there are none.
+    func sideSoundsEnd(duration: Double) -> Double? {
+        guard let end = soundSharedFrom, !lostSideSoundsEarly(duration: duration),
+              end < duration - SpeakerDetector.tail
+        else { return nil }
+        return end
+    }
+
     func autoCutBlocker(isVideo: Bool, timeline: LayoutTimeline) -> AutoCutBlocker? {
         if !isVideo { return .photo }
         if files.isOneFile || secondSource == .same { return .oneCamera }

@@ -180,6 +180,7 @@
 "editor.autoCut.listening" = "Listening to the sound… %ld %%";
 "editor.autoCut.done.one" = "1 cut";
 "editor.autoCut.done" = "%ld cuts";
+"editor.autoCut.soundEnds" = "Front and back sound ends at %@.";
 "editor.autoCut.none" = "No clear change of speaker in the sound.";
 "editor.autoCut.lost" = "Front and back sound was lost early in this recording.";
 "editor.autoCut.failed" = "The sound could not be read.";

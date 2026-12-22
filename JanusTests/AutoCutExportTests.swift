@@ -101,6 +101,7 @@ final class AutoCutExportTests: XCTestCase {
 
         let analysis = try await SoundAnalysis.analyze(sidecar: sidecar, directory: directory, pace: .lively)
         XCTAssertEqual(analysis.cuts.map(\.large), [.back, .front, .back], analysis.summary)
+        XCTAssertNil(analysis.sidesEnd)
         for (cut, time) in zip(analysis.cuts, [0, 1.8, 3.8]) {
             XCTAssertEqual(cut.time, time, accuracy: 0.2, analysis.summary)
         }
@@ -134,10 +135,12 @@ final class AutoCutExportTests: XCTestCase {
         let until = try await SoundAnalysis.analyze(sidecar: lost, directory: directory, pace: .lively)
         XCTAssertEqual(until.cuts.map(\.large), [.back, .front], until.summary)
         XCTAssertFalse(until.lostSides)
+        XCTAssertEqual(until.sidesEnd, 3.9)
         lost.soundSharedFrom = 1
         let early = try await SoundAnalysis.analyze(sidecar: lost, directory: directory, pace: .lively)
         XCTAssertEqual(early.cuts, [], early.summary)
         XCTAssertTrue(early.lostSides)
+        XCTAssertNil(early.sidesEnd)
     }
 
     func testACutRecordingShowsTheFaceOfWhicheverCameraIsSmall() async throws {

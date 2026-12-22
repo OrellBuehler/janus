@@ -277,6 +277,17 @@ struct AutoCutSidecarTests {
         #expect(!lost.lostSideSoundsEarly(duration: 600))
     }
 
+    @Test func soundLostLaterEndsTheCutsThere() {
+        var lost = sidecar()
+        #expect(lost.sideSoundsEnd(duration: 60) == nil)
+        lost.soundSharedFrom = 42
+        #expect(lost.sideSoundsEnd(duration: 60) == 42)
+        // No cut comes in the last second anyway.
+        #expect(lost.sideSoundsEnd(duration: 42.5) == nil)
+        lost.soundSharedFrom = 2
+        #expect(lost.sideSoundsEnd(duration: 60) == nil)
+    }
+
     @Test func cutsNeedAVideoWithFrontAndBackSoundInPictureInPicture() {
         let inPiP = LayoutTimeline(pip())
         let split = LayoutTimeline(.preset(.sideBySide, primary: .back, canvasAspect: portraitAspect))
