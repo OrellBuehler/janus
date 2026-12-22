@@ -145,6 +145,9 @@ public struct SoundStream: Sendable {
 /// Front and back sound into one track. The blocks of both arrive on their own; a side that does not keep up is not
 /// waited for longer than `wait`, its place stays silent. What comes out has no holes and never clips.
 public struct SoundMixer: Sendable {
+    /// The most that waits for a writer that refuses, in samples.
+    static let backlog = 5 * SoundBlock.longest
+
     private struct Side {
         var track = SoundTrack()
         var blocks: [SoundBlock] = []
@@ -223,6 +226,25 @@ public struct SoundMixer: Sendable {
         return mix(from: from, to: sides.values.compactMap(\.track.end).max() ?? from)
     }
 
+    /// Hands `take` what can be mixed now. A piece it refuses stays and comes again, so that what follows does not move
+    /// forward; only once more than `backlog` waits behind it, it is given up.
+    public mutating func drain(take: (SoundBlock) -> Bool) {
+        var after = self
+        while let block = after.drain() {
+            guard take(block) || after.waiting > Self.backlog else { return }
+            self = after
+        }
+    }
+
+    /// The same for everything that is left: at the end, or before `takeOver`.
+    public mutating func finish(take: (SoundBlock) -> Bool) {
+        var after = self
+        while let block = after.finish() {
+            guard take(block) else { return }
+            self = after
+        }
+    }
+
     /// Sides that stopped before the recording did are missed until `end`. Call after the last `finish`.
     public mutating func miss(until end: Int) {
         let mixed = position ?? origin
@@ -234,6 +256,12 @@ public struct SoundMixer: Sendable {
 
     private var heard: [CameraPosition] {
         isTakenOver ? [.back] : CameraPosition.allCases
+    }
+
+    /// What has arrived and is not mixed yet, in samples.
+    private var waiting: Int {
+        let mixed = position ?? origin
+        return (heard.compactMap { sides[$0]?.track.end }.max() ?? mixed) - mixed
     }
 
     private var next: Int? {

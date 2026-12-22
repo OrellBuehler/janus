@@ -288,18 +288,19 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     private func mix(_ sound: CMSampleBuffer, side: CameraPosition) {
         if mixdown?.add(sound, side: side) == true {
-            while let mixed = mixdown?.drain() {
-                writer.append(audio: mixed)
-            }
+            mixdown?.drain { write($0) }
         } else if side == .back {
             writer.append(audio: sound)
         }
     }
 
     private func writeRest() {
-        while let mixed = mixdown?.finish() {
-            writer.append(audio: mixed)
-        }
+        mixdown?.finish { write($0) }
+    }
+
+    /// False while the writer cannot take more: the mixer then keeps the piece.
+    private func write(_ mixed: CMSampleBuffer) -> Bool {
+        writer.isAudioReady && writer.append(audio: mixed)
     }
 
     func record(_ layout: LayoutState, at time: CMTime) {

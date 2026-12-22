@@ -284,6 +284,70 @@ struct SoundMixerTests {
         #expect(recording.mixer.stats(of: .front).gaps == 0)
     }
 
+    @Test func aRefusedPieceIsMixedAgain() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        func add(at position: Int) {
+            for side in CameraPosition.allCases {
+                mixer.add(constant(0.5, 1024), at: position, side: side)
+            }
+        }
+        add(at: 0)
+        var offered = 0
+        mixer.drain { _ in
+            offered += 1
+            return false
+        }
+        #expect(offered == 1)
+        #expect(mixer.position == nil)
+        add(at: 1024)
+        var taken: [SoundBlock] = []
+        mixer.drain { block in
+            taken.append(block)
+            return true
+        }
+        #expect(taken.map(\.start) == [0])
+        #expect(taken.first?.samples.count == 2048)
+        #expect(mixer.stats(of: .back).gaps == 0)
+
+        add(at: 2048)
+        mixer.finish { _ in false }
+        #expect(mixer.position == 2048)
+        var rest = 0
+        mixer.finish { block in
+            rest += block.samples.count
+            return true
+        }
+        #expect(rest == 1024)
+    }
+
+    @Test func aWriterThatRefusesForLongLosesTheOldest() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        for second in 0 ..< 20 {
+            for side in CameraPosition.allCases {
+                mixer.add(constant(0.5, rate), at: second * rate, side: side)
+            }
+            mixer.drain { _ in false }
+        }
+        var taken: [SoundBlock] = []
+        mixer.drain { block in
+            taken.append(block)
+            return true
+        }
+        // Five seconds wait behind the piece that is offered; what is older is gone.
+        #expect(taken.first?.start == rate * 14)
+        #expect(taken.last?.end == rate * 20)
+    }
+
+    @Test func theSoundFromAllAroundCanTakeOverBeforeASideWasHeard() {
+        var recording = Recording()
+        recording.mixer.takeOver()
+        recording.add(0.6, 4800, at: rate * 2, side: .back)
+        recording.finish()
+        #expect(recording.start == rate * 2)
+        #expect(recording.mixed.count == 4800)
+        #expect(recording.mixed.allSatisfy { isClose($0, 0.6) })
+    }
+
     /// Two minutes of a microphone at 44.1 kHz: no sample of the mix is silence and none is thrown away.
     @Test(arguments: [940, 1024, 4096])
     func twoMicrophonesAtAnotherRateLoseNothing(frames: Int) {

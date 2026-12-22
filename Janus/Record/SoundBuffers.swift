@@ -174,6 +174,22 @@ struct SoundMixdown {
         mixer.finish().flatMap(SoundBuffers.make)
     }
 
+    /// Offers `write` what can be mixed now. A piece it refuses comes again.
+    mutating func drain(write: (CMSampleBuffer) -> Bool) {
+        mixer.drain { block in
+            guard let buffer = SoundBuffers.make(block) else { return false }
+            return write(buffer)
+        }
+    }
+
+    /// The same for everything that is left.
+    mutating func finish(write: (CMSampleBuffer) -> Bool) {
+        mixer.finish { block in
+            guard let buffer = SoundBuffers.make(block) else { return false }
+            return write(buffer)
+        }
+    }
+
     mutating func miss(until time: CMTime) {
         mixer.miss(until: SoundBlock.position(at: time.seconds))
     }
