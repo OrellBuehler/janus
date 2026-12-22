@@ -603,6 +603,74 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
     }
 
+    /// Records two files until the timer shows `length` and opens them in the editor.
+    private func recordAndEdit(_ app: XCUIApplication, length: String) {
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("720p") })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        let timer = app.descendants(matching: .any)["capture.timer"].firstMatch
+        XCTAssertTrue(waitForValue(timer, timeout: 60) { $0 >= length })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["editor.canvas"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testAutomaticCutsFollowWhoeverSpeaks() {
+        // The synthetic speakers take turns of two seconds, with 1.6 s of talking: too short for calm cuts.
+        let app = launch(["-saveMode", "twoFiles", "-sound", "frontAndBack", "-voices", "-resolution", "hd720"])
+        recordAndEdit(app, length: "00:09")
+        let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
+        let status = app.staticTexts["editor.status"]
+        let autoCut = app.buttons["editor.autoCut"]
+        XCTAssertTrue(waitForValue(canvas) { $0.hasPrefix("pip,") && $0.hasSuffix(",1") })
+        func choose(_ item: String) {
+            XCTAssertTrue(waitForValue(canvas) { _ in autoCut.isEnabled })
+            autoCut.tap()
+            let button = app.buttons["editor.autoCut.\(item)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            button.tap()
+        }
+
+        choose("calm")
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0 == "No clear change of speaker in the sound." })
+        XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",1") })
+
+        choose("lively")
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0.contains("cut") })
+        XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
+        XCTAssertTrue(waitForValue(autoCut) { $0 == "Lively" })
+
+        let large = (canvas.value as? String)?.split(separator: ",").dropFirst().first.map(String.init) ?? ""
+        canvas.doubleTap()
+        XCTAssertTrue(waitForValue(canvas) { !$0.contains(",\(large),") })
+        choose("normal")
+        // The swap made by hand is not thrown away without asking.
+        let replace = app.alerts.buttons["Replace"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 10))
+        replace.tap()
+        XCTAssertTrue(waitForValue(autoCut, timeout: 60) { $0 == "Normal" })
+
+        choose("remove")
+        XCTAssertTrue(waitForValue(canvas) { $0 == "pip,back,1" })
+    }
+
+    func testAutomaticCutsSayWhyARecordingCannotHaveThem() {
+        let app = launch(["-saveMode", "twoFiles", "-resolution", "hd720"])
+        recordAndEdit(app, length: "00:01")
+        let autoCut = app.buttons["editor.autoCut"]
+        XCTAssertTrue(waitForValue(autoCut) { $0.hasPrefix("Needs front and back sound.") })
+        autoCut.tap()
+        let lively = app.buttons["editor.autoCut.lively"]
+        XCTAssertTrue(lively.waitForExistence(timeout: 10))
+        XCTAssertFalse(lively.isEnabled)
+    }
+
     func testTwoFilePhotoIsEditedAndExported() {
         let app = launch(["-saveMode", "twoFiles"])
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })

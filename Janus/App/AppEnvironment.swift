@@ -47,7 +47,12 @@ enum AppEnvironment {
     static func makeSource(queue: DispatchQueue) -> FrameSource {
         if usesSyntheticCamera {
             let demo = value(after: "-demo").flatMap { DemoPictures(directory: URL(fileURLWithPath: $0)) }
-            return SyntheticFrameSource(queue: queue, demo: demo, audio: value(after: "-sound") != nil)
+            return SyntheticFrameSource(
+                queue: queue,
+                demo: demo,
+                audio: value(after: "-sound") != nil,
+                voices: arguments.contains("-voices")
+            )
         }
         return MultiCamFrameSource(outputQueue: queue)
     }
