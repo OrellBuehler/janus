@@ -1053,6 +1053,48 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(start), 0.25)
     }
 
+    func testAStabilizedRecordingMixesFrontAndBackSoundFromItsStart() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        // The front picture large: its sound is in front from the first moment on.
+        var layout = engine.layout
+        layout.swap()
+        engine.layout = layout
+        record(engine)
+        let sound = try readSound(XCTUnwrap(library.items().first?.files.first))
+        XCTAssertEqual(try TestSound.amplitude(of: .front, in: sound, from: 0.05, to: 0.2), 0.3, accuracy: 0.03)
+        XCTAssertEqual(try TestSound.level(of: .front, in: sound), 0.3, accuracy: 0.03)
+        XCTAssertEqual(try TestSound.level(of: .back, in: sound), 0.075, accuracy: 0.02)
+    }
+
+    func testAStabilizedRecordingInTwoFilesKeepsOneSideInEach() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let back = try readSound(video.files[0])
+        let front = try readSound(video.files[1])
+        XCTAssertEqual(try TestSound.level(of: .back, in: back), 0.3, accuracy: 0.03)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: back), 0.02)
+        XCTAssertEqual(try TestSound.level(of: .front, in: front), 0.3, accuracy: 0.03)
+        XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertTrue(sidecar.hasSideSounds)
+    }
+
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {
         let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
         return engine.queue.sync { source.exposures }
@@ -1208,6 +1250,25 @@ final class EngineTests: XCTestCase {
         let photo = try savedPhoto(source: box.make, location: FixedLocation()) { $0.location = true }
         XCTAssertEqual(box.source?.requestedPosition?.latitude, 47.3769)
         try assertPlace(of: XCTUnwrap(photo.primaryFile))
+    }
+
+    func testAPhotoThatWaitsForALensKeepsThePlaceOfThePress() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let location = MovingLocation()
+        let (engine, _) = try makeEngine(source: box.make, location: location) { $0.location = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.capturePhoto()
+        engine.queue.sync {
+            location.latitude = 10
+            source.answer()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(engine.queue.sync { source.requestedPosition?.latitude }, 47)
     }
 
     private func recordWithPlace() throws -> (CaptureEngine, Library) {
@@ -1563,6 +1624,25 @@ final class EngineTests: XCTestCase {
         let closer = try TestBuffers.color(in: buffer, x: 0.1, y: 0.5)
         XCTAssertGreaterThan(closer.blue, wide.blue + 0.05)
     }
+}
+
+/// A place that changes when the test says so.
+private final class MovingLocation: LocationProvider, @unchecked Sendable {
+    var latitude = 47.0
+
+    var lastPosition: Position? {
+        Position(latitude: latitude, longitude: 8.5, accuracy: 5, time: Date())
+    }
+
+    @MainActor var isDenied: Bool {
+        false
+    }
+
+    @MainActor func requestAccess() async -> Bool {
+        true
+    }
+
+    @MainActor func setRunning(_: Bool) {}
 }
 
 private final class SourceBox: @unchecked Sendable {
