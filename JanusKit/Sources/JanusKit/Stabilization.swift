@@ -1,18 +1,18 @@
-/// Second cameras whose frames arrive too far apart from the back camera's to run stabilized with it, from a frame
+/// Second cameras whose frames arrive too far apart from those of a back lens to run stabilized with it, from a frame
 /// rate of the recording on: the same delay is more frames at a higher rate.
 public struct UnpairableCameras: Codable, Hashable, Sendable {
-    private var lowestRates: [SecondSource: Int] = [:]
+    private var lowestRates: [Lens: [SecondSource: Int]] = [:]
 
     public init() {}
 
-    public func includes(_ second: SecondSource, at frameRate: Int) -> Bool {
-        lowestRates[second].map { frameRate >= $0 } ?? false
+    public func includes(_ second: SecondSource, lens: Lens, at frameRate: Int) -> Bool {
+        lowestRates[lens]?[second].map { frameRate >= $0 } ?? false
     }
 
     /// False when that was known already.
-    public mutating func insert(_ second: SecondSource, at frameRate: Int) -> Bool {
-        guard !includes(second, at: frameRate) else { return false }
-        lowestRates[second] = frameRate
+    public mutating func insert(_ second: SecondSource, lens: Lens, at frameRate: Int) -> Bool {
+        guard !includes(second, lens: lens, at: frameRate) else { return false }
+        lowestRates[lens, default: [:]][second] = frameRate
         return true
     }
 }

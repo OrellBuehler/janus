@@ -922,14 +922,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let recording = cappedRate ?? active.rung.frameRate
         guard let frames = delays.framesApart(running: running, recording: recording), !pairing.bridges(frames)
         else { return }
-        if unpairable.insert(second, at: recording) {
+        if unpairable.insert(second, lens: runningLens, at: recording) {
             CapabilityCache.save(unpairable: unpairable)
             publish { $0.stabilizationUnavailable = true }
             announceStabilization()
             Diagnostics.shared.log(
                 "stabilization",
-                "off with \(second.rawValue) from \(recording) fps, \(frames) frames apart, "
-                    + "arrival delay \(arrivalDelays)"
+                "off with \(runningLens.rawValue) and \(second.rawValue) from \(recording) fps, "
+                    + "\(frames) frames apart, arrival delay \(arrivalDelays)"
             )
         }
         if recorder == nil, !photoPending {

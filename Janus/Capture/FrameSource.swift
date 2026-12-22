@@ -95,7 +95,7 @@ struct SourceRequest {
     var unpairable = UnpairableCameras()
 
     func stabilizes(_ candidate: Candidate) -> Bool {
-        stabilization && !(mode == .dual && unpairable.includes(second, at: candidate.rung.frameRate))
+        stabilization && !(mode == .dual && unpairable.includes(second, lens: lens, at: candidate.rung.frameRate))
     }
 }
 
