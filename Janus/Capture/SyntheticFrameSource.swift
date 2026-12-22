@@ -193,6 +193,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private let voices: Bool
     private let longSide: Int
     private let shortSide: Int
+    private var pool: PixelBufferPool?
 
     var hasSideSounds: Bool {
         hasAudio
@@ -479,7 +480,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 deliver(CameraFrame(camera: camera, buffer: picture, time: time), to: sink)
                 continue
             }
-            guard let buffer = PixelBuffers.make(width: width, height: height, range: range) else { continue }
+            guard let buffer = nextBuffer(range: range) else { continue }
             SyntheticPattern.fill(
                 buffer,
                 camera: camera,
@@ -490,6 +491,14 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             )
             deliver(CameraFrame(camera: camera, buffer: buffer, time: time), to: sink)
         }
+    }
+
+    /// Pictures are used again as those of a real camera are.
+    private func nextBuffer(range: DynamicRange) -> CVPixelBuffer? {
+        if pool?.range != range {
+            pool = PixelBufferPool(canvas: Canvas(width: longSide, height: shortSide), range: range)
+        }
+        return pool?.next()
     }
 
     /// A stabilized camera hands its frames out late, with the time they were captured at.
