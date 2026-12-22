@@ -146,6 +146,11 @@ struct SoundMixdown {
         mixer.change(to: levels, at: time.seconds)
     }
 
+    /// Keeps what follows `time` back until a later picture is in, or the end.
+    mutating func hold(after time: CMTime) {
+        mixer.limit = SoundBlock.position(at: time.seconds)
+    }
+
     /// False when the buffer cannot be read.
     @discardableResult
     mutating func add(_ buffer: CMSampleBuffer, side: CameraPosition) -> Bool {

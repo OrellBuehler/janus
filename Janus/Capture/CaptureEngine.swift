@@ -1383,6 +1383,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 quality: settings.videoQuality,
                 sound: sound.source
             )
+            setup.picturesAreLate = !stabilized.isEmpty
             setup.position = currentPosition(for: "recording")
             if setup.audio {
                 source.setAudio(setup.sound)

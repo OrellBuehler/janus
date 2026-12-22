@@ -188,6 +188,8 @@ public struct SoundStream: Sendable {
 public struct SoundMixer: Sendable {
     /// The most that waits for a writer that refuses, in samples.
     static let backlog = 5 * SoundBlock.longest
+    /// The most the latest sound waits for a picture, in samples.
+    static let longestHold = 2 * SoundBlock.longest
 
     private struct Side {
         var track = SoundTrack()
@@ -196,6 +198,9 @@ public struct SoundMixer: Sendable {
         var isClosed = false
     }
 
+    /// `drain` mixes no further than this, for pictures that come after their sound: what such a picture says about
+    /// the levels still finds its sound unmixed. Pictures that stop coming hold it back for `longestHold` at most.
+    public var limit: Int?
     public private(set) var curve: SoundCurve
     /// Where the mix continues; nil until it has started.
     public private(set) var position: Int?
@@ -263,7 +268,11 @@ public struct SoundMixer: Sendable {
         guard let from = next else { return nil }
         let latest = latest(from)
         let waited = sides.values.filter { !$0.isClosed }.map { $0.track.end ?? from }.min() ?? latest
-        return mix(from: from, to: max(waited, latest - wait))
+        var end = max(waited, latest - wait)
+        if let limit {
+            end = min(end, max(limit, latest - Self.longestHold))
+        }
+        return mix(from: from, to: end)
     }
 
     /// The next piece of everything that is left, at the end of a recording.

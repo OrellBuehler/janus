@@ -26,6 +26,8 @@ struct RecordingSetup {
     var second = SecondSource.front
     var quality = VideoQuality.standard
     var sound = SoundSource.everything
+    /// Stabilized pictures arrive after their sound.
+    var picturesAreLate = false
     /// Where the recording starts, written into its files.
     var position: Position?
 }
@@ -335,6 +337,14 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         }
         if setup.sound == .frontAndBack {
             mixdown = SoundMixdown(curve: SoundCurve(levels), start: time)
+            holdSound(after: time)
+        }
+    }
+
+    /// A picture that is still to come may change the levels for sound that is here already.
+    private func holdSound(after time: CMTime) {
+        if setup.picturesAreLate {
+            mixdown?.hold(after: time)
         }
     }
 
@@ -383,6 +393,7 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     func record(_ layout: LayoutState, at time: CMTime) {
         levels = SoundLevels(.follow, layout: layout)
         mixdown?.change(to: levels, at: time)
+        holdSound(after: time)
         // Pictures keep coming when sound may not: what waits for the writer is offered with each.
         writeMix()
     }

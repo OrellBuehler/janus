@@ -400,6 +400,51 @@ struct SoundMixerTests {
         #expect(recording.mixed.allSatisfy { isClose($0, 0.6) })
     }
 
+    /// Stabilized pictures come after their sound, here by half a second, and the swap shows in the one of 0.5 s.
+    @Test func aSwapIsHeardWhereItsLatePictureShowsIt() {
+        var recording = Recording()
+        recording.mixer.limit = 0
+        recording.run(0 ..< rate)
+        #expect(recording.mixed.isEmpty)
+        recording.mixer.change(to: swapped, at: 0.5)
+        recording.mixer.limit = rate / 2
+        recording.run(rate ..< rate + 1024)
+        #expect(recording.mixed.count == rate / 2)
+        recording.finish()
+        #expect(recording.mixed.count == rate + 1024)
+        #expect(recording.mixed[..<(rate / 2)].allSatisfy { isClose($0, 0.45) })
+        #expect(isClose(recording.mixed[rate * 65 / 100], 0.375, tolerance: 1e-3))
+        #expect(recording.mixed[(rate * 8 / 10)...].allSatisfy { isClose($0, 0.3) })
+    }
+
+    @Test func picturesThatStopComingHoldTheSoundBackForTwoSecondsOnly() {
+        var recording = Recording()
+        recording.mixer.limit = 0
+        recording.run(0 ..< 5 * rate)
+        #expect(recording.mixed.count == 3 * rate)
+        recording.finish()
+        #expect(recording.mixed.count == 5 * rate)
+        #expect(recording.mixer.stats(of: .back).gaps == 0)
+    }
+
+    @Test func soundThatIsHeldBackForPicturesStillGivesWayToTheBacklog() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        mixer.limit = 0
+        for second in 0 ..< 20 {
+            for side in CameraPosition.allCases {
+                mixer.add(constant(0.5, rate), at: second * rate, side: side)
+            }
+            mixer.drain { _ in false }
+        }
+        var taken: [SoundBlock] = []
+        mixer.drain { block in
+            taken.append(block)
+            return true
+        }
+        #expect(taken.first?.start == rate * 14)
+        #expect(taken.last?.end == rate * 18)
+    }
+
     /// Two minutes of a microphone at 44.1 kHz: no sample of the mix is silence and none is thrown away.
     @Test(arguments: [940, 1024, 4096])
     func twoMicrophonesAtAnotherRateLoseNothing(frames: Int) {

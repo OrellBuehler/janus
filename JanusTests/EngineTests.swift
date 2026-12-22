@@ -1159,6 +1159,63 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(sidecar.hasSideSounds)
     }
 
+    func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        source.stabilizationDelay = 20
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 1)
+        var layout = engine.layout
+        layout.swap()
+        engine.layout = layout
+        waitForPictures(engine, source, after: 1)
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
+        let url = try XCTUnwrap(library.items().first?.files.first)
+        let picture = try await firstFrontPicture(in: url)
+        let seen = try XCTUnwrap(picture)
+        let sound = try await TestSound.read(url)
+        func level(_ side: CameraPosition, at time: Double) throws -> Double {
+            try TestSound.amplitude(of: side, in: sound, from: time, to: time + 0.02)
+        }
+        let times = stride(from: 0.1, to: Double(sound.count) / SoundBlock.sampleRate - 0.02, by: 0.01)
+        let heard = try times.first {
+            let front = try level(.front, at: $0)
+            let back = try level(.back, at: $0)
+            return front > 0.1 && front > back
+        }
+        // Half way through the fade both are as loud.
+        XCTAssertEqual(try XCTUnwrap(heard) - seen, SoundCurve.fade / 2, accuracy: 0.15)
+    }
+
+    /// When the middle of the picture first shows the front camera, whose pattern is the reddish one.
+    private func firstFrontPicture(in url: URL) async throws -> Double? {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let reader = try AVAssetReader(asset: asset)
+        let output = try AVAssetReaderTrackOutput(track: XCTUnwrap(tracks.first), outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
+        ])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let color = try TestBuffers.color(in: buffer, x: 0.5, y: 0.5)
+            if color.red > color.blue {
+                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            }
+        }
+        return nil
+    }
+
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {
         let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
         return engine.queue.sync { source.exposures }
