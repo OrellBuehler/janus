@@ -21,6 +21,7 @@ final class EngineTests: XCTestCase {
         location: LocationProvider? = nil,
         drainTimeout: TimeInterval = 1.5,
         keepsCache: Bool = false,
+        pictures: Int = SyntheticFrameSource.testPictures,
         _ change: (inout AppSettings) -> Void
     ) throws -> (CaptureEngine, Library) {
         let store = try store ?? makeStore()
@@ -34,8 +35,11 @@ final class EngineTests: XCTestCase {
         if !keepsCache {
             CapabilityCache.clear()
         }
+        let made = source?(queue) ?? SyntheticFrameSource(queue: queue)
+        // Whatever the format says: at more, the encoders of a simulator hold up the pipeline queue for seconds.
+        made.syntheticCameras?.mostPictures = pictures
         let engine = CaptureEngine(
-            source: source?(queue) ?? SyntheticFrameSource(queue: queue),
+            source: made,
             queue: queue,
             library: library,
             store: store,
@@ -125,7 +129,8 @@ final class EngineTests: XCTestCase {
     private func record(_ engine: CaptureEngine, seconds: TimeInterval = 1.5) {
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
-        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+        guard let cameras = engine.source.syntheticCameras else { return XCTFail("no synthetic cameras") }
+        waitForPictures(engine, cameras, after: seconds, of: engine.snapshot.shownTwice ?? .back)
         engine.stopRecording()
         assertSaved(engine)
     }
@@ -187,9 +192,9 @@ final class EngineTests: XCTestCase {
         }
     }
 
-    /// The "sound" and "record" lines of the diagnostics since `start`, with when each was written.
+    /// The "sound", "record" and "photo" lines of the diagnostics since `start`, with when each was written.
     private func soundLog(since start: Date) -> String {
-        let categories: Set = ["sound", "record"]
+        let categories: Set = ["sound", "record", "photo"]
         let events = Diagnostics.shared.events.filter { $0.time >= start && categories.contains($0.category) }
         let lines = events.map { event -> String in
             let seconds = String(format: "+%.2f s", event.time.timeIntervalSince(start))
@@ -239,11 +244,11 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine, timeout: 30) { $0.isRecording }, soundLog(since: start))
         if !fromTheStart {
             XCTAssertTrue(waitForLog(since: start, "back buffers", "front buffers"), soundLog(since: start))
-            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            try waitForPictures(engine, XCTUnwrap(made), after: 1)
             try lose(XCTUnwrap(made))
         }
         XCTAssertTrue(waitForLog(since: start, "front and back lost"), soundLog(since: start))
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        try waitForPictures(engine, XCTUnwrap(made), after: 2)
         engine.stopRecording()
         XCTAssertTrue(
             wait(engine, timeout: 30) { !$0.isRecording && $0.notice == .saved(inPhotos: false) },
@@ -528,7 +533,7 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.isRecording })
         XCTAssertNil(engine.snapshot.previewRung)
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd720, 60))
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 1)
         engine.stopRecording()
         assertSaved(engine)
         XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
@@ -865,7 +870,7 @@ final class EngineTests: XCTestCase {
             $0.stabilizationSupport = [.back]
             $0.stabilizationDelay = 12
         }
-        let (engine, _) = try makeEngine(source: source, store: store) { $0.stabilization = true }
+        let (engine, _) = try makeEngine(source: source, store: store, pictures: .max) { $0.stabilization = true }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
@@ -876,7 +881,9 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(try stabilized(engine), [])
         engine.suspend()
 
-        let (restarted, _) = try makeEngine(source: source, keepsCache: true) { $0.stabilization = true }
+        let (restarted, _) = try makeEngine(source: source, keepsCache: true, pictures: .max) {
+            $0.stabilization = true
+        }
         restarted.start()
         XCTAssertTrue(wait(restarted) { $0.isReady })
         XCTAssertEqual(try stabilized(restarted), [])
@@ -889,7 +896,7 @@ final class EngineTests: XCTestCase {
             $0.stabilizationSupport = [.back]
             $0.stabilizationDelay = 5
         }
-        let (engine, _) = try makeEngine(source: source, store: store) {
+        let (engine, _) = try makeEngine(source: source, store: store, pictures: .max) {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
             $0.stabilization = true
@@ -1004,10 +1011,19 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(isMeasured())
     }
 
-    /// Waits until frames captured this long from now have reached the engine.
-    private func waitForPictures(_ engine: CaptureEngine, _ source: SyntheticFrameSource, after seconds: Double) {
+    /// Waits until frames captured this long from now have reached the engine: a recording has that much of pictures
+    /// and sound then, however long the simulator takes for it.
+    private func waitForPictures(
+        _ engine: CaptureEngine,
+        _ source: SyntheticFrameSource,
+        after seconds: Double,
+        of camera: CameraPosition = .back
+    ) {
         let target = engine.source.now.seconds + seconds
-        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.delivered[.back]?.seconds ?? 0 } > target })
+        XCTAssertTrue(
+            wait(engine, timeout: 60) { _ in engine.queue.sync { source.delivered[camera]?.seconds ?? 0 } > target },
+            soundLog(since: began)
+        )
     }
 
     /// A stabilized recording with pictures in it, stopped while the cameras stall: the last frames from before
@@ -1085,7 +1101,7 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.isReady })
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording })
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 1)
         let saved = expectation(description: "saved")
         engine.stopRecording()
         engine.suspend {
@@ -1141,7 +1157,7 @@ final class EngineTests: XCTestCase {
     private func recordStabilized() throws -> (CaptureEngine, Library) {
         let (engine, library) = try makeEngine(source: { queue in
             let source = MicrophoneSource(queue: queue)
-            source.cameras.stabilizationDelay = 15
+            source.cameras.stabilizationDelay = 8
             return source
         }, drainTimeout: 60) {
             $0.dual.resolution = .hd720
@@ -1237,7 +1253,7 @@ final class EngineTests: XCTestCase {
             $0.stabilization = true
         }
         let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
-        source.stabilizationDelay = 10
+        source.stabilizationDelay = 5
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         engine.startRecording()
@@ -1386,7 +1402,7 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.notice == .thermalFrameRateLowered })
         XCTAssertEqual(rate(), 30)
         engine.queue.async { engine.receive(.thermal(.fair)) }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        waitForPictures(engine, source, after: 0.5)
         XCTAssertEqual(rate(), 30)
         engine.stopRecording()
         assertSaved(engine)
@@ -1563,6 +1579,8 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1 })
         XCTAssertEqual(mainLens(engine), .wide)
 
+        // Without a picture nothing would be saved.
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 0.2)
         engine.stopRecording()
         assertSaved(engine)
         engine.setZoom(0.5, of: .back, settles: true)
@@ -1757,7 +1775,11 @@ final class EngineTests: XCTestCase {
         engine.queue.sync { source.answer() }
         XCTAssertTrue(wait(engine) { $0.isRecording && $0.zoom[.back]?.running == .wide })
         XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] } == 2 })
-        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        // Composing the photo in software takes a while on a busy machine.
+        XCTAssertTrue(
+            wait(engine, timeout: 60) { $0.notice == .photoSaved(inPhotos: false) },
+            "\(String(describing: engine.snapshot.notice))\n\(soundLog(since: began))"
+        )
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording })
     }
@@ -1804,7 +1826,7 @@ final class EngineTests: XCTestCase {
         }
         XCTAssertTrue(wait(engine) { $0.isRecording })
         XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .ultraWide)
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 1.5)
         engine.stopRecording()
         assertSaved(engine)
         let video = try XCTUnwrap(library.items().first)

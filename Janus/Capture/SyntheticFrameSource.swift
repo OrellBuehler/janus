@@ -163,6 +163,9 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     var stabilizationSupport: Set<CameraPosition> = [.back, .front]
     var stabilizationSurcharge = 0.0
     var stabilizationDelay = 3
+    /// How many pictures a second the cameras deliver at most, whatever their format says: a simulator composes and
+    /// encodes them in software. For tests to set before the cameras start.
+    var mostPictures: Int
     private(set) var stabilized: Set<CameraPosition> = []
     private var held: [CameraPosition: [CameraFrame]] = [:]
     private var silent: Set<CameraPosition> = []
@@ -188,8 +191,6 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var sidesAreSilent = false
     private let demo: DemoPictures?
     private let voices: Bool
-    /// A second. Composing and encoding more of them in software starves the simulator while a UI test drives it.
-    private let mostPictures: Int
     private let longSide: Int
     private let shortSide: Int
 
@@ -197,12 +198,18 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         hasAudio
     }
 
-    init(queue: DispatchQueue, demo: DemoPictures? = nil, audio: Bool = false, voices: Bool = false) {
+    init(
+        queue: DispatchQueue,
+        demo: DemoPictures? = nil,
+        audio: Bool = false,
+        voices: Bool = false,
+        mostPictures: Int = .max
+    ) {
         self.queue = queue
         self.demo = demo
         self.voices = voices
         hasAudio = audio
-        mostPictures = demo != nil ? DemoPictures.frameRate : AppEnvironment.isUITest ? 15 : .max
+        self.mostPictures = demo == nil ? mostPictures : min(mostPictures, DemoPictures.frameRate)
         longSide = demo == nil ? 640 : DemoPictures.longSide
         shortSide = demo == nil ? 360 : DemoPictures.shortSide
     }
@@ -344,8 +351,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             self.baseRate = running.candidate.pair.frameRate
             self.currentFrameRate = running.candidate.pair.frameRate
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            let rate = min(running.candidate.pair.frameRate, self.mostPictures)
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(rate))
+            timer.schedule(deadline: .now(), repeating: self.period(at: running.candidate.pair.frameRate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
@@ -359,8 +365,13 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             guard let timer = self.timer else { return }
             let target = rate.map { min($0, self.baseRate) } ?? self.baseRate
             self.currentFrameRate = target
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(max(target, 1)))
+            timer.schedule(deadline: .now(), repeating: self.period(at: target))
         }
+    }
+
+    /// From one picture to the next at a rate of the format.
+    private func period(at rate: Int) -> Double {
+        1.0 / Double(max(min(rate, mostPictures), 1))
     }
 
     func setExposures(_ exposures: [CameraPosition: CameraExposure]) {

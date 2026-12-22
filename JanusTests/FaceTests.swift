@@ -187,8 +187,10 @@ final class FaceTests: XCTestCase {
         let library = try Library(root: temporaryDirectory())
         let queue = DispatchQueue(label: "face-tests")
         CapabilityCache.clear()
+        let made = source(queue)
+        made.syntheticCameras?.mostPictures = SyntheticFrameSource.testPictures
         let engine = CaptureEngine(
-            source: source(queue),
+            source: made,
             queue: queue,
             library: library,
             store: store,

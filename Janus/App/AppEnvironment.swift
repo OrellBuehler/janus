@@ -47,11 +47,15 @@ enum AppEnvironment {
     static func makeSource(queue: DispatchQueue) -> FrameSource {
         if usesSyntheticCamera {
             let demo = value(after: "-demo").flatMap { DemoPictures(directory: URL(fileURLWithPath: $0)) }
+            // Composing in software starves the simulator while a UI test drives it. The app that only hosts the
+            // unit tests shows its cameras to nobody, and the tests have engines of their own to run.
+            let mostPictures = isUITest ? 15 : NSClassFromString("XCTestCase") != nil ? 1 : Int.max
             return SyntheticFrameSource(
                 queue: queue,
                 demo: demo,
                 audio: value(after: "-sound") != nil,
-                voices: arguments.contains("-voices")
+                voices: arguments.contains("-voices"),
+                mostPictures: mostPictures
             )
         }
         return MultiCamFrameSource(outputQueue: queue)
