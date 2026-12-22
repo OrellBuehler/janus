@@ -697,16 +697,9 @@ final class SettingsViewController: UITableViewController {
         sender.accessibilityValue = text
         // The table does not reload while a finger is on the slider: only the numbers of this row follow.
         for cell in tableView.visibleCells where sender.isDescendant(of: cell) {
-            let stack = cell.contentView.subviews.first as? UIStackView
-            if var content = cell.contentConfiguration as? UIListContentConfiguration {
-                content.secondaryText = text
-                cell.contentConfiguration = content
-            } else if let list = stack?.arrangedSubviews.first as? UIListContentView,
-                      var content = list.configuration as? UIListContentConfiguration
-            {
-                content.secondaryText = text
-                list.configuration = content
-            }
+            guard var content = cell.contentConfiguration as? UIListContentConfiguration else { continue }
+            content.secondaryText = text
+            cell.contentConfiguration = content
         }
     }
 
@@ -812,24 +805,22 @@ final class SettingsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let row = item(at: indexPath)
         let locked = isLocked(row)
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        let cell = SettingsCell(style: .default, reuseIdentifier: nil)
         let control = makeControl(for: row, locked: locked)
-        // No word of a title is broken for the control beside it: the value, or the control, goes below.
-        let fits = control.map { hasRoom(for: rowTitle(row), beside: $0.bounds.width) } ?? true
-        let menu = control as? UIButton
         // The numbers of the quality row sit below its title: the slider needs the room beside it.
-        var content: UIListContentConfiguration = if row == .videoQuality || (menu != nil && !fits) {
-            .subtitleCell()
-        } else {
-            .valueCell()
+        var content = listContent(for: row, as: row == .videoQuality ? .subtitleCell() : .valueCell())
+        // The button of a menu shows the value.
+        if control is UIButton {
+            content.secondaryText = nil
         }
-        content.text = rowTitle(row)
-        content.secondaryText = menu != nil && fits ? nil : valueText(row)
-        content.image = UIImage(systemName: symbol(row))
+        cell.contentConfiguration = content
+        cell.accessoryView = control
+        if let control {
+            cell.whenCrowded = { [weak self] cell in
+                self?.moveBelow(control, of: row, in: cell)
+            }
+        }
         if locked {
-            content.imageProperties.tintColor = .tertiaryLabel
-            content.textProperties.color = .secondaryLabel
-            content.secondaryTextProperties.color = .tertiaryLabel
             cell.accessibilityTraits.insert(.notEnabled)
         }
         cell.accessibilityIdentifier = identifier(row)
@@ -841,18 +832,48 @@ final class SettingsViewController: UITableViewController {
         if row == .diagnostics {
             cell.accessoryType = .disclosureIndicator
         }
-        if let menu, !fits {
-            // The value stands below the title: the button keeps only its arrows.
+        return cell
+    }
+
+    private func listContent(for row: Row, as style: UIListContentConfiguration) -> UIListContentConfiguration {
+        var content = style
+        content.text = rowTitle(row)
+        content.secondaryText = valueText(row)
+        content.image = UIImage(systemName: symbol(row))
+        if isLocked(row) {
+            content.imageProperties.tintColor = .tertiaryLabel
+            content.textProperties.color = .secondaryLabel
+            content.secondaryTextProperties.color = .tertiaryLabel
+        }
+        return content
+    }
+
+    /// Where the control leaves a word of the title too little room: the value goes below the title, or the control
+    /// does.
+    private func moveBelow(_ control: UIControl, of row: Row, in cell: UITableViewCell) {
+        if let menu = control as? UIButton {
+            // The button keeps only its arrows.
             menu.configuration?.title = nil
             menu.sizeToFit()
+            cell.contentConfiguration = listContent(for: row, as: .subtitleCell())
+            cell.setNeedsLayout()
+            return
         }
-        if let control, menu == nil, !fits {
-            place(content, above: control, in: cell)
-        } else {
-            cell.contentConfiguration = content
-            cell.accessoryView = control
+        guard var content = cell.contentConfiguration as? UIListContentConfiguration else { return }
+        // Room under the text for the control, which moves from the end of the cell into it.
+        let bottom = content.directionalLayoutMargins.bottom
+        content.directionalLayoutMargins.bottom += control.bounds.height + 8
+        cell.contentConfiguration = content
+        cell.accessoryView = nil
+        let view = cell.contentView
+        control.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(control)
+        control.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -bottom).isActive = true
+        control.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor).isActive = true
+        // A switch stays at the end of the row, a slider starts where the title does.
+        if control is UISlider, let title = (view as? UIListContentView)?.textLayoutGuide {
+            control.leadingAnchor.constraint(equalTo: title.leadingAnchor).isActive = true
         }
-        return cell
     }
 
     /// What sits at the end of a row; nil for one that only shows something or leads on.
@@ -875,44 +896,6 @@ final class SettingsViewController: UITableViewController {
         return control
     }
 
-    private func hasRoom(for title: String, beside control: CGFloat) -> Bool {
-        // Not laid out yet.
-        guard tableView.bounds.width > 0 else { return true }
-        return Self.hasRoom(
-            for: title,
-            beside: control,
-            in: tableView.bounds.width - tableView.layoutMargins.left - tableView.layoutMargins.right,
-            font: .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        )
-    }
-
-    /// Whether every word of a title stays in one piece beside a control, in a cell of this width.
-    static func hasRoom(for title: String, beside control: CGFloat, in width: CGFloat, font: UIFont) -> Bool {
-        let longest = title.split(separator: " ")
-            .map { (String($0) as NSString).size(withAttributes: [.font: font]).width }
-            .max() ?? 0
-        // The margins and gaps of the cell, and the symbol, which grows with the text.
-        return longest <= width - control - 48 - 2 * font.pointSize
-    }
-
-    /// The title with its symbol above, the control below it.
-    private func place(_ content: UIListContentConfiguration, above control: UIControl, in cell: UITableViewCell) {
-        // A switch stays at the end of the row, a slider spans it.
-        let below = UIStackView(arrangedSubviews: control is UISwitch ? [UIView(), control] : [control])
-        below.isLayoutMarginsRelativeArrangement = true
-        below.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16)
-        let stack = UIStackView(arrangedSubviews: [UIListContentView(configuration: content), below])
-        stack.axis = .vertical
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        cell.contentView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor),
-        ])
-    }
-
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
         isSelectable(item(at: indexPath)) ? indexPath : nil
     }
@@ -929,5 +912,55 @@ final class SettingsViewController: UITableViewController {
         case .mirror, .lowPower, .version, .videoQuality, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level:
             break
         }
+    }
+}
+
+/// A row of the settings. Laid out, it tells when its title would have to break inside a word: the margins and gaps
+/// are the system's own, so only the laid out row knows.
+private final class SettingsCell: UITableViewCell {
+    /// What to do then, once.
+    var whenCrowded: ((SettingsCell) -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Before the row is in a window its margins are not the real ones.
+        guard window != nil, let change = whenCrowded, breaksTitle else { return }
+        whenCrowded = nil
+        change(self)
+        // The table measures the row again.
+        invalidateIntrinsicContentSize()
+    }
+
+    override func systemLayoutSizeFitting(
+        _ targetSize: CGSize,
+        withHorizontalFittingPriority horizontal: UILayoutPriority,
+        verticalFittingPriority vertical: UILayoutPriority
+    ) -> CGSize {
+        // The table asks for the height before the first layout, at the width that decides what the row looks like.
+        bounds.size.width = targetSize.width
+        layoutIfNeeded()
+        // Again, where that changed the row.
+        layoutIfNeeded()
+        return super.systemLayoutSizeFitting(
+            targetSize,
+            withHorizontalFittingPriority: horizontal,
+            verticalFittingPriority: vertical
+        )
+    }
+
+    private var breaksTitle: Bool {
+        guard let list = contentView as? UIListContentView, let guide = list.textLayoutGuide,
+              let content = list.configuration as? UIListContentConfiguration, let title = content.text
+        else { return false }
+        // The guide follows the label only after a layout.
+        list.setNeedsLayout()
+        list.layoutIfNeeded()
+        // All zero: not laid out. A title squeezed to nothing still has its place.
+        let frame = guide.layoutFrame
+        let font = content.textProperties.font
+        let longest = title.split(separator: " ")
+            .map { (String($0) as NSString).size(withAttributes: [.font: font]).width }
+            .max() ?? 0
+        return frame != .zero && longest > frame.width + 1
     }
 }

@@ -60,13 +60,84 @@ final class SettingsScreenTests: XCTestCase {
         ])
     }
 
-    func testALongWordIsNotBrokenForTheControlBesideIt() {
-        let font = UIFont.systemFont(ofSize: 17)
-        // The save mode in German on a 390 point screen, beside its longest value and beside a short one.
-        XCTAssertFalse(SettingsViewController.hasRoom(for: "Speichermodus", beside: 200, in: 350, font: font))
-        XCTAssertTrue(SettingsViewController.hasRoom(for: "Speichermodus", beside: 70, in: 350, font: font))
-        // Words that fit one by one wrap between them.
-        XCTAssertTrue(SettingsViewController.hasRoom(for: "Auch aus Fotos löschen", beside: 70, in: 350, font: font))
+    /// The table as the phones of these widths lay it out: every title gets the width its longest word needs.
+    func testNoTitleIsBrokenInsideAWord() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        let bundles = try ["en", "de"].map { language in
+            try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj").flatMap(Bundle.init(path:)))
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        // Long values, in the rows of two cameras, of one camera shown twice and of one picture.
+        var twoCameras = AppSettings()
+        twoCameras.secondSource = .ultraWide
+        var shownTwice = AppSettings()
+        shownTwice.secondSource = .same
+        shownTwice.saveMode = .twoFiles
+        var onePicture = AppSettings()
+        onePicture.mode = .single
+        for settings in [twoCameras, shownTwice, onePicture] {
+            SettingsStore.shared.settings = settings
+            for bundle in bundles {
+                try L10n.$bundle.withValue(bundle) {
+                    for width: CGFloat in [375, 390, 402, 440] {
+                        try assertWholeWords(width: width, scene: scene)
+                    }
+                }
+            }
+        }
+    }
+
+    private func assertWholeWords(width: CGFloat, scene: UIWindowScene) throws {
+        let screen = try makeScreen()
+        let host = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        // Tall enough for every row, with the margins a phone of this width has.
+        let margin: CGFloat = width < 414 ? 16 : 20
+        host.addChild(screen)
+        screen.view.autoresizingMask = []
+        screen.view.frame = CGRect(x: 0, y: 0, width: width, height: 3000)
+        screen.view.directionalLayoutMargins = NSDirectionalEdgeInsets(
+            top: 0,
+            leading: margin,
+            bottom: 0,
+            trailing: margin
+        )
+        host.view.addSubview(screen.view)
+        screen.didMove(toParent: host)
+        let table: UITableView = screen.tableView
+        table.reloadData()
+        table.layoutIfNeeded()
+        XCTAssertEqual(table.bounds.width, width)
+        for section in 0 ..< table.numberOfSections {
+            for row in 0 ..< table.numberOfRows(inSection: section) {
+                let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: row, section: section)))
+                cell.setNeedsLayout()
+                cell.layoutIfNeeded()
+                cell.layoutIfNeeded()
+                try assertWholeWords(in: cell, width: width)
+            }
+        }
+    }
+
+    private func assertWholeWords(in cell: UITableViewCell, width: CGFloat) throws {
+        let list = try XCTUnwrap(cell.contentView as? UIListContentView)
+        let content = try XCTUnwrap(list.configuration as? UIListContentConfiguration)
+        let title = try XCTUnwrap(content.text)
+        let guide = try XCTUnwrap(list.textLayoutGuide)
+        list.setNeedsLayout()
+        list.layoutIfNeeded()
+        // The label itself where it is one to be found.
+        let label = list.subviews.compactMap { $0 as? UILabel }.first { $0.text == title }
+        let available = label?.bounds.width ?? guide.layoutFrame.width
+        XCTAssertGreaterThan(available, 0, title)
+        for word in title.split(separator: " ") {
+            let needed = (String(word) as NSString).size(withAttributes: [.font: content.textProperties.font]).width
+            XCTAssertLessThanOrEqual(needed, available + 1, "\(title) at \(width) points")
+        }
     }
 
     func testOnePictureHasNoSmallPicture() throws {
