@@ -51,6 +51,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var faceTracks: FaceTracks?
     /// Where the recording was made, when the settings ask for it: an export writes it into its file.
     public var location: Position?
+    /// The automatic cuts in `editedEvents`, to replace or to take away again.
+    public var autoCut: AutoCutRecord?
 
     public init(
         canvas: Canvas,
@@ -66,7 +68,8 @@ public struct Sidecar: Codable, Hashable, Sendable {
         soundMix: SoundMix? = nil,
         soundSharedFrom: Double? = nil,
         faceTracks: FaceTracks? = nil,
-        location: Position? = nil
+        location: Position? = nil,
+        autoCut: AutoCutRecord? = nil
     ) {
         version = Sidecar.currentVersion
         self.canvas = canvas
@@ -83,6 +86,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         self.soundSharedFrom = soundSharedFrom
         self.faceTracks = faceTracks
         self.location = location
+        self.autoCut = autoCut
     }
 
     /// True when front and back sound are kept apart, one in each file.
@@ -97,7 +101,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case version, canvas, dynamicRange, frameRate, mirrorFront, mirrorBack, secondSource, files, layoutEvents
-        case editedEvents, sound, soundMix, soundSharedFrom, faceTracks, location
+        case editedEvents, sound, soundMix, soundSharedFrom, faceTracks, location, autoCut
     }
 
     public init(from decoder: Decoder) throws {
@@ -124,6 +128,7 @@ public struct Sidecar: Codable, Hashable, Sendable {
         soundSharedFrom = try? container.decodeIfPresent(Double.self, forKey: .soundSharedFrom)
         faceTracks = try? container.decodeIfPresent(FaceTracks.self, forKey: .faceTracks)
         location = try? container.decodeIfPresent(Position.self, forKey: .location)
+        autoCut = try? container.decodeIfPresent(AutoCutRecord.self, forKey: .autoCut)
     }
 
     public func encoded() throws -> Data {

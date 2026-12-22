@@ -121,6 +121,15 @@ enum SyntheticSound {
             count = length
         }
     }
+
+    /// Two people taking turns, for the automatic cuts: how loud the microphone of `side` hears them at `position`.
+    /// One talks for 1.6 s, then both are quiet for 0.4 s; the other microphone hears a third of it.
+    static func turns(of side: CameraPosition, at position: Int) -> Float {
+        let turn = Int(2 * SoundBlock.sampleRate)
+        guard position % turn < turn * 4 / 5 else { return 0.003 }
+        let talking: CameraPosition = (position / turn) % 2 == 0 ? .back : .front
+        return side == talking ? 1 : 0.3
+    }
 }
 
 /// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests. The store
@@ -181,6 +190,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var soundPosition = 0
     private var sidesAreSilent = false
     private let demo: DemoPictures?
+    private let voices: Bool
     private let longSide: Int
     private let shortSide: Int
 
@@ -188,9 +198,16 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         hasAudio
     }
 
-    init(queue: DispatchQueue, demo: DemoPictures? = nil, audio: Bool = false, mostPictures: Int = .max) {
+    init(
+        queue: DispatchQueue,
+        demo: DemoPictures? = nil,
+        audio: Bool = false,
+        voices: Bool = false,
+        mostPictures: Int = .max
+    ) {
         self.queue = queue
         self.demo = demo
+        self.voices = voices
         hasAudio = audio
         self.mostPictures = demo == nil ? mostPictures : min(mostPictures, DemoPictures.frameRate)
         longSide = demo == nil ? 640 : DemoPictures.longSide
@@ -502,7 +519,12 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         while from < now {
             let range = from ..< min(from + 1024, now)
             for side in sides {
-                let block = SoundBlock(start: from, samples: SyntheticSound.tone(of: side, range))
+                var samples = SyntheticSound.tone(of: side, range)
+                if voices, let side {
+                    let gain = SyntheticSound.turns(of: side, at: from)
+                    samples = samples.map { $0 * gain }
+                }
+                let block = SoundBlock(start: from, samples: samples)
                 if let buffer = SoundBuffers.make(block) {
                     sink.receive(AudioSample(buffer: buffer, side: side))
                 }

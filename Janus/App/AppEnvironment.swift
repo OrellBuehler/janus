@@ -54,6 +54,7 @@ enum AppEnvironment {
                 queue: queue,
                 demo: demo,
                 audio: value(after: "-sound") != nil,
+                voices: arguments.contains("-voices"),
                 mostPictures: mostPictures
             )
         }
@@ -62,7 +63,9 @@ enum AppEnvironment {
 
     /// The test patterns have no face to find: the simulator gets one, unless photos stand in for the cameras.
     static func makeFaceDetector() -> FaceDetecting {
-        usesSyntheticCamera && value(after: "-demo") == nil ? SyntheticFaceDetector() : VisionFaceDetector()
+        usesSyntheticCamera && value(after: "-demo") == nil
+            ? SyntheticFaceDetector(gate: value(after: "-holdFaces"))
+            : VisionFaceDetector()
     }
 
     /// Tests get a fixed place: the permission dialog would block them.

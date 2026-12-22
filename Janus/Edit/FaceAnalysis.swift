@@ -15,6 +15,7 @@ enum FaceAnalysis {
         detector: FaceDetecting,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> FaceTrack {
+        await detector.ready()
         let began = CACurrentMediaTime()
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
