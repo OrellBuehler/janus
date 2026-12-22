@@ -61,6 +61,7 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
     func capturePhotos(
         of cameras: [CameraPosition],
         turns _: [CameraPosition: Int],
+        position _: Position?,
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     ) {
         queue.async {

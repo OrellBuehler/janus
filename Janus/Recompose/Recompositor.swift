@@ -126,7 +126,13 @@ enum Recompositor {
         #else
         let realTime = false
         #endif
-        let writer = try VideoWriter(url: output, format: format, audio: !sounds.isEmpty, realTime: realTime)
+        let writer = try VideoWriter(
+            url: output,
+            format: format,
+            audio: !sounds.isEmpty,
+            realTime: realTime,
+            position: sidecar.location
+        )
         let began = Date()
 
         let timeline: LayoutTimeline = switch choice {

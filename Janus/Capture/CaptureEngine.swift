@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import ImageIO
 import JanusKit
 import QuartzCore
 
@@ -68,6 +69,8 @@ private struct CameraSet: Equatable {
 final class CaptureEngine: FrameSink, @unchecked Sendable {
     let queue: DispatchQueue
     let source: FrameSource
+    /// Where captures were made; the camera screen runs it.
+    let location: LocationProvider?
     private let compositor: Compositor?
     private let library: Library
     private let store: SettingsStore
@@ -119,6 +122,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var photoViaOutputs = false
     /// The photo was asked for while the cameras were being set up: it is taken once they run.
     private var photoWaits = false
+    /// Where the pending photo was asked for.
+    private var photoPosition: Position?
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
     private var cameraSet: CameraSet?
@@ -150,9 +155,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         compositor: Compositor? = try? Compositor(),
         library: Library = .shared,
         store: SettingsStore = .shared,
-        faceDetector: FaceDetecting = VisionFaceDetector()
+        faceDetector: FaceDetecting = VisionFaceDetector(),
+        location: LocationProvider? = nil
     ) {
         self.source = source
+        self.location = location
         self.queue = queue
         self.compositor = compositor
         self.library = library
@@ -1269,7 +1276,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         )
         do {
             let folder = try library.newDirectory(kind: .video)
-            let setup = RecordingSetup(
+            var setup = RecordingSetup(
                 name: folder.name,
                 directory: folder.url,
                 canvas: canvas,
@@ -1283,6 +1290,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 quality: settings.videoQuality,
                 sound: sound.source
             )
+            setup.position = currentPosition(for: "recording")
             if setup.audio {
                 source.setAudio(setup.sound)
                 let reason = sound.fallback.map { ", front and back not possible: \($0)" } ?? ""
@@ -1343,6 +1351,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         source.setAudio(nil)
         reportFaces()
         let library = library
+        let position = recorder.setup.position
         recorder.finish(queue: queue) { result in
             Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)
             Diagnostics.shared.log(
@@ -1374,7 +1383,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 return
             }
             library.notify()
-            Library.saveToPhotos(result.videos, kind: .video, directory: result.directory) { saved in
+            Library.saveToPhotos(
+                result.videos,
+                kind: .video,
+                directory: result.directory,
+                location: position
+            ) { saved in
                 if stopped == nil {
                     self.publish(notice: .saved(inPhotos: saved))
                 }
@@ -1437,6 +1451,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             guard !self.photoPending else { return }
             self.photoPending = true
             self.photoWaits = true
+            self.photoPosition = self.currentPosition(for: "photo")
             self.photoTicket += 1
             let ticket = self.photoTicket
             self.takeWaitingPhoto()
@@ -1471,7 +1486,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         for camera in CameraPosition.allCases {
             turns[camera] = orientation.turns(for: camera)
         }
-        source.capturePhotos(of: cameras, turns: turns) { outcome in
+        source.capturePhotos(of: cameras, turns: turns, position: photoPosition) { outcome in
             self.queue.async { self.photosArrived(outcome, ticket: ticket) }
         }
     }
@@ -1516,6 +1531,21 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         CGImagePropertyOrientation(quarterTurns: orientation.turns(for: camera))
     }
 
+    /// The position a capture made now carries: the last one, if the setting asks for it and it is recent enough.
+    /// A capture never waits for a better one.
+    private func currentPosition(for capture: String) -> Position? {
+        guard settings.location, let location else { return nil }
+        let now = Date()
+        guard let position = location.lastPosition, PositionPolicy.isUsable(position, at: now) else {
+            Diagnostics.shared.log("location", "\(capture) without location")
+            return nil
+        }
+        let age = now.timeIntervalSince(position.time)
+        let details = String(format: "age %.0f s, accuracy %.0f m", age, position.accuracy)
+        Diagnostics.shared.log("location", "\(capture) with location, \(details)")
+        return position
+    }
+
     private func heic(_ image: CIImage) -> Data? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CaptureEngine.imageContext.heifRepresentation(
@@ -1528,10 +1558,19 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// The queue only picks what to save; encoding and writing happen on a background queue, and the notice comes
     /// once the files exist. Callable from any queue.
-    private func savePhoto(_ images: [PhotoImage], folder: (name: String, url: URL), sidecar: Data?) {
-        writePhotos(folder: folder, sidecar: sidecar) {
+    private func savePhoto(
+        _ images: [PhotoImage],
+        folder: (name: String, url: URL),
+        sidecar: Data?,
+        position: Position?
+    ) {
+        writePhotos(folder: folder, sidecar: sidecar, position: position) {
             images.compactMap { image in
-                let ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+                var ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+                if let position {
+                    let gps = [kCGImagePropertyGPSDictionary as String: position.gpsProperties]
+                    ciImage = ciImage.settingProperties(gps)
+                }
                 return self.heic(ciImage).map { EncodedPhoto(suffix: image.suffix, data: $0) }
             }
         }
@@ -1541,6 +1580,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func writePhotos(
         folder: (name: String, url: URL),
         sidecar: Data?,
+        position: Position?,
         encode: @escaping @Sendable () -> [EncodedPhoto]
     ) {
         let library = library
@@ -1564,7 +1604,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
             library.notify()
-            Library.saveToPhotos(written, kind: .photo, directory: folder.url) { saved in
+            Library.saveToPhotos(written, kind: .photo, directory: folder.url, location: position) { saved in
                 self.publish(notice: .photoSaved(inPhotos: saved))
             }
         }
@@ -1583,6 +1623,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let layout = layout
         let mirrorFront = mirrorFront
         let mirrorBack = mirrorBack
+        let position = photoPosition
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = data[.back], let front = data[.front] else {
                 library.removeIfEmpty(folder.url)
@@ -1597,10 +1638,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)],
-                faceTracks: faceTracks(forPhotoWith: layout, from: data)
+                faceTracks: faceTracks(forPhotoWith: layout, from: data),
+                location: position
             )
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
-            writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }
+            writePhotos(folder: folder, sidecar: try? sidecar.encoded(), position: position) { files }
         } else if mode == .dual {
             let shown = resolved(layout)
             guard let main = data[driver] else {
@@ -1611,7 +1653,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             // One camera shown twice has one photo; its second picture is the crop of the same one.
             let both: [CameraPosition: Data] = [.back: data[.back] ?? main, .front: data[.front] ?? main]
             let canvas = canvas
-            writePhotos(folder: folder, sidecar: nil) {
+            writePhotos(folder: folder, sidecar: nil, position: position) {
                 let composed = PhotoComposer.compose(
                     photos: both,
                     layout: shown,
@@ -1623,7 +1665,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         } else if let only = data[driver] {
             let files = [EncodedPhoto(suffix: "", data: only)]
-            writePhotos(folder: folder, sidecar: nil) { files }
+            writePhotos(folder: folder, sidecar: nil, position: position) { files }
         } else {
             library.removeIfEmpty(folder.url)
             publish(notice: .photoFailed)
@@ -1636,6 +1678,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         let layout = layout
+        let position = photoPosition
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = latest[.back], let front = latest[.front] else {
                 library.removeIfEmpty(folder.url)
@@ -1650,13 +1693,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
                 layoutEvents: [LayoutEvent(time: 0, layout: layout)],
-                faceTracks: faceTracks(forPhotoWith: layout)
+                faceTracks: faceTracks(forPhotoWith: layout),
+                location: position
             )
             let images = [
                 PhotoImage(buffer: back.buffer, orientation: imageOrientation(for: .back), suffix: "_back"),
                 PhotoImage(buffer: front.buffer, orientation: imageOrientation(for: .front), suffix: "_front"),
             ]
-            savePhoto(images, folder: folder, sidecar: try? sidecar.encoded())
+            savePhoto(images, folder: folder, sidecar: try? sidecar.encoded(), position: position)
         } else if mode == .dual, let compositor, let output = PixelBuffers.make(
             width: canvas.width,
             height: canvas.height,
@@ -1674,7 +1718,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     self.publish(notice: .photoFailed)
                     return
                 }
-                self.savePhoto([image], folder: folder, sidecar: nil)
+                self.savePhoto([image], folder: folder, sidecar: nil, position: position)
             }
             if !rendered {
                 library.removeIfEmpty(folder.url)
@@ -1682,7 +1726,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         } else if let frame = latest[driver] {
             let image = PhotoImage(buffer: frame.buffer, orientation: imageOrientation(for: frame.camera), suffix: "")
-            savePhoto([image], folder: folder, sidecar: nil)
+            savePhoto([image], folder: folder, sidecar: nil, position: position)
         } else {
             library.removeIfEmpty(folder.url)
             publish(notice: .photoFailed)

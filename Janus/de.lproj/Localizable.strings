@@ -32,6 +32,7 @@
 "notice.noFormat" = "Für diese Einstellungen gibt es kein Kameraformat.";
 "permission.camera.denied" = "Der Kamerazugriff ist ausgeschaltet. Erlaube ihn für Janus in den Einstellungen, um aufzunehmen.";
 "permission.photos.denied" = "Janus braucht vollen Zugriff auf Fotos, um dort zu löschen. Erlaube ihn für Janus in den Einstellungen.";
+"permission.location.denied" = "Der Standortzugriff ist ausgeschaltet. Erlaube ihn für Janus in den Einstellungen, um den Aufnahmeort zu speichern.";
 "permission.openSettings" = "Einstellungen öffnen";
 "library.title" = "Bibliothek";
 "library.done" = "Fertig";
@@ -186,6 +187,8 @@
 "editor.hint.section" = "Ziehe oder zoome den Ausschnitt. Tippe zum Beenden.";
 "settings.deleteFromPhotos" = "Auch aus Fotos löschen";
 "settings.deleteFromPhotos.footer" = "iOS fragt nach, bevor etwas aus Fotos gelöscht wird.";
+"settings.location" = "Standort speichern";
+"settings.location.footer" = "Neue Fotos und Videos merken sich, wo sie entstanden sind. Wer sie von dir bekommt, sieht das auch.";
 "capture.exposure" = "Belichtung";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Belichtung schliessen";

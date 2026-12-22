@@ -97,11 +97,14 @@ final class VideoWriter: @unchecked Sendable {
     private(set) var audioFinished = false
     private var sound = SoundLog()
 
-    init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true) throws {
+    init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true, position: Position? = nil) throws {
         self.url = url
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = false
+        if let position {
+            writer.metadata = [VideoWriter.locationItem(position)]
+        }
         if realTime {
             // Fragments keep what was recorded playable when the app dies before the file is finished.
             writer.movieFragmentInterval = CMTime(seconds: 4, preferredTimescale: 600)
@@ -138,6 +141,15 @@ final class VideoWriter: @unchecked Sendable {
         } else {
             audioInput = nil
         }
+    }
+
+    /// Where the file was made, in the form Photos and other players read.
+    private static func locationItem(_ position: Position) -> AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = .quickTimeMetadataLocationISO6709
+        item.dataType = kCMMetadataDataType_QuickTimeMetadataLocation_ISO6709 as String
+        item.value = position.iso6709 as NSString
+        return item
     }
 
     var isStarted: Bool {

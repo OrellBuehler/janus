@@ -815,7 +815,7 @@ final class EditorViewController: UIViewController {
                         output: output
                     )
                 }
-                Library.saveToPhotos([output], kind: kind, directory: directory) { _ in }
+                Library.saveToPhotos([output], kind: kind, directory: directory, location: sidecar.location) { _ in }
                 await self?.exportFinished()
             } catch {
                 let cancelled = error is CancellationError || Task.isCancelled

@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import ImageIO
 import JanusKit
 import QuartzCore
 
@@ -790,12 +791,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     func capturePhotos(
         of cameras: [CameraPosition],
         turns: [CameraPosition: Int],
+        position: Position?,
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     ) {
         sessionQueue.async {
             guard !self.holdsPhoto() else {
                 self.sessionQueue.asyncAfter(deadline: .now() + 0.05) {
-                    self.capturePhotos(of: cameras, turns: turns, completion: completion)
+                    self.capturePhotos(of: cameras, turns: turns, position: position, completion: completion)
                 }
                 return
             }
@@ -818,6 +820,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 path.connection.videoRotationAngle = angle
                 let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
                 settings.flashMode = .off
+                if let position {
+                    settings.metadata[kCGImagePropertyGPSDictionary as String] = position.gpsProperties
+                }
                 let size = path.output.maxPhotoDimensions
                 if size.width > 0, size.height > 0 {
                     settings.maxPhotoDimensions = size

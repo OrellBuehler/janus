@@ -32,6 +32,7 @@
 "notice.noFormat" = "No camera format is available for these settings.";
 "permission.camera.denied" = "Camera access is off. Allow it for Janus in Settings to record.";
 "permission.photos.denied" = "Janus needs full access to Photos to delete there. Allow it for Janus in Settings.";
+"permission.location.denied" = "Location access is off. Allow it for Janus in Settings to save where you took a picture.";
 "permission.openSettings" = "Open Settings";
 "library.title" = "Library";
 "library.done" = "Done";
@@ -186,6 +187,8 @@
 "editor.hint.section" = "Drag or pinch to choose the section. Tap to finish.";
 "settings.deleteFromPhotos" = "Also delete from Photos";
 "settings.deleteFromPhotos.footer" = "iOS asks before anything is deleted from Photos.";
+"settings.location" = "Save location";
+"settings.location.footer" = "New photos and videos keep where they were taken. Anyone you share them with can see it.";
 "capture.exposure" = "Exposure";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Close exposure";

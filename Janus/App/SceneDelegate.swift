@@ -12,7 +12,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let engine = CaptureEngine(
             source: AppEnvironment.makeSource(queue: queue),
             queue: queue,
-            faceDetector: AppEnvironment.makeFaceDetector()
+            faceDetector: AppEnvironment.makeFaceDetector(),
+            location: AppEnvironment.makeLocation()
         )
         self.engine = engine
         let window = UIWindow(windowScene: windowScene)

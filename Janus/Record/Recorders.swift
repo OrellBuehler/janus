@@ -26,6 +26,8 @@ struct RecordingSetup {
     var second = SecondSource.front
     var quality = VideoQuality.standard
     var sound = SoundSource.everything
+    /// Where the recording starts, written into its files.
+    var position: Position?
 }
 
 /// Both recorders are driven from the pipeline queue only.
@@ -97,7 +99,7 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         var writers: [CameraPosition: VideoWriter] = [:]
         for (camera, format) in formats {
             let url = setup.directory.appendingPathComponent("\(setup.name)_\(camera.rawValue).mov")
-            writers[camera] = try VideoWriter(url: url, format: format, audio: setup.audio)
+            writers[camera] = try VideoWriter(url: url, format: format, audio: setup.audio, position: setup.position)
         }
         self.writers = writers
         log = LayoutEventLog(frameRate: setup.frameRate, initial: layout)
@@ -217,7 +219,8 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
                     layoutEvents: events,
                     sound: source,
                     soundSharedFrom: lostAt,
-                    faceTracks: faceTracks
+                    faceTracks: faceTracks,
+                    location: setup.position
                 )
                 let url = setup.directory.appendingPathComponent("\(setup.name).json")
                 do {
@@ -273,7 +276,7 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
             quality: setup.quality
         )
         let url = setup.directory.appendingPathComponent("\(setup.name).mov")
-        writer = try VideoWriter(url: url, format: format, audio: setup.audio)
+        writer = try VideoWriter(url: url, format: format, audio: setup.audio, position: setup.position)
         guard let pool = PixelBufferPool(canvas: setup.canvas, range: setup.range) else {
             throw VideoWriterError.failed("no pixel buffer pool")
         }

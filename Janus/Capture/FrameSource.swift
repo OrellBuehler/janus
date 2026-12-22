@@ -121,10 +121,12 @@ protocol FrameSource: AnyObject, Sendable {
     /// True while the running session has a photo output for every camera in use.
     var hasPhotoOutputs: Bool { get }
     /// One photo per camera through its photo output, without changing the running format. `turns` are the
-    /// quarter turns that make each camera upright. Completes on the queue the source was created with.
+    /// quarter turns that make each camera upright, `position` is written into each photo. Completes on the queue
+    /// the source was created with.
     func capturePhotos(
         of cameras: [CameraPosition],
         turns: [CameraPosition: Int],
+        position: Position?,
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     )
     /// Caps the running frame rate without reconfiguring the session; nil returns to the rate of the format.
@@ -159,6 +161,7 @@ extension FrameSource {
     func capturePhotos(
         of _: [CameraPosition],
         turns _: [CameraPosition: Int],
+        position _: Position?,
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     ) {
         completion(.unsupported)

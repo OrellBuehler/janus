@@ -1030,7 +1030,7 @@ final class CaptureViewController: UIViewController {
         snapshot.isReady && sleepView == nil && deniedView == nil && !isCovered && !isInBackground
     }
 
-    /// Grid, level, hardware buttons and a running self-timer all depend on the picture being there.
+    /// Grid, level, location, hardware buttons and a running self-timer all depend on the picture being there.
     private func updateViewfinder() {
         let settings = SettingsStore.shared.settings
         captureButtons?.isEnabled = takesCaptureButtons
@@ -1041,6 +1041,10 @@ final class CaptureViewController: UIViewController {
         gridOverlay.isHidden = !settings.grid || !snapshot.isReady
         layoutGrid()
         showLevel(settings.level && camerasRun)
+        // The place is only looked up while a capture is possible.
+        engine.location?.setRunning(
+            settings.location && sleepView == nil && deniedView == nil && !isCovered && !isInBackground
+        )
         if !camerasRun {
             cancelCountdown()
         }

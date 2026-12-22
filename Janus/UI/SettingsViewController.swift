@@ -21,6 +21,7 @@ final class SettingsViewController: UITableViewController {
         case followFace
         case mirror
         case deleteFromPhotos
+        case location
         case pipRoundness
         case pipFeather
         case grid
@@ -162,7 +163,7 @@ final class SettingsViewController: UITableViewController {
         if activeMode == .dual {
             savingFooter.append(showsOneCameraTwice ? "settings.saving.footer.same" : "settings.saving.footer")
         }
-        savingFooter.append("settings.deleteFromPhotos.footer")
+        savingFooter += ["settings.deleteFromPhotos.footer", "settings.location.footer"]
 
         var result = [
             group(
@@ -194,7 +195,11 @@ final class SettingsViewController: UITableViewController {
             footer: ["settings.viewfinder.footer"],
             rows: [.grid, .level, .volumeButtons, .lowPower]
         ))
-        result.append(group("settings.section.saving", footer: savingFooter, rows: [.saveMode, .deleteFromPhotos]))
+        result.append(group(
+            "settings.section.saving",
+            footer: savingFooter,
+            rows: [.saveMode, .deleteFromPhotos, .location]
+        ))
         result.append(group("settings.section.about", footer: [], rows: [.diagnostics, .version]))
         groups = result
     }
@@ -231,8 +236,8 @@ final class SettingsViewController: UITableViewController {
         case .mirror:
             activeMode == .dual && !settings.secondSource.isMirrored
                 && !(showsOneCameraTwice && settings.sameCamera == .front)
-        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid, .level,
-             .volumeButtons, .followFace:
+        case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather, .deleteFromPhotos, .location,
+             .grid, .level, .volumeButtons, .followFace:
             false
         }
     }
@@ -240,7 +245,7 @@ final class SettingsViewController: UITableViewController {
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
         case .mirror, .lowPower, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
-             .deleteFromPhotos, .grid, .level, .followFace:
+             .deleteFromPhotos, .location, .grid, .level, .followFace:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
              .diagnostics, .photoSize, .photoSaveMode, .volumeButtons:
@@ -271,6 +276,7 @@ final class SettingsViewController: UITableViewController {
         case .volumeButtons: "speaker.wave.2"
         case .lowPower: "leaf"
         case .deleteFromPhotos: "trash"
+        case .location: "location"
         case .diagnostics: "stethoscope"
         case .version: "info.circle"
         }
@@ -297,6 +303,7 @@ final class SettingsViewController: UITableViewController {
         case .followFace: L10n.tr("settings.followFace")
         case .mirror: L10n.tr("settings.mirror")
         case .deleteFromPhotos: L10n.tr("settings.deleteFromPhotos")
+        case .location: L10n.tr("settings.location")
         case .pipRoundness: L10n.tr("settings.pipRoundness")
         case .pipFeather: L10n.tr("settings.pipFeather")
         case .grid: L10n.tr("settings.grid")
@@ -326,6 +333,7 @@ final class SettingsViewController: UITableViewController {
         case .followFace: "settings.followFace"
         case .mirror: "settings.mirror"
         case .deleteFromPhotos: "settings.deleteFromPhotos"
+        case .location: "settings.location"
         case .pipRoundness: "settings.pipRoundness"
         case .pipFeather: "settings.pipFeather"
         case .grid: "settings.grid"
@@ -356,8 +364,8 @@ final class SettingsViewController: UITableViewController {
         case .videoQuality: return qualityText(current.videoQuality)
         case .volumeButtons: return label(current.volumeButtons)
         case .version: return versionText
-        case .mirror, .lowPower, .stabilization, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos, .grid,
-             .level, .followFace:
+        case .mirror, .lowPower, .stabilization, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos,
+             .location, .grid, .level, .followFace:
             return nil
         }
     }
@@ -613,7 +621,7 @@ final class SettingsViewController: UITableViewController {
                 ))
             }
         case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
-             .deleteFromPhotos, .grid, .level, .followFace:
+             .deleteFromPhotos, .location, .grid, .level, .followFace:
             break
         }
         return result
@@ -794,14 +802,14 @@ final class SettingsViewController: UITableViewController {
             let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             guard status != .authorized, status != .limited else { return }
             SettingsStore.shared.update { $0.deleteFromPhotos = false }
-            self?.showPhotosDenied()
+            self?.showDenied(.deleteFromPhotos, message: "permission.photos.denied")
         }
     }
 
-    private func showPhotosDenied() {
+    private func showDenied(_ row: Row, message: String) {
         let alert = UIAlertController(
-            title: L10n.tr("settings.deleteFromPhotos"),
-            message: L10n.tr("permission.photos.denied"),
+            title: rowTitle(row),
+            message: L10n.tr(message),
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
@@ -818,6 +826,28 @@ final class SettingsViewController: UITableViewController {
         toggle.accessibilityIdentifier = identifier(.deleteFromPhotos)
         toggle.accessibilityLabel = rowTitle(.deleteFromPhotos)
         toggle.addTarget(self, action: #selector(deleteFromPhotosChanged(_:)), for: .valueChanged)
+        return toggle
+    }
+
+    /// Saving the place needs the location permission: asked for when the setting is turned on, which goes off
+    /// again without it.
+    @objc private func locationChanged(_ sender: UISwitch) {
+        let value = sender.isOn
+        SettingsStore.shared.update { $0.location = value }
+        guard value, let location = engine.location else { return }
+        Task { [weak self] in
+            guard await !location.requestAccess() else { return }
+            SettingsStore.shared.update { $0.location = false }
+            self?.showDenied(.location, message: "permission.location.denied")
+        }
+    }
+
+    private func makeLocationSwitch() -> UISwitch {
+        let toggle = UISwitch()
+        toggle.isOn = settings.location && !(engine.location?.isDenied ?? false)
+        toggle.accessibilityIdentifier = identifier(.location)
+        toggle.accessibilityLabel = rowTitle(.location)
+        toggle.addTarget(self, action: #selector(locationChanged(_:)), for: .valueChanged)
         return toggle
     }
 
@@ -938,6 +968,7 @@ final class SettingsViewController: UITableViewController {
         case .followFace: control = makeSwitch(for: row, \.followFace)
         case .stabilization: control = makeSwitch(for: row, \.stabilization)
         case .deleteFromPhotos: control = makeDeleteFromPhotosSwitch()
+        case .location: control = makeLocationSwitch()
         case .videoQuality: control = makeQualitySlider()
         case .pipRoundness, .pipFeather: control = makeSlider(for: row)
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
@@ -963,7 +994,7 @@ final class SettingsViewController: UITableViewController {
              .photoSize, .photoSaveMode, .volumeButtons:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
         case .mirror, .lowPower, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
-             .deleteFromPhotos, .grid, .level, .followFace:
+             .deleteFromPhotos, .location, .grid, .level, .followFace:
             break
         }
     }

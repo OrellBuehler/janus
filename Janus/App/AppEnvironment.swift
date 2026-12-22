@@ -57,6 +57,14 @@ enum AppEnvironment {
         usesSyntheticCamera && value(after: "-demo") == nil ? SyntheticFaceDetector() : VisionFaceDetector()
     }
 
+    /// Tests get a fixed place: the permission dialog would block them.
+    static func makeLocation() -> LocationProvider {
+        if isUITest || NSClassFromString("XCTestCase") != nil {
+            return FixedLocation(isRefused: value(after: "-location") == "denied")
+        }
+        return SystemLocation()
+    }
+
     /// UI tests start from a known state: default settings, an empty library unless they keep it, and the options
     /// they pass.
     static func prepareForUITest() {

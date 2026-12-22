@@ -1,6 +1,7 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreImage
 import CoreVideo
+import ImageIO
 @testable import Janus
 import JanusKit
 import VideoToolbox
@@ -317,6 +318,20 @@ enum Encoders {
     }
 }
 
+/// The GPS block of a photo file; nil without one.
+func gps(in url: URL) throws -> [CFString: Any]? {
+    let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+    let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    return properties[kCGImagePropertyGPSDictionary] as? [CFString: Any]
+}
+
+/// The place a movie file names; nil without one.
+func place(in url: URL) async throws -> String? {
+    let metadata = try await AVURLAsset(url: url).load(.metadata)
+    let items = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .quickTimeMetadataLocationISO6709)
+    return try await items.first?.load(.stringValue)
+}
+
 /// When the sound can be heard: the reader fills the time before it with silence.
 func firstTone(in url: URL) async throws -> Double? {
     let asset = AVURLAsset(url: url)
@@ -438,6 +453,8 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     var holdsFormats = false
     var holdsPhotos = false
     private var held: [() -> Void] = []
+    /// What the last request asked to write into the photos.
+    private(set) var requestedPosition: Position?
 
     var zoom: [CameraPosition: Double] {
         inner.zoom
@@ -536,10 +553,12 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     func capturePhotos(
         of cameras: [CameraPosition],
         turns _: [CameraPosition: Int],
+        position: Position?,
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     ) {
         queue.async {
             self.photoRequests += 1
+            self.requestedPosition = position
             let colors: [CameraPosition: CIColor] = [
                 .back: CIColor(red: 0.2, green: 0.4, blue: 0.8),
                 .front: CIColor(red: 0.9, green: 0.5, blue: 0.2),
@@ -547,7 +566,10 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
             var photos: [CapturedPhoto] = []
             for camera in cameras {
                 let rect = CGRect(x: 0, y: 0, width: 600, height: 800)
-                let image = CIImage(color: colors[camera] ?? .black).cropped(to: rect)
+                var image = CIImage(color: colors[camera] ?? .black).cropped(to: rect)
+                if let position {
+                    image = image.settingProperties([kCGImagePropertyGPSDictionary as String: position.gpsProperties])
+                }
                 let space = CGColorSpace(name: CGColorSpace.sRGB)
                 guard let space, let data = CIContext().heifRepresentation(
                     of: image,
