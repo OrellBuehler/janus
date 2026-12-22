@@ -12,7 +12,7 @@ python3 brand/build.py                                       # after changing th
 
 ## The app is compile-gated by CI
 
-There is no Mac. Only `JanusKit` compiles locally. Push, then read the checks of `ios.yml`: `lint` and `core-tests` first, then `ios-build` (simulator and device SDK), then `ios-tests`. Failed tests upload `ios-test-results` (xcresult bundles).
+There is no Mac. Only `JanusKit` compiles locally. Push, then read the checks of `ios.yml`: `lint` and `core-tests` first, then `ios-tests`, the one macOS job (build with the tests for the simulator, build for the device SDK, unit tests, UI tests). Failed tests upload `ios-test-results` (xcresult bundles). `ios-tests` is skipped when nothing that changed can touch the app (`scripts/ios/needs-mac.sh`; on `main`, changed since the last green push run): a folder that a build or a test starts to read has to leave that list.
 
 - Put every rule that needs no Apple framework into `JanusKit` and test it there. The app targets should only adapt AVFoundation, Metal and UIKit to it.
 - The pipeline classes (`CaptureEngine`, `Compositor`, recorders, frame sources) are `@unchecked Sendable` and confined to one serial queue. Do not add locks around queue-confined state; do not touch it from the main thread. What the main thread shares with the engine (layout, exposure, preview layer, snapshot) is behind the engine's lock.

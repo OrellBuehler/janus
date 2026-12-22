@@ -60,7 +60,7 @@ cd JanusKit && swift test
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `ios.yml` | pull requests, pushes to `main` | SwiftFormat lint and brand file check, JanusKit tests on Linux, simulator and device builds, unit and UI tests on a simulator. `ios-gate` is the always-reporting required check. |
+| `ios.yml` | pull requests, pushes to `main`, manual run | SwiftFormat lint and brand file check and JanusKit tests on Linux, then one macOS job, `ios-tests`: simulator and device builds, unit and UI tests on a simulator. A change of only `docs/`, `brand/`, `store/` or Markdown files in the root needs no macOS runner. `ios-gate` is the always-reporting required check. |
 | `release.yml` | published GitHub release, manual run | Signed build to TestFlight, see below. |
 | `codeql-swift.yml` | pushes to `main`, weekly | CodeQL for Swift. |
 | `security.yml` | pull requests, pushes to `main`, weekly | Gitleaks and Trivy. |
