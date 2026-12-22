@@ -324,6 +324,8 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     private(set) var photoRequests = 0
     /// For each format asked for: whether a lighter one was asked for beside it, to run while nothing records.
     private(set) var lighterAsked: [Bool] = []
+    /// The sound each session was to be wired for.
+    private(set) var soundsAsked: [SoundSource] = []
     private(set) var delivered: [CameraPosition: Data] = [:]
     /// A back lens it finds no format for.
     var refusedLens: Lens?
@@ -403,6 +405,7 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
 
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         lighterAsked.append(request.previewPlan != nil)
+        soundsAsked.append(request.sound)
         let reply = {
             if request.lens == self.refusedLens {
                 self.queue.async { completion(nil) }

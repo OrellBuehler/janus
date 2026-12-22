@@ -222,6 +222,35 @@ struct ZoomLayoutTests {
         #expect(parked.isEmpty)
     }
 
+    @Test func aSmallPictureThatFollowsAFaceKeepsFollowingThroughSwaps() {
+        var layout = LayoutState.preset(.pip)
+        layout.setFollowsFace(true)
+        layout.zoomCrop(paneAt: 1, scale: 2)
+        let chosen = FaceFollow.minZoom * 2
+        var parked: [CameraPosition: Double] = [:]
+
+        layout.swap()
+        layout.parkCropZooms(&parked)
+        #expect(layout.followingPane == 1)
+        #expect(layout.panes[1].camera == .back)
+        #expect(layout.panes[1].cropZoom == 1)
+        #expect(parked == [.front: chosen])
+
+        // One camera shown twice zooms by the crop of the large picture.
+        layout.zoomCrop(paneAt: 0, scale: 3)
+        #expect(layout.followingPane == 1)
+
+        layout.swap()
+        layout.parkCropZooms(&parked)
+        #expect(layout.followingPane == 1)
+        #expect(layout.panes[1].camera == .front)
+        #expect(layout.panes[1].cropZoom == chosen)
+
+        layout.resetLargeCropZooms()
+        #expect(layout.followingPane == 1)
+        #expect(layout.panes[1].cropZoom == chosen)
+    }
+
     @Test func storedCropZoomsOfLargePicturesGo() {
         var pip = LayoutState.preset(.pip)
         pip.panes[0].cropZoom = 3

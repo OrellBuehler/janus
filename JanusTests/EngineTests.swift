@@ -897,12 +897,14 @@ final class EngineTests: XCTestCase {
         var stored = LayoutState.preset(.pip)
         stored.panes[0].cropZoom = 3
         stored.panes[1].cropZoom = 2
+        stored.setFollowsFace(true)
         store.layout = stored
         let (engine, _) = try makeEngine(store: store) { _ in }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(engine.layout.panes.map(\.cropZoom), [1, 2])
         XCTAssertEqual(store.layout?.panes.map(\.cropZoom), [1, 2])
+        XCTAssertTrue(engine.layout.followsFace)
     }
 
     func testAZoomEndsATappedPlaceAndMovesALockedOne() throws {
@@ -1066,6 +1068,45 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { !$0.isRecording })
         engine.resume()
         XCTAssertTrue(wait(engine) { $0.zoom[.back]?.running == .wide })
+    }
+
+    func testAnotherLensIsWiredForTheSoundOfTheSettings() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { $0.sound = .frontAndBack }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(engine.queue.sync { source.soundsAsked.last }, .frontAndBack)
+    }
+
+    func testARecordingAskedForDuringALensSwitchHasFrontAndBackSound() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        // Asked from the queue itself, so that the switch is under way when the recording is asked for.
+        engine.queue.sync {
+            engine.setZoom(0.5, of: .back, settles: true)
+            engine.startRecording()
+        }
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .ultraWide)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        let video = try XCTUnwrap(library.items().first)
+        let back = try readSound(video.files[0])
+        let front = try readSound(video.files[1])
+        XCTAssertGreaterThan(try TestSound.level(of: .back, in: back), 0.2)
+        XCTAssertGreaterThan(try TestSound.level(of: .front, in: front), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: nil, in: back), 0.02)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertTrue(sidecar.hasSideSounds)
     }
 
     func testTheSyntheticCameraShowsItsZoom() throws {

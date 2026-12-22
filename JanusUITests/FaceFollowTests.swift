@@ -30,13 +30,46 @@ final class FaceFollowTests: XCTestCase {
         element.exists ? element.value as? String ?? "" : ""
     }
 
-    /// Zoom and horizontal middle of the section the front camera's pane shows, from the preview value.
-    private func section(_ preview: XCUIElement) -> (zoom: Double, x: Double)? {
+    /// Zoom and horizontal middle of the section a camera's pane shows, from the preview value.
+    private func section(_ preview: XCUIElement, of camera: String = "front") -> (zoom: Double, x: Double)? {
         let panes = value(of: preview).split(separator: "|")
-        guard let part = panes.first(where: { $0.hasPrefix("front:") }) else { return nil }
-        let numbers = part.dropFirst("front:".count).split(separator: ",").compactMap { Double($0) }
+        guard let part = panes.first(where: { $0.hasPrefix(camera + ":") }) else { return nil }
+        let numbers = part.dropFirst(camera.count + 1).split(separator: ",").compactMap { Double($0) }
         guard numbers.count == 7 else { return nil }
         return (numbers[4], numbers[5])
+    }
+
+    /// Zoomed a little, with the section moved to the face on the left.
+    private func isOnTheFace(_ preview: XCUIElement, of camera: String) -> Bool {
+        guard let shown = section(preview, of: camera) else { return false }
+        return shown.zoom == 1.15 && shown.x < 0.47
+    }
+
+    func testZoomingAndSwappingLeaveTheSmallPictureFollowing() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        let badge = app.staticTexts["capture.badge"]
+        XCTAssertTrue(wait { badge.exists && badge.label.contains("1080p") })
+
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.83)).tap()
+        let follow = app.buttons["capture.section.face"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 10))
+        follow.tap()
+        XCTAssertTrue(wait { value(of: follow) == "On" })
+        app.buttons["capture.section.done"].tap()
+
+        app.buttons["capture.zoom.2"].tap()
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(wait { value(of: zoom) == "2x" })
+        XCTAssertTrue(wait { isOnTheFace(preview, of: "front") })
+
+        let large = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+        large.doubleTap()
+        XCTAssertTrue(wait { isOnTheFace(preview, of: "back") })
+        XCTAssertEqual(section(preview, of: "front")?.zoom, 1)
+        large.doubleTap()
+        XCTAssertTrue(wait { isOnTheFace(preview, of: "front") })
+        XCTAssertTrue(wait { value(of: zoom) == "2x" })
     }
 
     func testTheSmallPictureFollowsTheFaceUntilItsSectionIsDragged() {
