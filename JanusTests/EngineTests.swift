@@ -916,6 +916,156 @@ final class EngineTests: XCTestCase {
         engine.updateExposure { $0.tap(.back, at: LayoutPoint(x: 0.6, y: 0.5), locks: true) }
         engine.setZoom(4, of: .back, settles: true)
         XCTAssertEqual(engine.exposure.spot?.shownPoint.x ?? 0, 0.7, accuracy: 0.001)
+
+        // Another back lens leaves a place locked with the front camera.
+        engine.updateExposure { $0.tap(.front, at: .center, locks: true) }
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(engine.exposure.spot?.camera, .front)
+    }
+
+    func testAPhotoAskedForDuringALensSwitchWaitsForThePhotoOutputs() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        let before = engine.queue.sync { source.lighterAsked.count }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.capturePhoto()
+        XCTAssertEqual(engine.queue.sync { source.photoRequests }, 0)
+
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(engine.queue.sync { source.photoRequests }, 1)
+        // The switch of the lens alone: the photo asked for no full format.
+        XCTAssertEqual(engine.queue.sync { Array(source.lighterAsked.dropFirst(before)) }, [true])
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+    }
+
+    func testAPhotoWithoutPhotoOutputsIsGrabbedOnceTheLensSwitchIsDone() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        // Asked from the queue itself, so that both are there before the source answers.
+        engine.queue.sync {
+            engine.setZoom(0.5, of: .back, settles: true)
+            engine.capturePhoto()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) && $0.previewRung != nil })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .ultraWide)
+        XCTAssertTrue(library.items().contains { $0.kind == .photo })
+    }
+
+    func testALensSwitchWaitsForAPhotoThatIsBeingTaken() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsPhotos = true }
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.photoRequests } == 1 })
+        let before = engine.queue.sync { source.lighterAsked.count }
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, before)
+
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+    }
+
+    func testAPreparedRecordingKeepsTheLens() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.prepareRecording()
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.queue.sync {}
+        XCTAssertEqual(engine.zoomControl.factors[.back], 1)
+        XCTAssertEqual(mainLens(engine), .wide)
+
+        engine.cancelPreparedRecording()
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+    }
+
+    func testALensWithoutAFormatGivesTheWideOneAndLosesItsItem() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.refusedLens = .ultraWide }
+        // A recording asked for during the switch.
+        engine.queue.sync {
+            engine.setZoom(0.5, of: .back, settles: true)
+            engine.startRecording()
+        }
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .wide)
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.wide, .telephoto])
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+    }
+
+    func testAfterARecordingTheLensFollowsTheZoom() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.setZoom(2, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] } == 4 })
+
+        engine.queue.sync { source.holdsFormats = true }
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+        // A recording and a photo asked for right away wait for the lens.
+        engine.startRecording()
+        engine.capturePhoto()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.isRecording && $0.zoom[.back]?.running == .wide })
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] } == 2 })
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+    }
+
+    func testARecordingThatThePauseEndedGivesItsLensBack() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.setZoom(2, of: .back, settles: true)
+        engine.suspend()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+        engine.resume()
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.running == .wide })
     }
 
     func testTheSyntheticCameraShowsItsZoom() throws {

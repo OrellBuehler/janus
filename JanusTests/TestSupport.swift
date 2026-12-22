@@ -325,6 +325,27 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     /// For each format asked for: whether a lighter one was asked for beside it, to run while nothing records.
     private(set) var lighterAsked: [Bool] = []
     private(set) var delivered: [CameraPosition: Data] = [:]
+    /// A back lens it finds no format for.
+    var refusedLens: Lens?
+    /// While set, a format or a photo is answered only by `answer`.
+    var holdsFormats = false
+    var holdsPhotos = false
+    private var held: [() -> Void] = []
+
+    var zoom: [CameraPosition: Double] {
+        inner.zoom
+    }
+
+    /// On the source's queue: lets through what was held back.
+    func answer() {
+        holdsFormats = false
+        holdsPhotos = false
+        let waiting = held
+        held = []
+        for reply in waiting {
+            reply()
+        }
+    }
 
     init(queue: DispatchQueue) {
         inner = SyntheticFrameSource(queue: queue)
@@ -368,9 +389,32 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
         inner.probe(second: second, completion: completion)
     }
 
+    func formats(lens: Lens) -> [FormatDescriptor] {
+        inner.formats(lens: lens)
+    }
+
+    func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        inner.lensOptions(for: slot, mode: mode, second: second)
+    }
+
+    func setZoom(_ factors: [CameraPosition: Double], ramps: Bool) {
+        inner.setZoom(factors, ramps: ramps)
+    }
+
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         lighterAsked.append(request.previewPlan != nil)
-        inner.apply(request, completion: completion)
+        let reply = {
+            if request.lens == self.refusedLens {
+                self.queue.async { completion(nil) }
+            } else {
+                self.inner.apply(request, completion: completion)
+            }
+        }
+        if holdsFormats {
+            held.append(reply)
+        } else {
+            reply()
+        }
     }
 
     func stop(completion: (@Sendable () -> Void)?) {
@@ -407,7 +451,11 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
                 self.delivered[camera] = data
                 photos.append(CapturedPhoto(camera: camera, data: data))
             }
-            completion(.captured(photos))
+            if self.holdsPhotos {
+                self.held.append { completion(.captured(photos)) }
+            } else {
+                completion(.captured(photos))
+            }
         }
     }
 }
