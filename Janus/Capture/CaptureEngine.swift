@@ -110,6 +110,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var photoTicket = 0
     /// The photo was asked of the photo outputs and has not come back yet.
     private var photoViaOutputs = false
+    /// The photo was asked for while the cameras were being set up: it is taken once they run.
+    private var photoWaits = false
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
     private var cameraSet: CameraSet?
@@ -299,6 +301,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.startPrepared = false
             self.photoPending = false
             self.photoViaOutputs = false
+            self.photoWaits = false
             self.publish { $0.isStarting = false }
             self.finishRecording(reason: .interrupted, then: completion)
             self.source.stop(completion: nil)
@@ -314,6 +317,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         isSuspended = false
         updateExposure { $0.clearSpot() }
         restarts = RestartBudget()
+        if let info = zoomInfos[.back], !info.isShownTwice {
+            // A recording that the pause ended left its lens behind: the zoom picks one again.
+            wantedLens = zoomControl.zoom(for: info, maySwitch: true).lens
+        }
         configure()
     }
 
@@ -436,6 +443,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + 0.3) {
                 if !self.settleLens() {
                     self.applyZoom()
+                    self.leaveFullFormat()
                 }
             }
             return true
@@ -602,11 +610,19 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             (slot, zoomInfo(for: slot, mode: mode, second: second, shownTwice: shownTwice, lens: lens))
         })
         if cameras != cameraSet {
-            // The tapped place belongs to the cameras before: the new ones must not start with it.
+            // The tapped place belongs to the cameras before: the new ones must not start with it. Another back
+            // lens leaves the front camera as it was.
+            var withThisLens = cameraSet
+            withThisLens?.lens = cameras.lens
+            let onlyLens = withThisLens == cameras
             cameraSet = cameras
             faces.reset()
             lock.withLock { sharedFaceAim = nil }
-            updateExposure { $0.clearSpot() }
+            updateExposure { control in
+                if !onlyLens || control.spot?.camera == .back {
+                    control.clearSpot()
+                }
+            }
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
             normalizeZoom()
         }
@@ -731,12 +747,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if self.needsConfigure || wantsFull, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
+            self.takeWaitingPhoto()
         }
     }
 
     /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
     private var holdsFullFormat: Bool {
-        startPending || startPrepared || (photoPending && !photoViaOutputs)
+        startPending || startPrepared || (photoPending && !photoViaOutputs && !photoWaits)
     }
 
     private static func lighterPlan(
@@ -1296,11 +1313,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
-    /// Back to the preview format, or to a new format if the heat asked for one.
+    /// To the lens the zoom asks for by now, else back to the preview format.
     private func afterRecording() {
         guard !isSuspended else { return }
         adjustFrameRate(for: thermal)
-        if ceiling != appliedCeiling {
+        if !settleLens() {
+            leaveFullFormat()
+        }
+    }
+
+    /// Back to the preview format, or to a new format if the heat asked for one.
+    private func leaveFullFormat() {
+        if ceiling != appliedCeiling, recorder == nil {
             configure()
         } else {
             restorePreview()
@@ -1341,17 +1365,25 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         queue.async {
             guard !self.photoPending else { return }
             self.photoPending = true
+            self.photoWaits = true
             self.photoTicket += 1
             let ticket = self.photoTicket
-            // The photo outputs take the photo from the running format: no switch away from the preview.
-            let viaOutputs = self.source.hasPhotoOutputs && !self.isConfiguring && self.active != nil
-            self.queue.asyncAfter(deadline: .now() + (viaOutputs ? 12 : 6)) { self.photoTimedOut(ticket) }
-            if viaOutputs {
-                self.photoViaOutputs = true
-                self.requestPhotoOutputs(ticket)
-            } else {
-                self.startFrameGrab()
-            }
+            self.takeWaitingPhoto()
+            // The photo outputs take longer than a video frame, and so does a wait for the cameras.
+            let patience: Double = self.photoWaits || self.photoViaOutputs ? 12 : 6
+            self.queue.asyncAfter(deadline: .now() + patience) { self.photoTimedOut(ticket) }
+        }
+    }
+
+    private func takeWaitingPhoto() {
+        guard photoPending, photoWaits, !isConfiguring else { return }
+        photoWaits = false
+        // The photo outputs take the photo from the running format: no switch away from the preview.
+        if source.hasPhotoOutputs, active != nil {
+            photoViaOutputs = true
+            requestPhotoOutputs(photoTicket)
+        } else {
+            startFrameGrab()
         }
     }
 
@@ -1391,7 +1423,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// The photo is taken from the first frame at the full format; the lighter preview format comes back after.
     private func takePhotoWhenReady() {
-        guard photoPending, !photoViaOutputs, !isConfiguring, active != nil else { return }
+        guard photoPending, !photoViaOutputs, !photoWaits, !isConfiguring, active != nil else { return }
         if recorder == nil, runningPreview { return }
         let ready = mode == .dual ? latest[.back] != nil && latest[.front] != nil : latest[driver] != nil
         guard ready else { return }
@@ -1404,6 +1436,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         guard photoPending, ticket == photoTicket else { return }
         photoPending = false
         photoViaOutputs = false
+        photoWaits = false
         publish(notice: .photoFailed)
         restorePreview()
     }
