@@ -153,8 +153,7 @@ final class AutoCutExportTests: XCTestCase {
                 directory: url.deletingLastPathComponent(),
                 pace: .normal
             ) { progress in
-                guard reading.cancelledAt == nil else { return }
-                reading.cancelledAt = progress
+                reading.reports.append(progress)
                 withUnsafeCurrentTask { $0?.cancel() }
             }
         }
@@ -164,7 +163,8 @@ final class AutoCutExportTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
-        XCTAssertLessThan(try XCTUnwrap(reading.cancelledAt), 0.5, "not cancelled while the first file was read")
+        XCTAssertEqual(reading.reports.count, 1, "read on after it was cancelled: \(reading.reports)")
+        XCTAssertLessThan(try XCTUnwrap(reading.reports.first), 0.5, "not cancelled while the first file was read")
     }
 }
 
@@ -173,5 +173,5 @@ private final class Finished: @unchecked Sendable {
 }
 
 private final class Reading: @unchecked Sendable {
-    var cancelledAt: Double?
+    var reports: [Double] = []
 }

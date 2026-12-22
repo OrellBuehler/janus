@@ -80,6 +80,7 @@ enum SoundAnalysis {
                 progress(Double(reported) / 100)
             }
         }
+        try Task.checkCancellation()
         if reader.status == .failed {
             throw RecompositorError.cannotRead(reader.error?.localizedDescription ?? "read failed")
         }
