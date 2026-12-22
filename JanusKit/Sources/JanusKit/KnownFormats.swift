@@ -5,18 +5,23 @@ public struct FormatKey: Codable, Hashable, Sendable {
     public var second: SecondSource
     public var photoPixelLimit: Int?
     public var candidate: Candidate
+    /// The back lens in the main picture; nil for the wide one, as in caches from before there was a choice.
+    public var lens: Lens?
 
     public init(
         mode: CaptureMode,
         singleCamera: CameraPosition,
         second: SecondSource,
         photoPixelLimit: Int?,
-        candidate: Candidate
+        candidate: Candidate,
+        lens: Lens = .wide
     ) {
         self.mode = mode
-        // The camera only matters in single mode, the second picture only in dual mode.
+        // The camera only matters in single mode, the second picture only in dual mode, the lens only where the back
+        // camera runs.
         self.singleCamera = mode == .single ? singleCamera : .back
         self.second = mode == .dual ? second : .front
+        self.lens = lens == .wide || (mode == .single && singleCamera == .front) ? nil : lens
         self.photoPixelLimit = photoPixelLimit
         self.candidate = candidate
     }

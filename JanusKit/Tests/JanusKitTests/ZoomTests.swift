@@ -1,0 +1,265 @@
+@testable import JanusKit
+import Testing
+
+private func option(_ lens: Lens, _ factor: Double, _ zoom: ClosedRange<Double> = 1 ... 100) -> LensOption {
+    LensOption(lens: lens, factor: factor, zoom: zoom)
+}
+
+private func back(_ lenses: [LensOption], running: Lens = .wide) -> ZoomInfo {
+    ZoomInfo(camera: .back, lenses: lenses, running: running)
+}
+
+private let allLenses = [option(.ultraWide, 0.5), option(.wide, 1), option(.telephoto, 5)]
+
+private func factors(_ zoom: Zoom) -> [Double] {
+    zoom.items.map(\.factor)
+}
+
+private func active(_ zoom: Zoom) -> Double? {
+    zoom.items.first { $0.state == .active }?.factor
+}
+
+private func unavailable(_ zoom: Zoom) -> [Double] {
+    zoom.items.filter { $0.state == .unavailable }.map(\.factor)
+}
+
+struct LensFactorTests {
+    @Test func theSwitchOverFactorsAreRelativeToTheWideLens() {
+        let triple: [Lens] = [.ultraWide, .wide, .telephoto]
+        #expect(ZoomPolicy.lensFactors(of: triple, switchOvers: [2, 10]) == [.ultraWide: 0.5, .wide: 1, .telephoto: 5])
+        #expect(ZoomPolicy.lensFactors(of: triple, switchOvers: [2, 6])[.telephoto] == 3)
+        #expect(ZoomPolicy.lensFactors(of: triple, switchOvers: [2, 8])[.telephoto] == 4)
+        #expect(ZoomPolicy.lensFactors(of: [.ultraWide, .wide], switchOvers: [2]) == [.ultraWide: 0.5, .wide: 1])
+        #expect(ZoomPolicy.lensFactors(of: [.wide, .telephoto], switchOvers: [2]) == [.wide: 1, .telephoto: 2])
+    }
+
+    @Test func factorsThatDoNotFitLeaveTheWideLensAlone() {
+        #expect(ZoomPolicy.lensFactors(of: [.ultraWide, .wide], switchOvers: []) == [.wide: 1])
+        #expect(ZoomPolicy.lensFactors(of: [.ultraWide, .telephoto], switchOvers: [2]) == [.wide: 1])
+    }
+}
+
+struct ZoomPolicyTests {
+    @Test func startsAtOneOnTheWideLens() {
+        let zoom = ZoomPolicy.zoom(nil, info: back(allLenses), maySwitch: true)
+        #expect(zoom.lens == .wide)
+        #expect(zoom.deviceFactor == 1)
+        #expect(zoom.factor == 1)
+        #expect(factors(zoom) == [0.5, 1, 2, 5])
+        #expect(active(zoom) == 1)
+        #expect(unavailable(zoom).isEmpty)
+    }
+
+    @Test(arguments: [
+        (0.5, Lens.ultraWide, 1.0),
+        (0.7, Lens.ultraWide, 1.4),
+        (1.0, Lens.wide, 1.0),
+        (3.0, Lens.wide, 3.0),
+        (4.9, Lens.wide, 4.9),
+        (4.97, Lens.telephoto, 1.0),
+        (5.0, Lens.telephoto, 1.0),
+        (7.0, Lens.telephoto, 1.4),
+    ])
+    func theFactorPicksTheLens(wanted: Double, lens: Lens, device: Double) {
+        let zoom = ZoomPolicy.zoom(wanted, info: back(allLenses), maySwitch: true)
+        #expect(zoom.lens == lens)
+        #expect(isClose(zoom.deviceFactor, device))
+        #expect(zoom.factor == wanted)
+    }
+
+    @Test func theActiveItemIsTheLastOneReached() {
+        let info = back(allLenses)
+        #expect(active(ZoomPolicy.zoom(0.9, info: info, maySwitch: true)) == 0.5)
+        #expect(active(ZoomPolicy.zoom(1.9, info: info, maySwitch: true)) == 1)
+        #expect(active(ZoomPolicy.zoom(2, info: info, maySwitch: true)) == 2)
+        #expect(active(ZoomPolicy.zoom(9, info: info, maySwitch: true)) == 5)
+    }
+
+    @Test func staysWithinWhatTheLensesAndTheAppAllow() {
+        #expect(ZoomPolicy.zoom(0.1, info: back(allLenses), maySwitch: true).factor == 0.5)
+        #expect(ZoomPolicy.zoom(100, info: back(allLenses), maySwitch: true).factor == 10)
+        let long = [option(.wide, 1), option(.telephoto, 8)]
+        #expect(ZoomPolicy.zoom(100, info: back(long), maySwitch: true).factor == 16)
+        let small = [option(.wide, 1, 1 ... 3)]
+        #expect(ZoomPolicy.zoom(100, info: back(small), maySwitch: true).deviceFactor == 3)
+    }
+
+    @Test func aFormatThatStartsAboveOneIsNotAskedForLess() {
+        let zoom = ZoomPolicy.zoom(nil, info: back([option(.wide, 1, 1.2 ... 10)]), maySwitch: true)
+        #expect(zoom.factor == 1.2)
+        #expect(zoom.deviceFactor == 1.2)
+        #expect(active(zoom) == 1)
+    }
+
+    @Test func aRecordingStaysOnTheWideLensAndZoomsIt() {
+        let near = ZoomPolicy.zoom(0.5, info: back(allLenses), maySwitch: false)
+        #expect(near.lens == .wide)
+        #expect(near.factor == 1)
+        #expect(unavailable(near) == [0.5, 5])
+
+        let far = ZoomPolicy.zoom(7, info: back(allLenses), maySwitch: false)
+        #expect(far.lens == .wide)
+        #expect(far.deviceFactor == 7)
+        #expect(active(far) == 2)
+    }
+
+    @Test func aRecordingOnAnotherLensKeepsThatLens() {
+        let tele = ZoomPolicy.zoom(1, info: back(allLenses, running: .telephoto), maySwitch: false)
+        #expect(tele.lens == .telephoto)
+        #expect(tele.factor == 5)
+        #expect(tele.deviceFactor == 1)
+        #expect(unavailable(tele) == [0.5, 1, 2])
+        #expect(active(tele) == 5)
+
+        let wider = ZoomPolicy.zoom(1.5, info: back(allLenses, running: .ultraWide), maySwitch: false)
+        #expect(wider.lens == .ultraWide)
+        #expect(wider.deviceFactor == 3)
+        #expect(unavailable(wider) == [1, 2, 5])
+        #expect(active(wider) == 0.5)
+    }
+
+    @Test func aLensThatIsNotThereLeavesItsFactorToTheOthers() {
+        let zoom = ZoomPolicy.zoom(5, info: back([option(.ultraWide, 0.5), option(.wide, 1)]), maySwitch: true)
+        #expect(zoom.lens == .wide)
+        #expect(zoom.deviceFactor == 5)
+        #expect(factors(zoom) == [0.5, 1, 2])
+    }
+
+    @Test func theFrontCameraHasOneAndTwoIfItCan() {
+        let front = ZoomInfo(camera: .front, lenses: [option(.wide, 1)], isFront: true)
+        let zoom = ZoomPolicy.zoom(100, info: front, maySwitch: true)
+        #expect(factors(zoom) == [1, 2])
+        #expect(zoom.factor == 4)
+        let fixed = ZoomInfo(camera: .front, lenses: [option(.wide, 1, 1 ... 1.5)], isFront: true)
+        #expect(factors(ZoomPolicy.zoom(nil, info: fixed, maySwitch: true)) == [1])
+    }
+
+    @Test func oneCameraShownTwiceCropsInsteadOfZooming() {
+        let twice = ZoomInfo(camera: .back, lenses: [option(.wide, 1, 1 ... 4)], isShownTwice: true)
+        let zoom = ZoomPolicy.zoom(9, info: twice, maySwitch: true)
+        #expect(zoom.deviceFactor == 1)
+        #expect(zoom.factor == 4)
+        #expect(factors(zoom) == [1, 2])
+        #expect(active(zoom) == 2)
+    }
+
+    @Test func aSecondLensInTheLargePictureCountsFromItsOwnFactor() {
+        let ultraWide = ZoomInfo(camera: .second(.ultraWide), lenses: [option(.ultraWide, 0.5)], running: .ultraWide)
+        let zoom = ZoomPolicy.zoom(nil, info: ultraWide, maySwitch: true)
+        #expect(zoom.factor == 0.5)
+        #expect(zoom.deviceFactor == 1)
+        #expect(factors(zoom) == [0.5, 1])
+        let telephoto = ZoomInfo(camera: .second(.telephoto), lenses: [option(.telephoto, 5)], running: .telephoto)
+        #expect(factors(ZoomPolicy.zoom(nil, info: telephoto, maySwitch: true)) == [5, 10])
+    }
+
+    @Test func withoutALensThereIsNothingToOffer() {
+        let zoom = ZoomPolicy.zoom(2, info: back([]), maySwitch: true)
+        #expect(zoom.items.isEmpty)
+        #expect(zoom.deviceFactor == 1)
+    }
+}
+
+struct ZoomControlTests {
+    @Test func eachCameraKeepsItsZoom() {
+        let main = back(allLenses)
+        let front = ZoomInfo(camera: .front, lenses: [option(.wide, 1)], isFront: true)
+        var control = ZoomControl()
+        control.set(3, info: main, maySwitch: true)
+        control.set(2, info: front, maySwitch: true)
+        #expect(control.zoom(for: main, maySwitch: true).factor == 3)
+        #expect(control.zoom(for: front, maySwitch: true).factor == 2)
+    }
+
+    @Test func remembersWhatTheCameraCouldDo() {
+        var control = ZoomControl()
+        control.set(100, info: back(allLenses), maySwitch: true)
+        #expect(control.factors[.back] == 10)
+        control.set(0.5, info: back(allLenses), maySwitch: false)
+        #expect(control.factors[.back] == 1)
+    }
+
+    @Test func theCameraOfAPictureDependsOnTheSecondOne() {
+        #expect(ZoomedCamera(slot: .back, second: .telephoto) == .back)
+        #expect(ZoomedCamera(slot: .front, second: .front) == .front)
+        #expect(ZoomedCamera(slot: .front, second: .same) == .front)
+        #expect(ZoomedCamera(slot: .front, second: .ultraWide) == .second(.ultraWide))
+        #expect(SecondSource.telephoto.lens == .telephoto)
+        #expect(SecondSource.front.lens == nil)
+    }
+}
+
+struct ZoomTextTests {
+    @Test func writesAtMostOneDecimal() {
+        #expect(ZoomText.number(1) == "1")
+        #expect(ZoomText.number(1.44) == "1.4")
+        #expect(ZoomText.number(0.5) == "0.5")
+        #expect(ZoomText.number(4.97) == "5")
+        #expect(ZoomText.number(2.5, separator: ",") == "2,5")
+        #expect(ZoomText.short(0.5) == ".5")
+        #expect(ZoomText.short(0.5, separator: ",") == ",5")
+        #expect(ZoomText.short(10) == "10")
+    }
+}
+
+struct ZoomLayoutTests {
+    @Test func theCropZoomOfAPictureWaitsWhileItIsLarge() {
+        var layout = LayoutState.preset(.pip)
+        layout.panes[1].cropZoom = 2
+        var parked: [CameraPosition: Double] = [:]
+
+        layout.swap()
+        layout.parkCropZooms(&parked)
+        #expect(layout.panes[0].camera == .front)
+        #expect(layout.panes[0].cropZoom == 1)
+        #expect(layout.panes[1].cropZoom == 1)
+        #expect(parked == [.front: 2])
+
+        layout.swap()
+        layout.parkCropZooms(&parked)
+        #expect(layout.panes[1].camera == .front)
+        #expect(layout.panes[1].cropZoom == 2)
+        #expect(parked.isEmpty)
+    }
+
+    @Test func storedCropZoomsOfLargePicturesGo() {
+        var pip = LayoutState.preset(.pip)
+        pip.panes[0].cropZoom = 3
+        pip.panes[1].cropZoom = 2
+        pip.resetLargeCropZooms()
+        #expect(pip.panes.map(\.cropZoom) == [1, 2])
+
+        var halves = LayoutState.preset(.sideBySide)
+        halves.panes[0].cropZoom = 3
+        halves.panes[1].cropZoom = 2
+        halves.panes[1].cropCenter = LayoutPoint(x: 0.2, y: 0.5)
+        halves.resetLargeCropZooms()
+        #expect(halves.panes.map(\.cropZoom) == [1, 1])
+        #expect(halves.panes[1].cropCenter == LayoutPoint(x: 0.2, y: 0.5))
+    }
+}
+
+struct ZoomExposureTests {
+    @Test func aZoomEndsATappedPlace() {
+        var control = ExposureControl()
+        control.tap(.back, at: LayoutPoint(x: 0.6, y: 0.5))
+        control.zoomed(.front, by: 2)
+        control.zoomed(.back, by: 1)
+        #expect(control.spot != nil)
+        control.zoomed(.back, by: 2)
+        #expect(control.spot == nil)
+    }
+
+    @Test func aLockedPlaceMovesWithWhatItShows() throws {
+        var control = ExposureControl()
+        control.tap(.back, at: LayoutPoint(x: 0.6, y: 0.25), locks: true)
+        control.zoomed(.back, by: 2)
+        var spot = try #require(control.spot)
+        #expect(isClose(spot.shownPoint.x, 0.7))
+        #expect(isClose(spot.shownPoint.y, 0))
+        #expect(spot.point == LayoutPoint(x: 0.6, y: 0.25))
+        control.zoomed(.back, by: 0.5)
+        spot = try #require(control.spot)
+        #expect(spot.shownPoint == LayoutPoint(x: 0.6, y: 0.25))
+    }
+}

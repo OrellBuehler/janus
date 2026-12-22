@@ -38,6 +38,27 @@ struct KnownFormatsTests {
         #expect(known.pick(from: plan) { key($0, second: .telephoto) } == .unknown)
     }
 
+    @Test func anotherLensIsNotKnownAndOldCachesAreOfTheWideOne() throws {
+        let format = candidate(Rung(.uhd4k, 30))
+        func lensKey(_ lens: Lens, mode: CaptureMode = .dual, camera: CameraPosition = .back) -> FormatKey {
+            FormatKey(
+                mode: mode,
+                singleCamera: camera,
+                second: .front,
+                photoPixelLimit: nil,
+                candidate: format,
+                lens: lens
+            )
+        }
+        #expect(lensKey(.wide) == key(format))
+        #expect(lensKey(.ultraWide) != key(format))
+        #expect(lensKey(.telephoto) != lensKey(.ultraWide))
+        #expect(lensKey(.ultraWide, mode: .single, camera: .front) == lensKey(.wide, mode: .single, camera: .front))
+        let stored = try #require(String(data: JSONEncoder().encode(lensKey(.wide)), encoding: .utf8))
+        #expect(!stored.contains("lens"))
+        #expect(try JSONDecoder().decode(FormatKey.self, from: Data(stored.utf8)) == key(format))
+    }
+
     @Test func roundTripsThroughJSON() throws {
         var known = KnownFormats()
         known[key(candidate(Rung(.uhd4k, 30)))] = FormatVerdict(usable: true, hardwareCost: 0.5, photoOutputs: true)

@@ -122,6 +122,8 @@ public enum LayoutLimits {
     public static let dividerMin = 0.3
     public static let dividerMax = 0.7
     public static let maxCropZoom = 4.0
+    /// How far beside the small picture a pinch still counts for it.
+    public static let pipPinchMargin = 0.08
     public static let pipMinAspect = 0.5
     public static let pipMaxAspect = 2.0
     public static let pipVerticalAspect = 9.0 / 16.0
@@ -490,6 +492,26 @@ public extension LayoutState {
             panes[index].cropZoom = 1
             panes[index].cropCenter = .center
         }
+    }
+
+    /// The large pictures are zoomed by their cameras, so a crop zoom belongs to the small one alone: what a picture
+    /// had while it was small waits in `parked` until it is small again.
+    mutating func parkCropZooms(_ parked: inout [CameraPosition: Double]) {
+        for index in panes.indices {
+            let camera = panes[index].camera
+            if index == pipIndex {
+                panes[index].cropZoom = parked.removeValue(forKey: camera) ?? panes[index].cropZoom
+            } else if panes[index].cropZoom != 1 {
+                parked[camera] = panes[index].cropZoom
+                panes[index].cropZoom = 1
+            }
+        }
+    }
+
+    /// Layouts stored before the cameras zoomed can carry a crop zoom of a large picture.
+    mutating func resetLargeCropZooms() {
+        var dropped: [CameraPosition: Double] = [:]
+        parkCropZooms(&dropped)
     }
 }
 

@@ -82,6 +82,12 @@ public struct ExposureControl: Hashable, Sendable {
         public let tap: Int
         public let isLocked: Bool
         public fileprivate(set) var bias = 0.0
+        fileprivate var scale = 1.0
+
+        /// Where the place lies in the picture now: a zoom around the middle moves it.
+        public var shownPoint: LayoutPoint {
+            LayoutPoint(x: 0.5 + (point.x - 0.5) * scale, y: 0.5 + (point.y - 0.5) * scale)
+        }
     }
 
     public private(set) var bias = 0.0
@@ -107,6 +113,17 @@ public struct ExposureControl: Hashable, Sendable {
 
     public mutating func clearSpot() {
         spot = nil
+    }
+
+    /// A zoom shows another part of the scene: like a new scene it ends a tapped place. A locked one stays, and moves
+    /// in the picture with what it shows.
+    public mutating func zoomed(_ camera: CameraPosition, by ratio: Double) {
+        guard spot?.camera == camera, ratio > 0, abs(ratio - 1) > 1e-6 else { return }
+        if spot?.isLocked == true {
+            spot?.scale *= ratio
+        } else {
+            spot = nil
+        }
     }
 
     public mutating func sceneChanged() {
@@ -188,7 +205,7 @@ public extension LayoutState {
     ) -> LayoutPoint? {
         guard let index = paneIndex(for: spot.camera), index != pipIndex else { return nil }
         let point = panes[index].canvasPoint(
-            sensor: spot.point,
+            sensor: spot.shownPoint,
             canvasAspect: canvasAspect,
             sourceAspect: sourceAspect,
             mirrored: mirrored,

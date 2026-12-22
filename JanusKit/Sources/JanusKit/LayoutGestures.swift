@@ -81,7 +81,7 @@ public extension LayoutState {
         choosingSection: Bool,
         canvasAspect: Double
     ) -> Bool {
-        if let pip = pipIndex, panes[pip].frame.contains(point, margin: 0.08) {
+        if let pip = pipIndex, panes[pip].frame.contains(point, margin: LayoutLimits.pipPinchMargin) {
             guard !choosingSection else {
                 zoomCrop(paneAt: pip, scale: scale)
                 return false
