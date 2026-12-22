@@ -57,6 +57,15 @@ public struct AutoCutRecord: Codable, Hashable, Sendable {
     }
 }
 
+public extension LayoutState {
+    /// With `camera` as the large picture. Only picture in picture has a large one: its two pictures change places.
+    mutating func showLarge(_ camera: CameraPosition) {
+        if pipIndex != nil, primary != camera {
+            swap()
+        }
+    }
+}
+
 public extension LayoutTimeline {
     /// Which picture is the large one over time: at the start and at each change.
     var largePictures: [AutoCut] {
@@ -67,8 +76,7 @@ public extension LayoutTimeline {
         return result
     }
 
-    /// The same layouts with the large picture that `cuts` say. Only picture in picture has a large one: its two
-    /// pictures change places there, and everything else stays.
+    /// The same layouts with the large picture that `cuts` say; everything else stays.
     func showingLarge(_ cuts: [AutoCut]) -> LayoutTimeline {
         var shown: [LayoutEvent] = []
         var event = 0
@@ -82,12 +90,35 @@ public extension LayoutTimeline {
                 cut += 1
             }
             var layout = events[event].layout
-            if cuts.indices.contains(cut), layout.pipIndex != nil, layout.primary != cuts[cut].large {
-                layout.swap()
+            if cuts.indices.contains(cut) {
+                layout.showLarge(cuts[cut].large)
             }
             shown.append(LayoutEvent(time: time, layout: layout))
         }
         return LayoutTimeline(events: shown, fallback: events[0].layout)
+    }
+
+    /// `setEverywhere` that leaves which picture is large over time as it was: cuts and swaps stay.
+    mutating func setEverywhereKeepingLarge(_ layout: LayoutState) {
+        let large = largePictures
+        setEverywhere(layout)
+        self = showingLarge(large)
+    }
+
+    /// `record` that keeps the cuts: a change that leaves the large picture as it is at `time`, a move or a resize,
+    /// passes them without undoing them. A swap is recorded like any change.
+    mutating func recordKeepingLarge(
+        _ layout: LayoutState,
+        at time: Double,
+        after previous: Double,
+        frameDuration: Double
+    ) {
+        let large = largePictures
+        let isSwap = layout.primary != self.layout(at: time).primary
+        record(layout, at: time, after: previous, frameDuration: frameDuration)
+        if !isSwap {
+            self = showingLarge(large)
+        }
     }
 
     /// New automatic cuts in place of any earlier ones, and what to remember to take them away again.
@@ -120,6 +151,11 @@ public enum AutoCutBlocker: String, CaseIterable, Sendable {
 }
 
 public extension Sidecar {
+    /// Front and back sound ended so near the start that there was nothing to compare.
+    func lostSideSoundsEarly(duration: Double) -> Bool {
+        soundSharedFrom.map { $0 < min(10, duration / 2) } ?? false
+    }
+
     func autoCutBlocker(isVideo: Bool, timeline: LayoutTimeline) -> AutoCutBlocker? {
         if !isVideo { return .photo }
         if files.isOneFile || secondSource == .same { return .oneCamera }

@@ -99,6 +99,70 @@ struct AutoCutTimelineTests {
         #expect(recorded.hasOwnSwaps(since: applied.record))
     }
 
+    @Test func everywhereKeepsTheCutsAndTheSwapsByHand() {
+        var edited = timeline([(0, pip())]).showingLarge(cuts)
+        let record = AutoCutRecord(pace: .normal, cuts: cuts, before: [AutoCut(time: 0, large: .back)])
+        // A swap by hand after the last cut, and the small picture moved in the stretch before it.
+        edited.record(swapped(pip()), at: 8, after: 8, frameDuration: 1.0 / 30)
+        edited.replace(at: 7, with: moved(edited.layout(at: 7)))
+        let large = edited.largePictures
+        edited.setEverywhereKeepingLarge(edited.layout(at: 7))
+        #expect(edited.largePictures == large)
+        #expect(edited.changeTimes == [2, 6, 8])
+        for time in [1.0, 3, 7, 9] {
+            #expect(edited.layout(at: time).panes[1].frame == moved(pip()).panes[1].frame)
+        }
+        #expect(edited.hasOwnSwaps(since: record))
+        let removed = edited.removingCuts(record)
+        #expect(removed.largePictures == [AutoCut(time: 0, large: .back)])
+        #expect(removed.layout(at: 3).panes[1].frame == moved(pip()).panes[1].frame)
+    }
+
+    @Test func everywhereFromAnyStretchGivesTheSamePlaces() {
+        let applied = timeline([(0, pip())]).cut(cuts, pace: .normal, replacing: nil)
+        var edited = applied.timeline
+        edited.setEverywhereKeepingLarge(edited.layout(at: 3))
+        #expect(edited == applied.timeline)
+        #expect(!edited.hasOwnSwaps(since: applied.record))
+    }
+
+    @Test func aMoveRecordedWhileItPlaysKeepsTheCutsItPasses() {
+        var edited = timeline([(0, pip())]).showingLarge(cuts)
+        // As the editor records a drag: step after step, each with the large picture that shows then.
+        edited.recordKeepingLarge(moved(pip()), at: 1, after: 1, frameDuration: 1.0 / 30)
+        edited.recordKeepingLarge(swapped(moved(pip())), at: 3, after: 1, frameDuration: 1.0 / 30)
+        #expect(edited.largePictures == cuts)
+        #expect(edited.layout(at: 1.5).panes[1].frame == moved(pip()).panes[1].frame)
+        #expect(edited.layout(at: 2.5).primary == .front)
+        #expect(edited.layout(at: 2.5).panes[1].frame == moved(pip()).panes[1].frame)
+        #expect(edited.layout(at: 4).panes[1].frame == moved(pip()).panes[1].frame)
+        #expect(edited.layout(at: 7) == pip())
+    }
+
+    @Test func aSwapRecordedWhileItPlaysStaysASwap() {
+        var edited = timeline([(0, pip())]).showingLarge(cuts)
+        edited.recordKeepingLarge(pip(), at: 3, after: 3, frameDuration: 1.0 / 30)
+        #expect(edited.layout(at: 2.5).primary == .front)
+        #expect(edited.layout(at: 3.5).primary == .back)
+    }
+
+    @Test func removingThemAfterTheSidecarWasSavedAndReadGivesBackWhatWasBefore() throws {
+        let before = timeline([(0, pip()), (4, moved(pip()))])
+        let applied = before.cut(cuts, pace: .normal, replacing: nil)
+        let sidecar = Sidecar(
+            canvas: Canvas(width: 1080, height: 1920),
+            dynamicRange: .sdr,
+            frameRate: 30,
+            files: SidecarFiles(back: "REC_0001_back.mov", front: "REC_0001_front.mov"),
+            layoutEvents: before.events,
+            editedEvents: applied.timeline.events,
+            sound: .frontAndBack,
+            autoCut: applied.record
+        )
+        let read = try Sidecar.decode(sidecar.encoded())
+        #expect(try read.timeline.removingCuts(#require(read.autoCut)) == before)
+    }
+
     @Test func sideBySideHasNoLargePictureAndStays() {
         let split = LayoutState.preset(.sideBySide, primary: .back, canvasAspect: portraitAspect)
         let before = timeline([(0, pip()), (3, split), (8, pip())])
@@ -162,6 +226,16 @@ struct AutoCutSidecarTests {
         let decoded = try Sidecar.decode(Data(newer.utf8))
         #expect(decoded.autoCut == nil)
         #expect(decoded.layoutEvents.count == 1)
+    }
+
+    @Test func soundLostNearTheStartLeftNothingToCompare() {
+        var lost = sidecar()
+        #expect(!lost.lostSideSoundsEarly(duration: 60))
+        lost.soundSharedFrom = 2
+        #expect(lost.lostSideSoundsEarly(duration: 60))
+        #expect(!lost.lostSideSoundsEarly(duration: 3))
+        lost.soundSharedFrom = 30
+        #expect(!lost.lostSideSoundsEarly(duration: 600))
     }
 
     @Test func cutsNeedAVideoWithFrontAndBackSoundInPictureInPicture() {
