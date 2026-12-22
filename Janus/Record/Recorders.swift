@@ -57,16 +57,16 @@ extension Recorder {
 /// Offers the writers what they could not take until they do, before their files are closed; two seconds at most.
 private func offerRest(
     on queue: DispatchQueue,
-    tries: Int = 200,
+    until deadline: DispatchTime = .now() + 2,
     offer: @escaping @Sendable () -> Bool,
     then: @escaping @Sendable () -> Void
 ) {
-    guard !offer(), tries > 0 else {
+    guard !offer(), DispatchTime.now() < deadline else {
         then()
         return
     }
     queue.asyncAfter(deadline: .now() + 0.01) {
-        offerRest(on: queue, tries: tries - 1, offer: offer, then: then)
+        offerRest(on: queue, until: deadline, offer: offer, then: then)
     }
 }
 
@@ -387,6 +387,8 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     }
 
     private func writeRest() {
+        // Nothing is mixed for a writer that cannot take it now.
+        guard mixdown?.isWaiting == true, writer.takesAudio() else { return }
         mixdown?.finish { writer.offer(audio: $0) }
     }
 
