@@ -103,6 +103,8 @@ Every change is written down with its time.</pre>
     <div class="recompose-copy">
       <h3>Same take, new frame</h3>
       <p>Export a two-file recording as one video whenever you like: with the layout you used while filming, or with another one. A preview shows the result before you export, and in picture in picture you drag the small picture to where you want it. The originals stay untouched.</p>
+      <p><b>The sound can follow too.</b> With front and back sound switched on, the sound follows the large picture, and the editor lets you pick a side instead.</p>
+      <p><b>Cuts by who is speaking.</b> Film with front and back sound into two files, and one tap in the editor makes whoever is speaking the large picture. Calm, normal or lively, and every cut stays yours to change.</p>
       <div class="seg small" role="group" aria-label="Main camera for the export">
         <button type="button" data-primary="back" class="on">Back as main</button>
         <button type="button" data-primary="front">Front as main</button>
@@ -135,7 +137,9 @@ Every change is written down with its time.</pre>
         <li><b>HDR when you want it.</b> The default is 4K at 30 frames in SDR, which the phone can hold. Choose 10-bit HLG or 60 frames in Settings; if both cameras cannot carry it together, the app falls back to SDR at the same size.</li>
         <li><b>Settings that cannot work are greyed out</b> and say why, instead of failing after you tap record.</li>
         <li><b>One camera, full power.</b> Single-camera mode reaches the formats that two cameras cannot.</li>
-        <li><b>Not only the selfie camera.</b> The second picture can also come from the ultra-wide or telephoto lens on the back, where the phone can run it next to the main camera, or be a zoomed crop of the same camera.</li>
+        <li><b>Not only the selfie camera.</b> The second picture can also come from the ultra-wide or telephoto lens on the back, where the phone can run it next to the main camera, or be a zoomed crop of the same camera. It can follow the face in it, so you stay in view while you move.</li>
+        <li><b>Zoom that uses the lenses.</b> Pinch the large picture or tap 0.5, 1, 2 or the telephoto factor: the back camera switches to that lens. A recording keeps its lens and zooms it digitally.</li>
+        <li><b>Steady when you walk.</b> Switch on stabilization for steadier videos; the picture gets a little narrower.</li>
       </ul>
       <button type="button" class="swap" id="rerun">Run the example again</button>
       <p class="note">Example with invented numbers. The real values come from your iPhone and show up under Settings → Diagnostics.</p>
@@ -150,8 +154,8 @@ Every change is written down with its time.</pre>
   <div class="grid">
     <article><span class="glyph heat"></span><h3>Gets warm, slows down</h3><p>A hot recording lowers its frame rate and tells you, instead of stopping. While nothing records the cameras run a lighter format, and they pause after two minutes without a touch.</p></article>
     <article><span class="glyph call"></span><h3>A call comes in</h3><p>Whatever interrupts the camera, the recording is closed properly. What you filmed up to then plays.</p></article>
-    <article><span class="glyph photo"></span><h3>Photos too</h3><p>One tap takes a real photo with each camera and composes them in the layout on screen, with the lens details of the main picture.</p></article>
-    <article><span class="glyph lock"></span><h3>Stays on the phone</h3><p>No account, no tracking, no network code. Recordings go to the app's library and, if you allow it, to Photos.</p></article>
+    <article><span class="glyph photo"></span><h3>Photos too</h3><p>One tap takes a real photo with each camera and composes them in the layout on screen, with the lens details of the main picture. A self-timer and the volume buttons work for photos and videos.</p></article>
+    <article><span class="glyph lock"></span><h3>Stays on the phone</h3><p>No account, no tracking, no network code. Recordings go to the app's library and, if you allow it, to Photos. Where you took them is saved only if you switch that on.</p></article>
   </div>
 </section>
 
@@ -168,7 +172,7 @@ Every change is written down with its time.</pre>
   </ol>
   <div class="numbers">
     <div><b>0</b><span>dependencies</span></div>
-    <div><b>255</b><span>logic tests, run on Linux</span></div>
+    <div><b>600+</b><span>logic tests, run on Linux</span></div>
     <div><b>1</b><span>layout model for preview, recording and export</span></div>
     <div><b>2</b><span>languages: English and German</span></div>
   </div>
