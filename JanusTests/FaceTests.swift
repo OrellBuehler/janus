@@ -194,6 +194,7 @@ final class FaceTests: XCTestCase {
             store: store,
             faceDetector: detector
         )
+        addTeardownBlock { engine.suspend() }
         return (engine, library)
     }
 
@@ -539,7 +540,10 @@ final class FaceTests: XCTestCase {
         XCTAssertTrue(wait { engine.snapshot.isReady && detector.count > 2 })
         engine.startRecording()
         XCTAssertTrue(wait { engine.snapshot.isRecording })
+        let searched = detector.count
         pump(1.5)
+        // The searches run at a low priority: on a busy machine hardly one may end within that time.
+        XCTAssertTrue(wait { detector.count > searched + 4 })
         engine.stopRecording()
         XCTAssertTrue(wait { isSaved(engine) })
         let url = try XCTUnwrap(library.items().first?.sidecar)
@@ -552,7 +556,7 @@ final class FaceTests: XCTestCase {
         XCTAssertEqual(sidecar.layoutEvents.first?.layout.followsFace, true)
         XCTAssertNil(sidecar.faceTracks?.back)
         let track = try XCTUnwrap(sidecar.faceTracks?.front)
-        XCTAssertGreaterThan(track.samples.count, 3)
+        XCTAssertGreaterThan(track.samples.count, 3, "samples at \(track.samples.map(\.time))")
         XCTAssertTrue(track.hasFaces)
         // The samples from before the start: the recording begins where the preview was.
         XCTAssertLessThan(try XCTUnwrap(track.samples.first).time, 0.3)
