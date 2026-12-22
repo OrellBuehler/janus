@@ -25,16 +25,18 @@ public struct ArrivalDelays: Sendable {
         median((recent[camera] ?? []).map(\.delay))
     }
 
-    /// How many frames of the camera that is ahead wait for the other one; nil until enough of both have come.
-    public var framesApart: Int? {
+    /// The frames of a format at `recording` per second that the camera ahead delivers while the other one is still
+    /// behind, judged from frames that came at `running` per second; nil until enough of both have.
+    public func framesApart(running: Int, recording: Int) -> Int? {
         guard CameraPosition.allCases.allSatisfy({ recent[$0]?.count == window }),
               let back = delay(of: .back), let front = delay(of: .front)
         else { return nil }
         let ahead = recent[back < front ? .back : .front] ?? []
-        // Counted in the frames that came, not in those of the format: a camera that delivers fewer holds fewer.
         guard let interval = median(zip(ahead, ahead.dropFirst()).map { $1.captured - $0.captured }), interval > 0
         else { return nil }
-        return Int((abs(back - front) / interval).rounded())
+        // A source that delivers slower than its format holds its frames back that much longer.
+        let stretch = max(1, interval * Double(running))
+        return Int((abs(back - front) / stretch * Double(recording)).rounded())
     }
 
     private func median(_ values: [Double]) -> Double? {

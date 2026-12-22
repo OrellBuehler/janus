@@ -92,6 +92,39 @@ final class SettingsScreenTests: XCTestCase {
         XCTAssertFalse(SettingsStore.shared.settings.location)
     }
 
+    func testTheFooterSaysWhenStabilizationCannotWork() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        SettingsStore.shared.settings = AppSettings(stabilization: true)
+        let queue = DispatchQueue(label: "settings-tests")
+        let source = SyntheticFrameSource(queue: queue)
+        source.stabilizationSupport = []
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "settings-tests-\(UUID().uuidString)"))
+        let store = SettingsStore(defaults: defaults)
+        store.update { $0.stabilization = true }
+        CapabilityCache.clear()
+        let engine = try CaptureEngine(
+            source: source,
+            queue: queue,
+            library: Library(root: temporaryDirectory()),
+            store: store
+        )
+        engine.start()
+        let deadline = Date().addingTimeInterval(20)
+        while !engine.snapshot.stabilizationUnavailable, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        let screen = SettingsViewController(engine: engine)
+        screen.loadViewIfNeeded()
+        let table: UITableView = screen.tableView
+        let footers = (0 ..< screen.numberOfSections(in: table)).compactMap {
+            screen.tableView(table, titleForFooterInSection: $0)
+        }
+        let note = L10n.tr("settings.stabilization.unavailable")
+        XCTAssertTrue(footers.contains { $0.contains(note) })
+        engine.suspend()
+    }
+
     /// A row of a section and the footer under that section.
     private func row(
         _ identifier: String,

@@ -80,7 +80,12 @@ final class SettingsViewController: UITableViewController {
         reload()
         guard observers.isEmpty else { return }
         // The app becomes active again after the permissions were changed in the system settings.
-        observers = [SettingsStore.didChange, UIApplication.didBecomeActiveNotification].map { name in
+        let names = [
+            SettingsStore.didChange,
+            UIApplication.didBecomeActiveNotification,
+            CaptureEngine.stabilizationDidChange,
+        ]
+        observers = names.map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.reload() }
             }
@@ -163,6 +168,10 @@ final class SettingsViewController: UITableViewController {
             savingFooter.append(showsOneCameraTwice ? "settings.saving.footer.same" : "settings.saving.footer")
         }
         savingFooter += ["settings.deleteFromPhotos.footer", "settings.location.footer"]
+        var videoFooter = ["settings.video.footer", "settings.stabilization.footer"]
+        if settings.stabilization, engine.snapshot.stabilizationUnavailable {
+            videoFooter.append("settings.stabilization.unavailable")
+        }
 
         var result = [
             group(
@@ -172,7 +181,7 @@ final class SettingsViewController: UITableViewController {
             ),
             group(
                 "settings.section.video",
-                footer: ["settings.video.footer", "settings.stabilization.footer"],
+                footer: videoFooter,
                 rows: [.resolution, .frameRate, .dynamicRange, .videoQuality, .stabilization]
             ),
             group("settings.section.sound", footer: soundFooter, rows: [.sound]),

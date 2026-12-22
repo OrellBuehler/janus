@@ -15,6 +15,7 @@ final class EngineTests: XCTestCase {
         store: SettingsStore? = nil,
         location: LocationProvider? = nil,
         drainTimeout: TimeInterval = 1.5,
+        keepsCache: Bool = false,
         _ change: (inout AppSettings) -> Void
     ) throws -> (CaptureEngine, Library) {
         let store = try store ?? makeStore()
@@ -25,7 +26,9 @@ final class EngineTests: XCTestCase {
         store.settings = settings
         let library = try Library(root: temporaryDirectory())
         let queue = DispatchQueue(label: "engine-tests")
-        CapabilityCache.clear()
+        if !keepsCache {
+            CapabilityCache.clear()
+        }
         let engine = CaptureEngine(
             source: source?(queue) ?? SyntheticFrameSource(queue: queue),
             queue: queue,
@@ -731,6 +734,7 @@ final class EngineTests: XCTestCase {
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertEqual(try stabilized(engine), [.back])
+        XCTAssertFalse(engine.snapshot.stabilizationUnavailable)
     }
 
     func testAFormatThatDoesNotFitWithStabilizationRunsWithoutIt() throws {
@@ -741,6 +745,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd1080, 30))
         XCTAssertFalse(engine.snapshot.fellBack)
         XCTAssertEqual(try stabilized(engine), [])
+        XCTAssertTrue(engine.snapshot.stabilizationUnavailable)
     }
 
     func testOneStabilizedCameraRecordsWithTheOtherOne() throws {
@@ -772,7 +777,7 @@ final class EngineTests: XCTestCase {
         engine.queue.sync { engine.latest.mapValues(\.time.seconds) }
     }
 
-    func testCamerasTooFarApartRunWithoutStabilizationUntilTheAppRestarts() throws {
+    func testCamerasTooFarApartRunWithoutStabilizationAlsoAfterARestart() throws {
         let store = try makeStore()
         let source = synthetic {
             $0.stabilizationSupport = [.back]
@@ -782,10 +787,96 @@ final class EngineTests: XCTestCase {
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
         XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+        XCTAssertTrue(engine.snapshot.stabilizationUnavailable)
         // A new format asks again, and gets none.
         store.update { $0.dual.resolution = .hd720 }
         XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
         XCTAssertEqual(try stabilized(engine), [])
+        engine.suspend()
+
+        let (restarted, _) = try makeEngine(source: source, keepsCache: true) { $0.stabilization = true }
+        restarted.start()
+        XCTAssertTrue(wait(restarted) { $0.isReady })
+        XCTAssertEqual(try stabilized(restarted), [])
+        XCTAssertTrue(restarted.snapshot.stabilizationUnavailable)
+    }
+
+    func testADelayOnlyTheRecordingFormatCannotBridgeIsSeenBeforeARecording() throws {
+        let source = synthetic {
+            $0.stabilizationSupport = [.back]
+            $0.stabilizationDelay = 5
+        }
+        let (engine, _) = try makeEngine(source: source) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+        // Five frames of the preview would still meet; the same time is ten frames of a recording at 60.
+        XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable })
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+    }
+
+    func testARecordingKeepsItsSessionWhenTheCamerasTurnOutTooFarApart() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let source = synthetic {
+            $0.stabilizationSupport = [.back]
+            $0.stabilizationDelay = 12
+            // No frames yet: the delays are measured once the recording runs.
+            $0.setSilent([.back, .front])
+        }
+        let (engine, library) = try makeEngine(source: source, drainTimeout: 60) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let cameras = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        cameras.setSilent([])
+        XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable })
+        waitForPictures(engine, cameras, after: 0.5)
+        XCTAssertTrue(engine.snapshot.isRecording)
+        XCTAssertEqual(try stabilized(engine), [.back])
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        XCTAssertEqual(library.items().count, 1)
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+    }
+
+    func testDelaysAreMeasuredAnewWheneverTheHeatCapChanges() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.lowPowerPreview = false
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        func isMeasured() -> Bool {
+            engine.queue.sync { engine.delays.delay(of: .back) != nil }
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 0.5)
+        engine.queue.sync {
+            XCTAssertNotNil(engine.delays.delay(of: .back))
+            engine.receive(.thermal(.serious))
+            XCTAssertNil(engine.delays.delay(of: .back))
+        }
+        XCTAssertTrue(wait(engine) { _ in isMeasured() })
+        // Without frames nothing is measured after the cap is lifted, which the end of the recording does.
+        source.setSilent([.back, .front])
+        engine.queue.async { engine.receive(.thermal(.fair)) }
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.currentFrameRate } == 60 })
+        XCTAssertFalse(isMeasured())
     }
 
     /// Waits until frames captured this long from now have reached the engine.

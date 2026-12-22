@@ -197,16 +197,26 @@ struct ArrivalDelaysTests {
         return delays
     }
 
-    @Test func theyAreCountedInFramesOfTheCameraThatIsAhead() {
-        #expect(delays(late: 0).framesApart == 0)
-        #expect(delays(late: 0.4).framesApart == 12)
-        #expect(delays(late: -0.4).framesApart == 12)
-        // A camera that delivers a third of the frames holds back a third as many.
-        #expect(delays(late: 0.4, interval: 0.1).framesApart == 4)
+    private func frames(_ delays: ArrivalDelays, recording: Int = 30) -> Int? {
+        delays.framesApart(running: 30, recording: recording)
+    }
+
+    @Test func theyAreCountedInFramesOfTheRecordingFormat() {
+        #expect(frames(delays(late: 0)) == 0)
+        #expect(frames(delays(late: 0.4)) == 12)
+        #expect(frames(delays(late: -0.4)) == 12)
+        // A preview at 30 frames judges a recording at 60 by the same time.
+        #expect(frames(delays(late: 0.14)) == 4)
+        #expect(frames(delays(late: 0.14), recording: 60) == 8)
+    }
+
+    @Test func aSourceThatDeliversSlowerThanItsFormatHoldsBackFewer() {
+        #expect(frames(delays(late: 0.4, interval: 0.1)) == 4)
+        #expect(frames(delays(late: 0.4, interval: 0.1), recording: 60) == 8)
     }
 
     @Test func nothingIsSaidBeforeEnoughFramesCame() {
-        #expect(delays(late: 0.4, frames: 9).framesApart == nil)
+        #expect(frames(delays(late: 0.4, frames: 9)) == nil)
         #expect(ArrivalDelays().delay(of: .back) == nil)
     }
 
@@ -217,6 +227,6 @@ struct ArrivalDelaysTests {
             delays.add(.back, captured: captured, arrived: captured + 0.5)
         }
         #expect(try abs(#require(delays.delay(of: .back)) - 0.01) < 0.001)
-        #expect(delays.framesApart == 0)
+        #expect(frames(delays) == 0)
     }
 }

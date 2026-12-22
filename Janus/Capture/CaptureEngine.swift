@@ -50,6 +50,8 @@ struct EngineSnapshot {
     var torch = TorchState.absent
     /// What the picture of each slot can zoom with the cameras that run.
     var zoom: [CameraPosition: ZoomInfo] = [:]
+    /// Stabilization was wanted and the cameras run without it.
+    var stabilizationUnavailable = false
     var droppedFrames = 0
     var notice: EngineNotice?
     var noticeID = 0
@@ -67,6 +69,9 @@ private struct CameraSet: Equatable {
 /// Owns the pipeline: frames in, composited preview out, recorders in between. Everything except the few
 /// lock-protected values (layout, exposure, preview layer, snapshot) is confined to `queue`.
 final class CaptureEngine: FrameSink, @unchecked Sendable {
+    /// Posted on the main thread when `stabilizationUnavailable` changes: the settings screen says so.
+    static let stabilizationDidChange = Notification.Name("ch.orellbuehler.janus.stabilizationDidChange")
+
     let queue: DispatchQueue
     let source: FrameSource
     /// Where captures were made; the camera screen runs it.
@@ -103,10 +108,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var stabilized: Set<CameraPosition> = []
     /// Brings the two cameras together by the time of capture while one of them is stabilized.
     private var pairing = FramePairing<CameraFrame>(tolerance: 1.0 / 60)
-    /// How late the frames of each camera arrive while one of two cameras is stabilized.
-    private var delays = ArrivalDelays()
+    /// How late the frames of each camera arrive while one of two cameras is stabilized. Tests read it through the
+    /// queue.
+    private(set) var delays = ArrivalDelays()
     /// Second cameras that are too many frames apart from the back camera to run stabilized with it.
     private var unpairable: Set<SecondSource> = []
+    /// The frame rate of the format the session runs, without the cap of a hot phone.
+    private var runningRate = 30
     /// Pictures of the running recording whose two halves are not of the same instant.
     private var picturesApart = 0
     private var reportsArrival = false
@@ -268,6 +276,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.isSuspended = false
             let multiCam = self.source.isMultiCamSupported
             self.publish { $0.multiCamSupported = multiCam }
+            self.unpairable = CapabilityCache.loadUnpairable()
             if let cached = CapabilityCache.load() {
                 self.table = cached
             } else {
@@ -695,7 +704,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.cappedRate = nil
             self.appliedCeiling = ceiling
             self.stabilized = applied?.stabilized ?? []
-            self.pairing = FramePairing(tolerance: 0.5 / Double(running?.rung.frameRate ?? 30))
+            self.runningRate = running?.rung.frameRate ?? 30
+            self.pairing = FramePairing(tolerance: 0.5 / Double(self.runningRate))
             self.delays = ArrivalDelays()
             Diagnostics.shared.set(stabilized: self.settings.stabilization ? self.stabilized : nil)
             self.applyExposure()
@@ -768,6 +778,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let orientation = self.orientation
             let previewRung = self.runningPreview ? running?.rung : nil
             let zoomInfos = self.zoomInfos
+            let unavailable = self.settings.stabilization && entry != nil && self.stabilized.isEmpty
+            let availabilityChanged = unavailable != self.snapshot.stabilizationUnavailable
             self.publish(notice: entry == nil ? .noFormat : nil) {
                 $0.isReady = entry != nil
                 $0.zoom = zoomInfos
@@ -779,6 +791,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.fellBack = fellBack
                 $0.canvas = snapshotCanvas
                 $0.orientation = orientation
+                $0.stabilizationUnavailable = unavailable
+            }
+            if availabilityChanged {
+                self.announceStabilization()
             }
             completion?()
             if self.deferredStart {
@@ -894,13 +910,19 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         dropUnpairedStabilization()
     }
 
-    /// The pairing bridges a few frames only. Cameras further apart run without stabilization until the app
-    /// restarts. A recording keeps what it has: the session changes once nothing records.
+    /// The pairing bridges a few frames only. Cameras further apart run without stabilization, which is remembered
+    /// like the formats. A recording keeps what it has: the session changes once nothing records.
     private func dropUnpairedStabilization() {
-        guard hasTwoCameras, !stabilized.isEmpty, !isConfiguring, let frames = delays.framesApart,
-              !pairing.bridges(frames)
+        guard hasTwoCameras, !stabilized.isEmpty, !isConfiguring, let active else { return }
+        // The preview is judged for the format a recording uses, which can have twice the frames in the same time.
+        let running = cappedRate ?? runningRate
+        let recording = cappedRate ?? active.rung.frameRate
+        guard let frames = delays.framesApart(running: running, recording: recording), !pairing.bridges(frames)
         else { return }
         if unpairable.insert(second).inserted {
+            CapabilityCache.save(unpairable: unpairable)
+            publish { $0.stabilizationUnavailable = true }
+            announceStabilization()
             Diagnostics.shared.log(
                 "stabilization",
                 "off with \(second.rawValue), \(frames) frames apart, arrival delay \(arrivalDelays)"
@@ -908,6 +930,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         if recorder == nil, !photoPending {
             configure()
+        }
+    }
+
+    private func announceStabilization() {
+        Task { @MainActor in
+            NotificationCenter.default.post(name: CaptureEngine.stabilizationDidChange, object: nil)
         }
     }
 
@@ -1060,17 +1088,22 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     formats.allSatisfy { $0.supports(frameRate: candidate) }
                 }
             guard let rate else { return false }
-            cappedRate = rate
-            source.capFrameRate(rate)
+            capFrameRate(rate)
             Diagnostics.shared.log("thermal", "recording frame rate lowered to \(rate) at \(level)")
             return true
         }
         if cappedRate != nil, ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: level) {
-            cappedRate = nil
-            source.capFrameRate(nil)
+            capFrameRate(nil)
             Diagnostics.shared.log("thermal", "frame rate back to \(pair.frameRate)")
         }
         return false
+    }
+
+    private func capFrameRate(_ rate: Int?) {
+        cappedRate = rate
+        source.capFrameRate(rate)
+        // Delays measured at one rate say nothing about another.
+        delays = ArrivalDelays()
     }
 
     // MARK: Rendering
@@ -1844,8 +1877,21 @@ enum CapabilityCache {
         }
     }
 
+    /// The second cameras that arrive too far apart from the back camera to run stabilized with it.
+    static func loadUnpairable() -> Set<SecondSource> {
+        guard let data = UserDefaults.standard.data(forKey: key("unpairable")) else { return [] }
+        return (try? JSONDecoder().decode(Set<SecondSource>.self, from: data)) ?? []
+    }
+
+    static func save(unpairable: Set<SecondSource>) {
+        if let data = try? JSONEncoder().encode(unpairable) {
+            UserDefaults.standard.set(data, forKey: key("unpairable"))
+        }
+    }
+
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key("capabilities"))
         UserDefaults.standard.removeObject(forKey: key("formats"))
+        UserDefaults.standard.removeObject(forKey: key("unpairable"))
     }
 }
