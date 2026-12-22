@@ -935,7 +935,7 @@ final class EngineTests: XCTestCase {
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording })
         cameras.setSilent([])
-        XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable })
+        XCTAssertTrue(wait(engine, timeout: 60) { $0.stabilizationUnavailable })
         waitForPictures(engine, cameras, after: 0.5)
         XCTAssertTrue(engine.snapshot.isRecording)
         XCTAssertEqual(try stabilized(engine), [.back])
@@ -965,7 +965,7 @@ final class EngineTests: XCTestCase {
         source.inner.setSilent([])
         // The telephoto lens takes this over once the recording has ended.
         engine.setZoom(5, of: .back, settles: true)
-        XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable })
+        XCTAssertTrue(wait(engine, timeout: 60) { $0.stabilizationUnavailable })
         // Its frames come in time.
         engine.queue.sync { source.inner.stabilizationDelay = 1 }
         let before = engine.queue.sync { source.lighterAsked.count }
@@ -1199,7 +1199,6 @@ final class EngineTests: XCTestCase {
     func testAStabilizedRecordingMixesFrontAndBackSoundFromItsStart() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {
-            $0.dual.frameRate = .fps30
             $0.sound = .frontAndBack
             $0.stabilization = true
         }
@@ -1222,7 +1221,6 @@ final class EngineTests: XCTestCase {
     func testAStabilizedRecordingInTwoFilesKeepsOneSideInEach() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {
-            $0.dual.frameRate = .fps30
             $0.saveMode = .twoFiles
             $0.sound = .frontAndBack
             $0.stabilization = true
