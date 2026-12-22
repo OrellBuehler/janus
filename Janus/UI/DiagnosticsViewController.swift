@@ -2,8 +2,6 @@ import JanusKit
 import UIKit
 
 final class DiagnosticsViewController: UIViewController {
-    private static let eventLimit = 200
-
     private let engine: CaptureEngine
     private let textView = UITextView()
     private var isReprobing = false
@@ -230,7 +228,8 @@ final class DiagnosticsViewController: UIViewController {
         for counter in report.counters.sorted(by: { $0.key < $1.key }) {
             lines.append("\(counter.key): \(counter.value)")
         }
-        let recent = Array(report.events.suffix(Self.eventLimit).reversed())
+        // All of them: what the export contains has to be seen here (reason 7D9E.1 of the privacy manifest).
+        let recent = Array(report.events.reversed())
         lines.append("")
         lines.append(heading(L10n.format("diagnostics.events", recent.count)))
         if recent.isEmpty {

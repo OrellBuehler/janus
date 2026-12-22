@@ -61,6 +61,10 @@ Launched with `-uitest` (default settings, empty library, no Photos access). The
 
 `StoreScreenshots` is skipped there: the workflow `store-screenshots.yml` runs it with the photos of `store/demo` in front of the cameras (`-demo`, `-keepLibrary`) and makes the App Store images from it. A change of a screen, its identifiers or a feature named in `store/captions.py` needs a new run; see `store/README.md`.
 
+## Privacy manifest
+
+A new use of a required reason API (user defaults, file timestamps, boot time, disk space, active keyboards), also in `JanusKit`, needs its entry and reason in `Janus/PrivacyInfo.xcprivacy`. File dates and the amount of free space do not go into the diagnostics log, which can be exported.
+
 ## Git
 
 Lowercase imperative commit messages, no attribution lines. Stage files by path. Signing material is gitignored and must never be committed.
