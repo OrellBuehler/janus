@@ -1,5 +1,6 @@
 import CoreImage
 import CoreMedia
+import Foundation
 import ImageIO
 import JanusKit
 import QuartzCore
@@ -37,9 +38,12 @@ struct VisionFaceDetector: FaceDetecting {
 /// The test patterns have no face: this one stands still a bit left of and above the middle.
 struct SyntheticFaceDetector: FaceDetecting {
     static let face = LayoutRect(x: 0.15, y: 0.15, width: 0.3, height: 0.17)
+    /// Per picture, for UI tests that need a search to last while something else runs.
+    var pause = 0.0
 
     func faces(in _: CIImage) throws -> [LayoutRect] {
-        [Self.face]
+        Thread.sleep(forTimeInterval: pause)
+        return [Self.face]
     }
 }
 

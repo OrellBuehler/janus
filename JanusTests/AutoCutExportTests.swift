@@ -8,8 +8,9 @@ final class AutoCutExportTests: XCTestCase {
     private let queue = DispatchQueue(label: "auto-cut-tests")
 
     /// Two files whose sides take turns of two seconds, the back one first. The one who has the turn talks for 1.6 s,
-    /// and the other microphone hears a third of it.
-    private func record(frames: Int, soundFrom: Int = 0) async throws -> RecordingResult {
+    /// and the other microphone hears a third of it. With `followsFace` each picture has a colour on each half, and
+    /// the small one follows the front camera's face on the right.
+    private func record(frames: Int, soundFrom: Int = 0, followsFace: Bool = false) async throws -> RecordingResult {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let setup = try RecordingSetup(
             name: "REC_0001",
@@ -22,17 +23,20 @@ final class AutoCutExportTests: XCTestCase {
             driver: .back,
             sound: .frontAndBack
         )
-        let format = VideoFormat(
-            width: 320,
-            height: 180,
-            range: .sdr,
-            frameRate: 30,
-            transform: CGAffineTransform(rotationAngle: .pi / 2)
-        )
-        let layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+        var format = VideoFormat(width: 320, height: 180, range: .sdr, frameRate: 30)
+        var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+        let back: CVPixelBuffer
+        let front: CVPixelBuffer
+        if followsFace {
+            layout.setFollowsFace(true)
+            back = try TestBuffers.halves(width: 320, height: 180, range: .sdr, left: .backColor, right: .green)
+            front = try TestBuffers.halves(width: 320, height: 180, range: .sdr, left: .frontColor, right: .purple)
+        } else {
+            format.transform = CGAffineTransform(rotationAngle: .pi / 2)
+            back = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .backColor)
+            front = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .frontColor)
+        }
         let recorder = try TwoFileRecorder(setup: setup, formats: [.back: format, .front: format], layout: layout)
-        let back = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .backColor)
-        let front = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .frontColor)
         for frame in 0 ..< frames {
             let time = CMTime(value: CMTimeValue(1000 + frame * 20), timescale: 600)
             recorder.append(CameraFrame(camera: .front, buffer: front, time: time))
@@ -48,6 +52,10 @@ final class AutoCutExportTests: XCTestCase {
                 }
             }
             recorder.record(layout, at: time)
+            if followsFace, frame % 6 == 0 {
+                let face = LayoutRect(x: 0.7, y: 0.3, width: 0.1, height: 0.2)
+                recorder.record(FaceSample(time: time.seconds, face: face), of: .front)
+            }
             // Slower than real time: the simulator's two software encoders need it to keep every frame.
             usleep(100_000)
         }
@@ -132,6 +140,48 @@ final class AutoCutExportTests: XCTestCase {
         XCTAssertTrue(early.lostSides)
     }
 
+    func testACutRecordingShowsTheFaceOfWhicheverCameraIsSmall() async throws {
+        let result = try await record(frames: 180, followsFace: true)
+        XCTAssertEqual(result.errors, [])
+        let url = try XCTUnwrap(result.sidecar)
+        let directory = url.deletingLastPathComponent()
+        var sidecar = try Sidecar.decode(Data(contentsOf: url))
+        let analysis = try await SoundAnalysis.analyze(sidecar: sidecar, directory: directory, pace: .lively)
+        XCTAssertEqual(analysis.cuts.map(\.large), [.back, .front, .back], analysis.summary)
+        let applied = sidecar.timeline.cut(analysis.cuts, pace: .lively, replacing: nil)
+        // The recording followed the front camera. Where the cuts make that one large the back camera is small, and
+        // the editor looks through its file.
+        XCTAssertEqual(sidecar.missingFaces(in: applied.timeline, duration: 6), [.back])
+        let found = try await FaceAnalysis.video(
+            directory.appendingPathComponent(sidecar.files.back),
+            detector: SyntheticFaceDetector()
+        )
+        XCTAssertNotNil(sidecar.faceTracks?.front)
+        sidecar.faceTracks?.back = found
+        sidecar.editedEvents = applied.timeline.events
+        sidecar.autoCut = applied.record
+        XCTAssertEqual(sidecar.missingFaces(in: applied.timeline, duration: 6), [])
+        try sidecar.encoded().write(to: url, options: .atomic)
+        let exported = try await Recompositor.export(
+            sidecarURL: url,
+            choice: .timeline(applied.timeline),
+            output: directory.appendingPathComponent("followed.mov")
+        )
+        let small = LayoutState.preset(.pip, canvasAspect: canvas.aspect).panes[1].frame.center
+        // The front face is in the right half of its picture, the synthetic one in the left half of the back picture:
+        // the small picture shows that half only. The large front picture is mirrored, its right half on this side.
+        let expected: [(time: Double, large: RGB, small: RGB)] = [
+            (0.8, .backColor, .purple),
+            (2.8, .purple, .backColor),
+            (4.8, .backColor, .purple),
+        ]
+        for shot in expected {
+            let buffer = try await picture(of: exported, at: shot.time)
+            try assertColor(TestBuffers.color(in: buffer, x: 0.25, y: 0.25), shot.large, accuracy: 0.08)
+            try assertColor(TestBuffers.color(in: buffer, x: small.x, y: small.y), shot.small, accuracy: 0.08)
+        }
+    }
+
     func testSoundThatStartsLateOrEndsEarlyHasNoLevelThere() async throws {
         let result = try await record(frames: 45, soundFrom: 15)
         XCTAssertEqual(result.errors, [])
@@ -166,6 +216,11 @@ final class AutoCutExportTests: XCTestCase {
         XCTAssertEqual(reading.reports.count, 1, "read on after it was cancelled: \(reading.reports)")
         XCTAssertLessThan(try XCTUnwrap(reading.reports.first), 0.5, "not cancelled while the first file was read")
     }
+}
+
+private extension RGB {
+    static let green = RGB(red: 0.2, green: 0.7, blue: 0.3)
+    static let purple = RGB(red: 0.7, green: 0.2, blue: 0.7)
 }
 
 private final class Finished: @unchecked Sendable {

@@ -240,6 +240,23 @@ struct AutoCutSidecarTests {
         #expect(decoded.autoCut == record)
     }
 
+    @Test func theRecordLiesBesideEverythingElseTheSidecarKeeps() throws {
+        var full = sidecar(autoCut: record)
+        full.editedEvents = [LayoutEvent(time: 0, layout: swapped(pip()))]
+        full.soundMix = .front
+        full.soundSharedFrom = 42
+        full.faceTracks = FaceTracks(front: FaceTrack(samples: [
+            FaceSample(time: 0.5, face: LayoutRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)),
+        ]))
+        full.location = Position(
+            latitude: 46.5,
+            longitude: 7.5,
+            accuracy: 10,
+            time: Date(timeIntervalSinceReferenceDate: 800_000_000)
+        )
+        #expect(try Sidecar.decode(full.encoded()) == full)
+    }
+
     @Test func aFileWithoutItOrWithAnUnknownPaceStillOpens() throws {
         #expect(try Sidecar.decode(sidecar().encoded()).autoCut == nil)
         let text = try #require(String(bytes: sidecar(autoCut: record).encoded(), encoding: .utf8))

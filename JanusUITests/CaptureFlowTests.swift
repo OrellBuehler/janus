@@ -697,6 +697,38 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["editor.autoCut.remove"].exists)
     }
 
+    func testCutsAreMadeWhileAFaceIsSearched() {
+        let app = launch([
+            "-saveMode", "twoFiles", "-sound", "frontAndBack", "-voices", "-slowFaces", "-resolution", "hd720",
+        ])
+        recordAndEdit(app, length: "00:05")
+        let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
+        let status = app.staticTexts["editor.status"]
+        let export = app.buttons["editor.export"]
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.81, dy: 0.83)).tap()
+        let follow = app.buttons["capture.section.face"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 10))
+        follow.tap()
+        app.buttons["capture.section.done"].tap()
+        XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",analysing") })
+        XCTAssertFalse(export.isEnabled)
+
+        app.buttons["editor.autoCut"].tap()
+        let lively = app.buttons["editor.autoCut.lively"]
+        XCTAssertTrue(lively.waitForExistence(timeout: 10))
+        lively.tap()
+        // The number of cuts stays readable beside the search that goes on, and the export still waits.
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0.contains("cut") && $0.contains("Looking for faces") })
+        XCTAssertFalse(export.isEnabled)
+
+        // The other camera is looked through as well, then the export is free.
+        XCTAssertTrue(waitForValue(canvas, timeout: 120) { _ in export.isEnabled })
+        XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",face,tracked") })
+        XCTAssertTrue(waitForLabel(status) { $0.contains("cut") && !$0.contains("Looking") })
+        export.tap()
+        XCTAssertTrue(waitForLabel(status, timeout: 60) { $0 == "Exported" })
+    }
+
     func testAutomaticCutsSayWhyARecordingCannotHaveThem() {
         let app = launch(["-saveMode", "twoFiles", "-resolution", "hd720"])
         recordAndEdit(app, length: "00:02")
