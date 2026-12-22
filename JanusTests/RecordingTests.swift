@@ -156,11 +156,13 @@ final class RecordingTests: XCTestCase {
         _ directory: URL,
         soundFrom soundStart: Int? = nil,
         sides: [CameraPosition] = [],
-        lostAt: Int? = nil
+        lostAt: Int? = nil,
+        position: Position? = nil
     ) throws -> RecordingResult {
         var twoFiles = setup(directory, range: .sdr)
         twoFiles.audio = soundStart != nil || !sides.isEmpty
         twoFiles.sound = sides.isEmpty ? .everything : .frontAndBack
+        twoFiles.position = position
         let format = VideoFormat(
             width: 320,
             height: 180,
@@ -246,6 +248,24 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: later, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
         try assertColor(TestBuffers.color(in: first, x: 0.25, y: 0.5), .frontColor, accuracy: 0.08)
         try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
+    }
+
+    func testThePlaceGoesIntoBothFilesTheSidecarAndTheExport() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let position = Position(latitude: -33.8688, longitude: 151.2093, accuracy: 10, time: Date())
+        let result = try recordTwoFiles(directory, position: position)
+        let sidecar = try XCTUnwrap(result.sidecar)
+        XCTAssertEqual(try Sidecar.decode(Data(contentsOf: sidecar)).location, position)
+        let exported = try await Recompositor.export(
+            sidecarURL: sidecar,
+            choice: .recorded,
+            output: directory.appendingPathComponent("exported.mov")
+        )
+        for url in result.videos + [exported] {
+            let written = try await place(in: url)
+            XCTAssertEqual(written, "-33.8688+151.2093/", url.lastPathComponent)
+        }
     }
 
     /// The microphone can start after the cameras: the sound has to stay in its place.

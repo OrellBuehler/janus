@@ -13,6 +13,7 @@ final class EngineTests: XCTestCase {
     private func makeEngine(
         source: ((DispatchQueue) -> FrameSource)? = nil,
         store: SettingsStore? = nil,
+        location: LocationProvider? = nil,
         _ change: (inout AppSettings) -> Void
     ) throws -> (CaptureEngine, Library) {
         let store = try store ?? makeStore()
@@ -28,7 +29,8 @@ final class EngineTests: XCTestCase {
             source: source?(queue) ?? SyntheticFrameSource(queue: queue),
             queue: queue,
             library: library,
-            store: store
+            store: store,
+            location: location
         )
         return (engine, library)
     }
@@ -892,6 +894,81 @@ final class EngineTests: XCTestCase {
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
         XCTAssertTrue(wait(engine) { _ in rate() == 60 })
+    }
+
+    private func savedPhoto(
+        source: ((DispatchQueue) -> FrameSource)? = nil,
+        location: LocationProvider,
+        _ change: (inout AppSettings) -> Void
+    ) throws -> LibraryItem {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(source: source, location: location, change)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        return try XCTUnwrap(library.items().first { $0.kind == .photo })
+    }
+
+    private func assertPlace(of url: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let block = try XCTUnwrap(gps(in: url), "no place", file: file, line: line)
+        let latitude = block[kCGImagePropertyGPSLatitude] as? Double
+        let longitude = block[kCGImagePropertyGPSLongitude] as? Double
+        XCTAssertEqual(latitude ?? 0, 47.3769, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(longitude ?? 0, 8.5417, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(block[kCGImagePropertyGPSLatitudeRef] as? String, "N", file: file, line: line)
+        XCTAssertEqual(block[kCGImagePropertyGPSLongitudeRef] as? String, "E", file: file, line: line)
+    }
+
+    func testAPhotoCarriesWhereItWasTaken() throws {
+        let photo = try savedPhoto(location: FixedLocation()) { $0.location = true }
+        try assertPlace(of: XCTUnwrap(photo.primaryFile))
+    }
+
+    func testAPhotoInTwoFilesKeepsThePlaceInBothAndInItsSidecar() throws {
+        let photo = try savedPhoto(location: FixedLocation()) {
+            $0.location = true
+            $0.photoSaveMode = .twoFiles
+        }
+        XCTAssertEqual(photo.files.count, 2)
+        for file in photo.files {
+            try assertPlace(of: file)
+        }
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(photo.sidecar)))
+        XCTAssertEqual(sidecar.location?.latitude, 47.3769)
+    }
+
+    func testNoPlaceIsSavedUnlessAskedForAndRecent() throws {
+        let notAsked = try savedPhoto(location: FixedLocation()) { _ in }
+        XCTAssertNil(try gps(in: XCTUnwrap(notAsked.primaryFile)))
+        let stale = try savedPhoto(location: FixedLocation(age: 3600)) { $0.location = true }
+        XCTAssertNil(try gps(in: XCTUnwrap(stale.primaryFile)))
+    }
+
+    func testPhotoOutputsAreToldThePlaceAndTheComposedPhotoKeepsIt() throws {
+        let box = SourceBox()
+        let photo = try savedPhoto(source: box.make, location: FixedLocation()) { $0.location = true }
+        XCTAssertEqual(box.source?.requestedPosition?.latitude, 47.3769)
+        try assertPlace(of: XCTUnwrap(photo.primaryFile))
+    }
+
+    private func recordWithPlace() throws -> (CaptureEngine, Library) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(location: FixedLocation()) {
+            $0.location = true
+            $0.dual.resolution = .hd720
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        return (engine, library)
+    }
+
+    func testARecordingCarriesWhereItStarted() async throws {
+        let (_, library) = try recordWithPlace()
+        let video = try XCTUnwrap(library.items().first?.primaryFile)
+        let written = try await place(in: video)
+        XCTAssertEqual(written, "+47.3769+008.5417+408.000/")
     }
 
     private func deviceZoom(_ engine: CaptureEngine) -> [CameraPosition: Double] {

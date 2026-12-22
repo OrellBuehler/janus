@@ -5,14 +5,15 @@ import XCTest
 
 @MainActor
 final class SettingsScreenTests: XCTestCase {
-    private func makeScreen() throws -> SettingsViewController {
+    private func makeScreen(location: LocationProvider? = nil) throws -> SettingsViewController {
         let queue = DispatchQueue(label: "settings-tests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "settings-tests-\(UUID().uuidString)"))
         let engine = try CaptureEngine(
             source: SyntheticFrameSource(queue: queue),
             queue: queue,
             library: Library(root: temporaryDirectory()),
-            store: SettingsStore(defaults: defaults)
+            store: SettingsStore(defaults: defaults),
+            location: location
         )
         let screen = SettingsViewController(engine: engine)
         screen.loadViewIfNeeded()
@@ -57,9 +58,28 @@ final class SettingsScreenTests: XCTestCase {
             "settings.photoSize", "settings.photoSaveMode",
             "settings.layout", "settings.followFace", "settings.pipRoundness", "settings.pipFeather",
             "settings.grid", "settings.level", "settings.volumeButtons", "settings.lowPower",
-            "settings.saveMode", "settings.deleteFromPhotos",
+            "settings.saveMode", "settings.deleteFromPhotos", "settings.location",
             "settings.diagnostics", "settings.version",
         ])
+    }
+
+    private func locationSwitch(of screen: SettingsViewController) throws -> UISwitch {
+        let table: UITableView = screen.tableView
+        let cells = (0 ..< screen.numberOfSections(in: table)).flatMap { section in
+            (0 ..< screen.tableView(table, numberOfRowsInSection: section)).map { row in
+                screen.tableView(table, cellForRowAt: IndexPath(row: row, section: section))
+            }
+        }
+        let cell = try XCTUnwrap(cells.first { $0.accessibilityIdentifier == "settings.location" })
+        return try XCTUnwrap(cell.accessoryView as? UISwitch)
+    }
+
+    func testTheLocationSwitchIsOffWithoutPermission() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        SettingsStore.shared.settings = AppSettings(location: true)
+        XCTAssertTrue(try locationSwitch(of: makeScreen(location: FixedLocation())).isOn)
+        XCTAssertFalse(try locationSwitch(of: makeScreen(location: FixedLocation(isRefused: true))).isOn)
     }
 
     /// A row of a section and the footer under that section.

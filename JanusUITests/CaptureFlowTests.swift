@@ -456,6 +456,44 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForLabel(notice) { $0.contains("Saved") })
     }
 
+    private func locationSwitch(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["capture.settings"].tap()
+        XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
+        let toggle = app.switches["settings.location"].firstMatch
+        for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
+            app.tables["settings.table"].swipeUp()
+        }
+        XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
+        return toggle
+    }
+
+    func testSavingTheLocationStaysSwitchedOn() {
+        let app = launch()
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let toggle = locationSwitch(in: app)
+        toggle.tap()
+        XCTAssertTrue(waitForValue(toggle) { $0 == "1" })
+        app.buttons["settings.done"].tap()
+
+        let photo = app.buttons["capture.photo"]
+        XCTAssertTrue(waitForValue(app.buttons["capture.shutter"]) { _ in photo.isHittable && photo.isEnabled })
+        photo.tap()
+        let notice = app.descendants(matching: .any)["capture.notice"].firstMatch
+        XCTAssertTrue(waitForLabel(notice, timeout: 30) { $0.contains("Photo saved") })
+    }
+
+    func testARefusedLocationSwitchesTheSettingBackOff() {
+        let app = launch(["-location", "denied"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let toggle = locationSwitch(in: app)
+        toggle.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        XCTAssertTrue(alert.buttons["Open Settings"].exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
+    }
+
     func testTheQualitySliderMovesInSteps() {
         let app = launch()
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
