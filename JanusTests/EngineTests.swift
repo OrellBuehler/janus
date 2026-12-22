@@ -163,10 +163,13 @@ final class EngineTests: XCTestCase {
 
     /// The "sound" and "record" lines of the diagnostics since `start`, with when each was written.
     private func soundLog(since start: Date) -> String {
-        Diagnostics.shared.events
-            .filter { $0.time >= start && ($0.category == "sound" || $0.category == "record") }
-            .map { String(format: "+%.2f s [%@] %@", $0.time.timeIntervalSince(start), $0.category, $0.message) }
-            .joined(separator: "\n")
+        let categories: Set = ["sound", "record"]
+        let events = Diagnostics.shared.events.filter { $0.time >= start && categories.contains($0.category) }
+        let lines = events.map { event -> String in
+            let seconds = String(format: "+%.2f s", event.time.timeIntervalSince(start))
+            return "\(seconds) [\(event.category)] \(event.message)"
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Waits for the engine to log all of `parts`. A slow simulator gets to each step late, but it gets there.
