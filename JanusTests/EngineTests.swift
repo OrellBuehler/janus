@@ -1647,6 +1647,11 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.wide, .telephoto])
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording })
+        // Measuring anew, as the diagnostics offer it, asks for the lens again.
+        engine.queue.sync { source.refusedLens = nil }
+        CapabilityCache.clear()
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.lenses.map(\.lens) == [.ultraWide, .wide, .telephoto] })
     }
 
     func testAfterARecordingTheLensFollowsTheZoom() throws {

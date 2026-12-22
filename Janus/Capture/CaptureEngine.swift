@@ -284,6 +284,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             } else {
                 guard self.recorder == nil else { return }
                 self.table = CapabilityTable()
+                // A lens that had no format is asked again.
+                self.refusedLenses = []
                 self.source.forgetFormats()
             }
             self.refreshLocalRows()
