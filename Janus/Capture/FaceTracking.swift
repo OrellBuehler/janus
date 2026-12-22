@@ -10,6 +10,12 @@ import Vision
 /// the search takes, so never on the main thread or the pipeline queue.
 protocol FaceDetecting: Sendable {
     func faces(in image: CIImage) throws -> [LayoutRect]
+    /// Awaited before the file of a video is looked through.
+    func ready() async
+}
+
+extension FaceDetecting {
+    func ready() async {}
 }
 
 /// The picture could not be made ready for the search, which says nothing about faces in it.
@@ -38,12 +44,19 @@ struct VisionFaceDetector: FaceDetecting {
 /// The test patterns have no face: this one stands still a bit left of and above the middle.
 struct SyntheticFaceDetector: FaceDetecting {
     static let face = LayoutRect(x: 0.15, y: 0.15, width: 0.3, height: 0.17)
-    /// Per picture, for UI tests that need a search to last while something else runs.
-    var pause = 0.0
+    /// While this file exists the search of a video waits: a UI test keeps one running that way while something
+    /// else happens.
+    var gate: String?
 
     func faces(in _: CIImage) throws -> [LayoutRect] {
-        Thread.sleep(forTimeInterval: pause)
-        return [Self.face]
+        [Self.face]
+    }
+
+    /// Suspends: a thread held here could be the one that the rest of the test needs.
+    func ready() async {
+        while let gate, FileManager.default.fileExists(atPath: gate), !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(0.1))
+        }
     }
 }
 

@@ -697,9 +697,14 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["editor.autoCut.remove"].exists)
     }
 
-    func testCutsAreMadeWhileAFaceIsSearched() {
+    func testCutsAreMadeWhileAFaceIsSearched() throws {
+        // The face search waits while this file is there. The simulator lets the app read it where the test wrote it.
+        let gate = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: gate)
+        defer { try? FileManager.default.removeItem(at: gate) }
         let app = launch([
-            "-saveMode", "twoFiles", "-sound", "frontAndBack", "-voices", "-slowFaces", "-resolution", "hd720",
+            "-saveMode", "twoFiles", "-sound", "frontAndBack", "-voices", "-holdFaces", gate.path,
+            "-resolution", "hd720",
         ])
         recordAndEdit(app, length: "00:05")
         let canvas = app.descendants(matching: .any)["editor.canvas"].firstMatch
@@ -722,6 +727,7 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertFalse(export.isEnabled)
 
         // The other camera is looked through as well, then the export is free.
+        try FileManager.default.removeItem(at: gate)
         XCTAssertTrue(waitForValue(canvas, timeout: 120) { _ in export.isEnabled })
         XCTAssertTrue(waitForValue(canvas) { $0.hasSuffix(",face,tracked") })
         XCTAssertTrue(waitForLabel(status) { $0.contains("cut") && !$0.contains("Looking") })
