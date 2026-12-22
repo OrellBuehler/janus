@@ -592,6 +592,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         return device.formats[descriptor.index].isVideoStabilizationModeSupported(.standard)
     }
 
+    /// The cameras whose connection took the stabilization that was asked for with the running format.
+    private var stabilizedConnections: Set<CameraPosition> {
+        Set(videoConnections.filter {
+            $0.value.isVideoStabilizationSupported && $0.value.preferredVideoStabilizationMode == .standard
+        }.keys)
+    }
+
     /// What a recording of this format would be stabilized with, before the budget has its say.
     private func stabilizable(_ candidate: Candidate, _ request: SourceRequest) -> Set<CameraPosition> {
         StabilizationPolicy.cameras(
@@ -1362,11 +1369,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     hardwareCost: cost,
                     photoOutputs: !photoOutputs.isEmpty,
                     photoPixelLimit: limit,
-                    stabilized: asked.isEmpty ? nil : !stabilizing.isEmpty
+                    stabilized: asked.isEmpty ? nil : !stabilizedConnections.isEmpty
                 )
-                guard like == nil || stabilizing == asked else { continue formats }
+                guard like == nil || stabilizedConnections == like else { continue formats }
                 appliedKey = key
-                return (entry(candidate, cost: cost, request: request), stabilizing)
+                return (entry(candidate, cost: cost, request: request), stabilizedConnections)
             }
             known[key] = .rejected
         }
@@ -1421,13 +1428,16 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             func previewKey(_ candidate: Candidate) -> FormatKey {
                 key(candidate, request, stabilizing: stabilized)
             }
-            switch known.pick(from: candidates, key: previewKey) {
-            // One that only fits without the stabilization would jump in crop: the full format stays.
-            case let .known(lighter, lighterVerdict) where stabilized.isEmpty || lighterVerdict.stabilized == true:
+            // One that only fits without the stabilization would jump in crop.
+            let pick = known.pick(from: candidates, key: previewKey) { verdict in
+                stabilized.isEmpty || verdict.stabilized == true
+            }
+            switch pick {
+            case let .known(lighter, lighterVerdict):
                 running = lighter
                 verdict = lighterVerdict
                 runningKey = previewKey(lighter)
-            case .known, .none:
+            case .none:
                 break
             case .unknown:
                 return nil
@@ -1438,7 +1448,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             target: entry(target, cost: targetVerdict.hardwareCost, request: request),
             running: entry(running, cost: verdict.hardwareCost, request: request),
             wasKnown: true,
-            stabilized: stabilized
+            stabilized: stabilizedConnections
         )
     }
 

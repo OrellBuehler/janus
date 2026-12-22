@@ -30,6 +30,20 @@ struct KnownFormatsTests {
         #expect(known.pick(from: []) { key($0) } == .none)
     }
 
+    @Test func aVerdictThatDoesNotFitIsPassedOver() {
+        let plan = [Rung(.hd1080, 30), Rung(.hd720, 30)].map(candidate)
+        let without = FormatVerdict(usable: true, stabilized: false)
+        let with = FormatVerdict(usable: true, stabilized: true)
+        var known = KnownFormats()
+        known[key(plan[0])] = without
+        known[key(plan[1])] = with
+        func pick(from plan: [Candidate]) -> KnownFormats.Pick {
+            known.pick(from: plan, key: { key($0) }, where: { $0.stabilized == true })
+        }
+        #expect(pick(from: plan) == .known(plan[1], with))
+        #expect(pick(from: [plan[0]]) == .none)
+    }
+
     @Test func anotherPhotoSizeOrSecondCameraIsNotKnown() {
         let plan = [candidate(Rung(.uhd4k, 30))]
         var known = KnownFormats()

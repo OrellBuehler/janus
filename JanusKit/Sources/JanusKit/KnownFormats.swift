@@ -76,10 +76,15 @@ public struct KnownFormats: Codable, Hashable, Sendable {
         set { verdicts[key] = newValue }
     }
 
-    public func pick(from plan: [Candidate], key: (Candidate) -> FormatKey) -> Pick {
+    /// `fits` passes over verdicts that are usable, but not for what is wanted now.
+    public func pick(
+        from plan: [Candidate],
+        key: (Candidate) -> FormatKey,
+        where fits: (FormatVerdict) -> Bool = { _ in true }
+    ) -> Pick {
         for candidate in plan {
             guard let verdict = verdicts[key(candidate)] else { return .unknown }
-            if verdict.usable {
+            if verdict.usable, fits(verdict) {
                 return .known(candidate, verdict)
             }
         }
