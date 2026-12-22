@@ -167,7 +167,7 @@ final class EngineTests: XCTestCase {
         _ saveMode: SaveMode,
         fromTheStart: Bool = false,
         lose: (SyntheticFrameSource) -> Void
-    ) throws -> LibraryItem {
+    ) throws -> Janus.LibraryItem {
         var made: SyntheticFrameSource?
         let (engine, library) = try makeEngine(source: { queue in
             let source = SyntheticFrameSource(queue: queue, audio: true)
