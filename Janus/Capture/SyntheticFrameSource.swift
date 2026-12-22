@@ -184,7 +184,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var frame = 0
     /// Queue only: the sound that is asked for and where it continues. Tests read it through the queue.
     private(set) var sound: SoundSource?
-    private var soundPosition: Int?
+    private var soundPosition = 0
     private var sidesAreSilent = false
     private let demo: DemoPictures?
     private let voices: Bool
@@ -400,10 +400,12 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         sink?.receive(.torch(state))
     }
 
+    /// Like a microphone it delivers from the moment it is asked, however late the next picture comes.
     func setAudio(_ sound: SoundSource?) {
+        let asked = SoundBlock.position(at: now.seconds)
         queue.async {
             self.sound = self.hasAudio ? sound : nil
-            self.soundPosition = nil
+            self.soundPosition = asked
         }
     }
 
@@ -494,7 +496,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private func playSound(until time: CMTime, into sink: FrameSink) {
         guard let sound else { return }
         let now = SoundBlock.position(at: time.seconds)
-        var from = soundPosition ?? now
+        var from = soundPosition
         soundPosition = now
         var sides: [CameraPosition?] = [nil]
         if sound == .frontAndBack {
