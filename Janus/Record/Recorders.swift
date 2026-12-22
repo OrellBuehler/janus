@@ -41,6 +41,22 @@ protocol Recorder: AnyObject, Sendable {
     func finish(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void)
 }
 
+/// Offers the writers what they could not take until they do, before their files are closed; two seconds at most.
+private func offerRest(
+    on queue: DispatchQueue,
+    tries: Int = 200,
+    offer: @escaping @Sendable () -> Bool,
+    then: @escaping @Sendable () -> Void
+) {
+    guard !offer(), tries > 0 else {
+        then()
+        return
+    }
+    queue.asyncAfter(deadline: .now() + 0.01) {
+        offerRest(on: queue, tries: tries - 1, offer: offer, then: then)
+    }
+}
+
 private final class ResultBox: @unchecked Sendable {
     private let lock = NSLock()
     private var videos: [Int: URL] = [:]
@@ -144,10 +160,18 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
 
     private func write(_ sound: CMSampleBuffer, to side: CameraPosition) {
         guard let writer = writers[side] else { return }
-        sides.add(sound, side: side) { writer.append(audio: $0) }
+        sides.add(sound, side: side) { writer.offer(audio: $0) }
+    }
+
+    private func writeRest() {
+        for (side, writer) in writers {
+            sides.flush(side) { writer.offer(audio: $0) }
+        }
     }
 
     func record(_ layout: LayoutState, at time: CMTime) {
+        // Pictures keep coming when sound may not: what waits for a writer is offered with each.
+        writeRest()
         guard let startTime else {
             log = LayoutEventLog(frameRate: setup.frameRate, initial: layout)
             return
@@ -156,6 +180,19 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
     }
 
     func finish(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
+        // No picture follows: a writer that holds the sound back for one takes the rest now.
+        for writer in writers.values {
+            writer.finishPictures()
+        }
+        offerRest(on: queue) {
+            self.writeRest()
+            return !self.sides.isWaiting || self.failure != nil
+        } then: {
+            self.complete(queue: queue, completion: completion)
+        }
+    }
+
+    private func complete(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
         let group = DispatchGroup()
         let box = ResultBox()
         let ordered = CameraPosition.allCases.compactMap { camera in writers[camera].map { (camera, $0) } }
@@ -171,6 +208,7 @@ final class TwoFileRecorder: Recorder, @unchecked Sendable {
         let dropped = droppedFrames
         let counts = ordered.map(\.1.frameCount)
         var errors = ordered.compactMap(\.1.error)
+        sides.giveUp()
         sides.miss(until: endTime)
         let lostAt = hasSideSounds ? sharedFrom : nil
         // With one sound both files carry it; the export takes it from the first.
@@ -278,7 +316,6 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
             if !isShared {
                 // What waits for its partner goes first. The mixer then fills the way to the sound from all around,
                 // which the writer would otherwise close.
-                writeRest()
                 mixdown?.takeOver()
                 isShared = true
             }
@@ -288,24 +325,28 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     private func mix(_ sound: CMSampleBuffer, side: CameraPosition) {
         if mixdown?.add(sound, side: side) == true {
-            mixdown?.drain { write($0) }
+            writeMix()
         } else if side == .back {
             writer.append(audio: sound)
         }
     }
 
-    private func writeRest() {
-        mixdown?.finish { write($0) }
+    /// Offers what can be mixed now. What the writer cannot take, the mixer keeps.
+    private func writeMix() {
+        // A piece nobody can take yet is not worth mixing, unless the oldest has to go.
+        guard mixdown?.isWaiting == true, mixdown?.isOverfull == true || writer.takesAudio() else { return }
+        mixdown?.drain { writer.offer(audio: $0) }
     }
 
-    /// False while the writer cannot take more: the mixer then keeps the piece.
-    private func write(_ mixed: CMSampleBuffer) -> Bool {
-        writer.isAudioReady && writer.append(audio: mixed)
+    private func writeRest() {
+        mixdown?.finish { writer.offer(audio: $0) }
     }
 
     func record(_ layout: LayoutState, at time: CMTime) {
         levels = SoundLevels(.follow, layout: layout)
         mixdown?.change(to: levels, at: time)
+        // Pictures keep coming when sound may not: what waits for the writer is offered with each.
+        writeMix()
     }
 
     /// A buffer to render the frame for `time` into, or nil when the encoder is behind and the frame is dropped.
@@ -373,12 +414,23 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     private func complete(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
         isFinished = true
+        // No picture follows: a writer that holds the sound back for one takes the rest now.
+        writer.finishPictures()
+        // What still waits for the other side or for the writer belongs in the file.
+        offerRest(on: queue) {
+            self.writeRest()
+            return self.mixdown?.isWaiting != true || self.writer.error != nil
+        } then: {
+            self.close(queue: queue, completion: completion)
+        }
+    }
+
+    private func close(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
         let setup = setup
         let dropped = droppedFrames
         let count = writer.frameCount
         let writerError = writer.error
-        // What still waits for the other side belongs in the file.
-        writeRest()
+        mixdown?.giveUp()
         mixdown?.miss(until: endTime)
         let summaries = [writer.soundSummary, mixdown?.summary].compactMap(\.self)
         let sound = summaries.isEmpty ? nil : summaries.joined(separator: ", ")
