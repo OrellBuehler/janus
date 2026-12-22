@@ -1153,9 +1153,19 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(library.items().count, 1)
     }
 
-    /// Pictures that arrive half a second late: the recording waits for those from before the stop. With it come the
-    /// time of the stop in seconds of the file, none too early, and how many pictures the cameras took for it at least.
-    private func recordStabilized() throws -> (engine: CaptureEngine, library: Library, stop: Double, pictures: Int) {
+    private struct StabilizedTake {
+        let engine: CaptureEngine
+        let library: Library
+        /// The time of the stop in seconds of the file, none too early.
+        let stop: Double
+        /// How many pictures the cameras took for it at least.
+        let pictures: Int
+        /// How long before the stop the last of them was taken.
+        let stall: Double
+    }
+
+    /// Pictures that arrive half a second late: the recording waits for those from before the stop.
+    private func recordStabilized() throws -> StabilizedTake {
         let (engine, library) = try makeEngine(source: { queue in
             let source = MicrophoneSource(queue: queue)
             source.cameras.stabilizationDelay = 8
@@ -1180,9 +1190,18 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(engine.snapshot.isRecording, soundLog(since: began))
         source.setSilent([])
         assertSaved(engine)
-        let (asked, taken) = engine.queue.sync { (microphone.soundStart.seconds, microphone.pictureTimes) }
-        // The file starts a moment after its sound was asked for.
-        return (engine, library, stopped - asked, taken.count(where: { $0 > recording && $0 <= stopped }))
+        // Also those a stop that does not wait would leave out.
+        waitForPictures(engine, source, after: 0)
+        let (asked, times) = engine.queue.sync { (microphone.soundStart.seconds, microphone.pictureTimes) }
+        let taken = times.filter { $0 > recording && $0 <= stopped }
+        return StabilizedTake(
+            engine: engine,
+            library: library,
+            // The file starts a moment after its sound was asked for.
+            stop: stopped - asked,
+            pictures: taken.count,
+            stall: stopped - (taken.last ?? recording)
+        )
     }
 
     func testAStabilizedRecordingKeepsItsSoundAtBothEnds() async throws {
@@ -1203,6 +1222,7 @@ final class EngineTests: XCTestCase {
         XCTAssertGreaterThan(sound, 1.2, summary)
         XCTAssertLessThan(sound, take.stop + 0.1, summary)
         XCTAssertGreaterThanOrEqual(times.count + dropped, take.pictures, summary)
+        try XCTSkipIf(take.stall > 0.2, "no picture taken in the last \(take.stall) s before the stop\n\(summary)")
         // With the pictures right before the stop dropped, where the two end says nothing.
         try XCTSkipIf(
             dropped > 0 && sound - last > 0.25,
