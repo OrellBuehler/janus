@@ -136,14 +136,19 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var deferredStart = false
     /// A recording is coming: the full format runs ahead of it.
     private var startPrepared = false
-    private var photoPending = false
+    /// The photo that is still to be taken.
+    private var pendingPhoto: UnsavedPhoto?
+    /// Every photo whose files are not written yet.
+    private var unsaved: [UnsavedPhoto] = []
+    private var photoPending: Bool {
+        pendingPhoto != nil
+    }
+
     private var photoTicket = 0
     /// The photo was asked of the photo outputs and has not come back yet.
     private var photoViaOutputs = false
     /// The photo was asked for while the cameras were being set up: it is taken once they run.
     private var photoWaits = false
-    /// Where the pending photo was asked for.
-    private var photoPosition: Position?
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
     private var cameraSet: CameraSet?
@@ -333,19 +338,31 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         publish { $0.table = table }
     }
 
-    /// `completion` runs once a running recording is finished and saved, so the caller can hold a background task.
+    /// `completion` runs once a running recording and a photo that was taken are finished and saved, so the caller
+    /// can hold a background task.
     func suspend(completion: (@Sendable () -> Void)? = nil) {
         queue.async {
             self.isSuspended = true
             self.startPending = false
             self.deferredStart = false
             self.startPrepared = false
-            self.photoPending = false
-            self.photoViaOutputs = false
-            self.photoWaits = false
+            // A photo that is not there by now is not coming. Before `completion` is registered, which waits for it.
+            if let photo = self.takePending() {
+                self.writeFallback(of: photo, why: "the app was left before the photo was there")
+            }
             self.publish { $0.isStarting = false }
             self.finishRecording(reason: .interrupted, then: completion)
             self.source.stop(completion: nil)
+        }
+    }
+
+    /// The app may be left. Nothing can be rendered once it is, so every photo that is not saved yet gets a fallback
+    /// now, made of the video pictures of its press. Changes nothing else.
+    func prepareToLeave() {
+        queue.async {
+            for photo in self.unsaved where !photo.hasFallback {
+                self.makeFallback(of: photo)
+            }
         }
     }
 
@@ -1079,6 +1096,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.isReady = false
             }
             finishRecording(reason: .thermal)
+            // The app is in front: a photo that is still to be taken is taken now.
+            if let photo = takePending() {
+                takePhoto(photo, from: pictures(of: photo))
+            }
             source.stop(completion: nil)
             isSuspended = true
             stoppedForHeat = true
@@ -1201,9 +1222,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         return tracks
     }
 
-    /// The size of the upright picture of `camera`, as its last frame has it.
-    private func uprightSize(of camera: CameraPosition) -> Canvas? {
-        guard let frame = latest[camera] else { return nil }
+    /// The size of the upright picture of `camera`, as its last frame or the one in `frames` has it.
+    private func uprightSize(
+        of camera: CameraPosition,
+        from frames: [CameraPosition: CameraFrame]? = nil
+    ) -> Canvas? {
+        guard let frame = (frames ?? latest)[camera] else { return nil }
         let size = Canvas(width: CVPixelBufferGetWidth(frame.buffer), height: CVPixelBufferGetHeight(frame.buffer))
         return orientation.turns(for: camera) % 2 == 0 ? size : size.rotated
     }
@@ -1215,8 +1239,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     /// `layout` as it is drawn: with the section of the picture that follows a face.
-    private func resolved(_ layout: LayoutState) -> LayoutState {
-        guard let index = layout.followingPane, let size = uprightSize(of: layout.panes[index].camera) else {
+    private func resolved(
+        _ layout: LayoutState,
+        from frames: [CameraPosition: CameraFrame]? = nil
+    ) -> LayoutState {
+        guard let index = layout.followingPane,
+              let size = uprightSize(of: layout.panes[index].camera, from: frames)
+        else {
             return layout
         }
         return layout.following(faceAim, canvasAspect: canvas.aspect, sourceAspect: size.aspect)
@@ -1560,9 +1589,16 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     func capturePhoto() {
         queue.async {
             guard !self.photoPending else { return }
-            self.photoPending = true
+            guard let folder = try? self.library.newDirectory(kind: .photo) else {
+                Diagnostics.shared.log("photo", "no folder for a photo")
+                self.publish(notice: .photoFailed)
+                return
+            }
+            let position = self.currentPosition(for: "photo")
+            let photo = UnsavedPhoto(folder: folder, position: position, frames: self.latest)
+            self.pendingPhoto = photo
+            self.unsaved.append(photo)
             self.photoWaits = true
-            self.photoPosition = self.currentPosition(for: "photo")
             self.photoTicket += 1
             let ticket = self.photoTicket
             self.takeWaitingPhoto()
@@ -1597,7 +1633,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         for camera in CameraPosition.allCases {
             turns[camera] = orientation.turns(for: camera)
         }
-        source.capturePhotos(of: cameras, turns: turns, position: photoPosition) { outcome in
+        source.capturePhotos(of: cameras, turns: turns, position: pendingPhoto?.position) { outcome in
             self.queue.async { self.photosArrived(outcome, ticket: ticket) }
         }
     }
@@ -1613,8 +1649,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             Diagnostics.shared.log("photo", "photo output failed (\(message)), taking the photo from the video frames")
             startFrameGrab()
         case let .captured(photos):
-            photoPending = false
-            savePhotos(photos)
+            if let photo = takePending() {
+                savePhotos(photos, of: photo)
+            }
         }
     }
 
@@ -1622,20 +1659,73 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func takePhotoWhenReady() {
         guard photoPending, !photoViaOutputs, !photoWaits, !isConfiguring, active != nil else { return }
         if recorder == nil, runningPreview { return }
-        let ready = mode == .dual ? latest[.back] != nil && latest[.front] != nil : latest[driver] != nil
-        guard ready else { return }
-        photoPending = false
-        takePhoto()
+        guard hasEveryPicture(latest), let photo = takePending() else { return }
+        takePhoto(photo, from: latest)
         restorePreview()
     }
 
     private func photoTimedOut(_ ticket: Int) {
-        guard photoPending, ticket == photoTicket else { return }
-        photoPending = false
-        photoViaOutputs = false
-        photoWaits = false
-        publish(notice: .photoFailed)
+        guard ticket == photoTicket, let photo = takePending() else { return }
+        writeFallback(of: photo, why: "the photo did not come in time")
         restorePreview()
+    }
+
+    /// The photo that was still to be taken, which no longer is: late answers of the outputs find nothing.
+    private func takePending() -> UnsavedPhoto? {
+        defer {
+            pendingPhoto = nil
+            photoViaOutputs = false
+            photoWaits = false
+        }
+        return pendingPhoto
+    }
+
+    private func hasEveryPicture(_ frames: [CameraPosition: CameraFrame]) -> Bool {
+        mode == .dual ? frames[.back] != nil && frames[.front] != nil : frames[driver] != nil
+    }
+
+    /// The video pictures a photo is made of: those of its press, or the last ones if there were none then.
+    private func pictures(of photo: UnsavedPhoto) -> [CameraPosition: CameraFrame] {
+        hasEveryPicture(photo.frames) ? photo.frames : latest
+    }
+
+    private func makeFallback(of photo: UnsavedPhoto) {
+        photo.hasFallback = true
+        photo.making.enter()
+        grab(photo, from: pictures(of: photo)) { images, sidecar in
+            DispatchQueue.global(qos: .userInitiated).async {
+                photo.fallback = (self.encodedPhotos(of: images, at: photo.position), sidecar)
+                photo.making.leave()
+            }
+        }
+    }
+
+    /// The full photo is not coming: the fallback is written instead, once it is made.
+    private func writeFallback(of photo: UnsavedPhoto, why: String) {
+        Diagnostics.shared.log("photo", "\(photo.folder.name): \(why)")
+        unsaved.removeAll { $0 === photo }
+        writing.enter()
+        photo.making.notify(queue: .global(qos: .userInitiated)) {
+            if photo.fallback.files.isEmpty {
+                self.giveUp(photo, why: "there is no fallback")
+            } else {
+                Diagnostics.shared.log("photo", "\(photo.folder.name): saving the picture of the video")
+                self.writePhotos(of: photo, sidecar: photo.fallback.sidecar) { photo.fallback.files }
+            }
+            self.writing.leave()
+        }
+    }
+
+    private func giveUp(_ photo: UnsavedPhoto, why: String) {
+        Diagnostics.shared.log("photo", "\(photo.folder.name) lost: \(why)")
+        forget(photo)
+        library.removeIfEmpty(photo.folder.url)
+        publish(notice: .photoFailed)
+    }
+
+    /// Callable from any queue.
+    private func forget(_ photo: UnsavedPhoto) {
+        queue.async { self.unsaved.removeAll { $0 === photo } }
     }
 
     private func imageOrientation(for camera: CameraPosition) -> CGImagePropertyOrientation {
@@ -1667,57 +1757,62 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         )
     }
 
-    /// The queue only picks what to save; encoding and writing happen on a background queue, and the notice comes
-    /// once the files exist. Callable from any queue.
-    private func savePhoto(
-        _ images: [PhotoImage],
-        folder: (name: String, url: URL),
-        sidecar: Data?,
-        position: Position?
-    ) {
-        writePhotos(folder: folder, sidecar: sidecar, position: position) {
-            images.compactMap { image in
-                var ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
-                if let position {
-                    let gps = [kCGImagePropertyGPSDictionary as String: position.gpsProperties]
-                    ciImage = ciImage.settingProperties(gps)
-                }
-                return self.heic(ciImage).map { EncodedPhoto(suffix: image.suffix, data: $0) }
+    /// Nothing unless every picture could be encoded: half a pair is no photo. Callable from any queue.
+    private func encodedPhotos(of images: [PhotoImage], at position: Position?) -> [EncodedPhoto] {
+        let files = images.compactMap { image in
+            var ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+            if let position {
+                let gps = [kCGImagePropertyGPSDictionary as String: position.gpsProperties]
+                ciImage = ciImage.settingProperties(gps)
             }
+            return self.heic(ciImage).map { EncodedPhoto(suffix: image.suffix, data: $0) }
         }
+        return files.count == images.count ? files : []
     }
 
-    /// Writes what `encode` returns, off the capture queue, then the sidecar, the Photos copy and the notice.
+    /// Writes what `encode` returns, off the capture queue, then the sidecar, the Photos copy and the notice. When
+    /// that is nothing, because the app was left in the middle of it say, the fallback of the photo is written instead.
     private func writePhotos(
-        folder: (name: String, url: URL),
+        of photo: UnsavedPhoto,
         sidecar: Data?,
-        position: Position?,
         encode: @escaping @Sendable () -> [EncodedPhoto]
     ) {
         let library = library
         writing.enter()
         DispatchQueue.global(qos: .userInitiated).async {
+            let files = encode()
+            guard !files.isEmpty else {
+                self.queue.async {
+                    self.writeFallback(of: photo, why: "the photo could not be composed or encoded")
+                    self.writing.leave()
+                }
+                return
+            }
+            let folder = photo.folder
             var written: [URL] = []
-            for file in encode() {
+            for file in files {
                 let url = folder.url.appendingPathComponent("\(folder.name)\(file.suffix).heic")
-                if (try? file.data.write(to: url, options: .atomic)) != nil {
+                do {
+                    try file.data.write(to: url, options: .atomic)
                     written.append(url)
                     let size = PhotoComposer.pixelSize(of: file.data)
                     Diagnostics.shared.log("photo", "wrote \(url.lastPathComponent) \(size) \(file.data.count) bytes")
+                } catch {
+                    Diagnostics.shared.log("photo", "no \(url.lastPathComponent): \(error.localizedDescription)")
                 }
             }
             if let sidecar {
                 try? sidecar.write(to: folder.url.appendingPathComponent("\(folder.name).json"), options: .atomic)
             }
             guard !written.isEmpty else {
-                library.removeIfEmpty(folder.url)
-                self.publish(notice: .photoFailed)
+                self.giveUp(photo, why: "no file could be written")
                 self.writing.leave()
                 return
             }
             Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
+            self.forget(photo)
             library.notify()
-            Library.saveToPhotos(written, kind: .photo, directory: folder.url, location: position) { saved in
+            Library.saveToPhotos(written, kind: .photo, directory: folder.url, location: photo.position) { saved in
                 self.publish(notice: .photoSaved(inPhotos: saved))
                 self.writing.leave()
             }
@@ -1725,23 +1820,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     /// Photos from the photo outputs: two files as delivered, or one composed photo with the current layout.
-    private func savePhotos(_ photos: [CapturedPhoto]) {
-        guard let folder = try? library.newDirectory(kind: .photo) else {
-            publish(notice: .photoFailed)
-            return
-        }
+    private func savePhotos(_ photos: [CapturedPhoto], of photo: UnsavedPhoto) {
+        let folder = photo.folder
         var data: [CameraPosition: Data] = [:]
-        for photo in photos where data[photo.camera] == nil {
-            data[photo.camera] = photo.data
+        for captured in photos where data[captured.camera] == nil {
+            data[captured.camera] = captured.data
         }
         let layout = layout
         let mirrorFront = mirrorFront
         let mirrorBack = mirrorBack
-        let position = photoPosition
+        let position = photo.position
+        let tooFew = "the photo outputs gave too few pictures"
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = data[.back], let front = data[.front] else {
-                library.removeIfEmpty(folder.url)
-                publish(notice: .photoFailed)
+                writeFallback(of: photo, why: tooFew)
                 return
             }
             let sidecar = Sidecar(
@@ -1756,18 +1848,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 location: position
             )
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
-            writePhotos(folder: folder, sidecar: try? sidecar.encoded(), position: position) { files }
+            writePhotos(of: photo, sidecar: try? sidecar.encoded()) { files }
         } else if mode == .dual {
             let shown = resolved(layout)
             guard let main = data[driver] else {
-                library.removeIfEmpty(folder.url)
-                publish(notice: .photoFailed)
+                writeFallback(of: photo, why: tooFew)
                 return
             }
             // One camera shown twice has one photo; its second picture is the crop of the same one.
             let both: [CameraPosition: Data] = [.back: data[.back] ?? main, .front: data[.front] ?? main]
             let canvas = canvas
-            writePhotos(folder: folder, sidecar: nil, position: position) {
+            writePhotos(of: photo, sidecar: nil) {
                 let composed = PhotoComposer.compose(
                     photos: both,
                     layout: shown,
@@ -1779,24 +1870,39 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         } else if let only = data[driver] {
             let files = [EncodedPhoto(suffix: "", data: only)]
-            writePhotos(folder: folder, sidecar: nil, position: position) { files }
+            writePhotos(of: photo, sidecar: nil) { files }
         } else {
-            library.removeIfEmpty(folder.url)
-            publish(notice: .photoFailed)
+            writeFallback(of: photo, why: tooFew)
         }
     }
 
-    private func takePhoto() {
-        guard let active, latest[driver] != nil, let folder = try? library.newDirectory(kind: .photo) else {
-            publish(notice: .photoFailed)
+    private func takePhoto(_ photo: UnsavedPhoto, from frames: [CameraPosition: CameraFrame]) {
+        // Held while a composite renders: `completion` of `suspend` must not run in between.
+        writing.enter()
+        grab(photo, from: frames) { images, sidecar in
+            self.writePhotos(of: photo, sidecar: sidecar) { self.encodedPhotos(of: images, at: photo.position) }
+            self.writing.leave()
+        }
+    }
+
+    /// The pictures of a photo made of video frames and its sidecar. `done` runs at once or, for a composite, on
+    /// another thread once it is rendered, and gets no pictures when they could not be had.
+    private func grab(
+        _ photo: UnsavedPhoto,
+        from frames: [CameraPosition: CameraFrame],
+        done: @escaping @Sendable ([PhotoImage], Data?) -> Void
+    ) {
+        guard let active, hasEveryPicture(frames), let frame = frames[driver] else {
+            Diagnostics.shared.log("photo", "\(photo.folder.name): the cameras had no pictures")
+            done([], nil)
             return
         }
+        let folder = photo.folder
         let layout = layout
-        let position = photoPosition
+        let position = photo.position
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
-            guard let back = latest[.back], let front = latest[.front] else {
-                library.removeIfEmpty(folder.url)
-                publish(notice: .photoFailed)
+            guard let back = frames[.back], let front = frames[.front] else {
+                done([], nil)
                 return
             }
             let sidecar = Sidecar(
@@ -1814,40 +1920,26 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 PhotoImage(buffer: back.buffer, orientation: imageOrientation(for: .back), suffix: "_back"),
                 PhotoImage(buffer: front.buffer, orientation: imageOrientation(for: .front), suffix: "_front"),
             ]
-            savePhoto(images, folder: folder, sidecar: try? sidecar.encoded(), position: position)
+            done(images, try? sidecar.encoded())
         } else if mode == .dual, let compositor, let output = PixelBuffers.make(
             width: canvas.width,
             height: canvas.height,
             range: active.range
         ) {
-            var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
+            var request = RenderRequest(layout: resolved(layout, from: frames), buffers: frames.mapValues(\.buffer))
             request.mirrorFront = mirrorFront
             request.mirrorBack = mirrorBack
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
             let image = PhotoImage(buffer: output, orientation: .up, suffix: "")
-            writing.enter()
             let rendered = compositor.render(request) { succeeded in
-                // After `savePhoto` has entered for the files.
-                defer { self.writing.leave() }
-                guard succeeded else {
-                    self.library.removeIfEmpty(folder.url)
-                    self.publish(notice: .photoFailed)
-                    return
-                }
-                self.savePhoto([image], folder: folder, sidecar: nil, position: position)
+                done(succeeded ? [image] : [], nil)
             }
             if !rendered {
-                writing.leave()
-                library.removeIfEmpty(folder.url)
-                publish(notice: .photoFailed)
+                done([], nil)
             }
-        } else if let frame = latest[driver] {
-            let image = PhotoImage(buffer: frame.buffer, orientation: imageOrientation(for: frame.camera), suffix: "")
-            savePhoto([image], folder: folder, sidecar: nil, position: position)
         } else {
-            library.removeIfEmpty(folder.url)
-            publish(notice: .photoFailed)
+            done([PhotoImage(buffer: frame.buffer, orientation: imageOrientation(for: frame.camera), suffix: "")], nil)
         }
     }
 }
@@ -1856,6 +1948,25 @@ private struct PendingStop {
     var drain: StopDrain
     let reason: StopReason?
     let ticket: Int
+}
+
+/// A photo from its press until its files are written.
+private final class UnsavedPhoto: @unchecked Sendable {
+    let folder: (name: String, url: URL)
+    let position: Position?
+    /// The video pictures on the screen at the press.
+    let frames: [CameraPosition: CameraFrame]
+    /// A fallback was asked for. The queue's.
+    var hasFallback = false
+    /// Entered while the fallback is made: what follows is written before it is left and read after.
+    let making = DispatchGroup()
+    var fallback: (files: [EncodedPhoto], sidecar: Data?) = ([], nil)
+
+    init(folder: (name: String, url: URL), position: Position?, frames: [CameraPosition: CameraFrame]) {
+        self.folder = folder
+        self.position = position
+        self.frames = frames
+    }
 }
 
 private struct PhotoImage: @unchecked Sendable {
