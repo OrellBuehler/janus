@@ -45,6 +45,7 @@ final class CaptureViewController: UIViewController {
     private var levelMeter = LevelMeter()
     private let motion = CMMotionManager()
     private var captureButtons: AVCaptureEventInteraction?
+    private var isChoosingLayout = false
     /// Settings or the library lie over the camera screen.
     private var isCovered = false
     private var isInBackground = false
@@ -743,7 +744,7 @@ final class CaptureViewController: UIViewController {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 44 * 0.4, weight: .medium)
         )
         torchButton.configuration?.baseForegroundColor = isOn ? .systemYellow : .white
-        torchButton.accessibilityValue = isOn ? "on" : "off"
+        torchButton.accessibilityValue = L10n.tr(isOn ? "capture.torch.on" : "capture.torch.off")
     }
 
     @objc private func toggleTorch() {
@@ -775,7 +776,9 @@ final class CaptureViewController: UIViewController {
         )
         selfTimerButton.configuration?.title = isOff ? nil : title(of: selected)
         selfTimerButton.configuration?.baseForegroundColor = isOff ? .white : .systemYellow
-        selfTimerButton.accessibilityValue = isOff ? "off" : String(selected.rawValue)
+        selfTimerButton.accessibilityValue = isOff
+            ? title(of: selected)
+            : L10n.format("capture.selfTimer.value", selected.rawValue)
     }
 
     @objc private func shutterPressed() {
@@ -801,7 +804,8 @@ final class CaptureViewController: UIViewController {
                 while true {
                     try? await Task.sleep(for: .seconds(1))
                     guard !Task.isCancelled, let self else { return }
-                    guard let next = countdown.tick() else { return }
+                    let isRecording = snapshot.isRecording || snapshot.isStarting
+                    guard let next = countdown.tick(isRecording: isRecording) else { return }
                     run(next)
                 }
             }
@@ -816,12 +820,15 @@ final class CaptureViewController: UIViewController {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             countdownButton.show(seconds, turns: mapping.quarterTurns)
             UIAccessibility.post(notification: .announcement, argument: String(seconds))
-        case let .shoot(shot):
+        case .takePhoto:
             endCountdown()
-            switch shot {
-            case .video: toggleRecording()
-            case .photo: takePhoto()
-            }
+            takePhoto()
+        case .startRecording:
+            endCountdown()
+            startRecording()
+        case .stopRecording:
+            endCountdown()
+            stopRecording()
         case .cancel:
             endCountdown()
             engine.cancelPreparedRecording()
@@ -894,9 +901,19 @@ final class CaptureViewController: UIViewController {
         restartSleepTimer()
         let action = SettingsStore.shared.settings.volumeButtons
         let button = action == .photo ? photoButton : shutter
-        guard camerasRun, presentedViewController == nil, button.isEnabled else { return }
+        guard takesCaptureButtons, button.isEnabled else { return }
         Diagnostics.shared.log("button", "hardware button: \(action.rawValue)")
         button.sendActions(for: .touchUpInside)
+    }
+
+    /// Otherwise they are the volume: with a screen over the cameras, and under the layouts unless they end a
+    /// recording.
+    private var takesCaptureButtons: Bool {
+        SettingsStore.shared.settings.volumeButtons.captures(
+            camerasRun: camerasRun,
+            isChoosingLayout: isChoosingLayout,
+            isRecording: snapshot.isRecording
+        )
     }
 
     private var camerasRun: Bool {
@@ -906,7 +923,11 @@ final class CaptureViewController: UIViewController {
     /// Grid, level, hardware buttons and a running self-timer all depend on the picture being there.
     private func updateViewfinder() {
         let settings = SettingsStore.shared.settings
-        captureButtons?.isEnabled = camerasRun
+        captureButtons?.isEnabled = takesCaptureButtons
+        if AppEnvironment.isUITest {
+            // Nothing on the screen shows where the hardware buttons go: a test reads it here.
+            layoutButton.accessibilityValue = takesCaptureButtons ? "on" : "off"
+        }
         gridOverlay.isHidden = !settings.grid || !snapshot.isReady
         layoutGrid()
         showLevel(settings.level && camerasRun)
@@ -966,12 +987,21 @@ final class CaptureViewController: UIViewController {
         guard !levelOverlay.isHidden else { return }
         if levelMeter.update(x: x, y: y, z: z) {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            // Said, since the lines are no element that would lie over the picture. Not into a recording.
+            if !snapshot.isRecording {
+                UIAccessibility.post(notification: .announcement, argument: L10n.tr("capture.level.level"))
+            }
         }
         levelOverlay.show(levelMeter)
     }
 
     private func cover(_ covered: Bool) {
         isCovered = covered
+        updateViewfinder()
+    }
+
+    private func setChoosingLayout(_ choosing: Bool) {
+        isChoosingLayout = choosing
         updateViewfinder()
     }
 
@@ -1008,6 +1038,10 @@ final class CaptureViewController: UIViewController {
         let wasRecording = self.snapshot.isRecording
         self.snapshot = snapshot
         allowHaptics(!snapshot.isRecording && !snapshot.isStarting)
+        // A wait that was begun before the recording showed must not outlive it.
+        if snapshot.isRecording || snapshot.isStarting {
+            cancelCountdown()
+        }
         if let active = snapshot.active {
             previewView.configure(range: active.range)
             let range = active.range == .hlg ? "HDR" : "SDR"
@@ -1257,17 +1291,16 @@ final class CaptureViewController: UIViewController {
 
     // MARK: Actions
 
-    private func toggleRecording() {
-        if !snapshot.isRecording {
-            // The recording about to begin must not hear this.
-            allowHaptics(false)
-        }
+    private func startRecording() {
+        // The recording about to begin must not hear this.
+        allowHaptics(false)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if snapshot.isRecording {
-            engine.stopRecording()
-        } else {
-            engine.startRecording()
-        }
+        engine.startRecording()
+    }
+
+    private func stopRecording() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        engine.stopRecording()
     }
 
     private func takePhoto() {
@@ -1654,6 +1687,7 @@ final class CaptureViewController: UIViewController {
 
     private func presentLayouts() {
         guard snapshot.mode == .dual else { return }
+        cancelCountdown()
         let sheet = UIAlertController(
             title: L10n.tr("capture.layout.title"),
             message: nil,
@@ -1668,6 +1702,7 @@ final class CaptureViewController: UIViewController {
         let style = SettingsStore.shared.settings.pipStyle
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
+                self?.setChoosingLayout(false)
                 self?.update { $0.choose(preset, style: style, canvasAspect: aspect) }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
@@ -1681,14 +1716,26 @@ final class CaptureViewController: UIViewController {
         ]
         for (key, identifier, shape) in shapes {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
+                self?.setChoosingLayout(false)
                 self?.update { $0.choosePiPShape(shape, style: style, canvasAspect: aspect, insets: insets) }
             }
             action.accessibilityIdentifier = identifier
             sheet.addAction(action)
         }
-        sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel))
+        sheet.addAction(UIAlertAction(title: L10n.tr("common.cancel"), style: .cancel) { [weak self] _ in
+            self?.setChoosingLayout(false)
+        })
         sheet.popoverPresentationController?.sourceView = previewView
+        // A tap beside the sheet closes it too.
+        sheet.popoverPresentationController?.delegate = self
+        setChoosingLayout(true)
         present(sheet, animated: true)
+    }
+}
+
+extension CaptureViewController: UIPopoverPresentationControllerDelegate {
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        setChoosingLayout(false)
     }
 }
 

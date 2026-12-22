@@ -188,8 +188,13 @@
 "settings.volumeButtons.video" = "Video";
 "settings.volumeButtons.photo" = "Foto";
 "capture.torch" = "Taschenlampe";
+"capture.torch.on" = "Ein";
+"capture.torch.off" = "Aus";
 "capture.selfTimer" = "Selbstauslöser";
 "capture.selfTimer.off" = "Aus";
 "capture.selfTimer.seconds" = "%ld s";
+"capture.selfTimer.value" = "%ld Sekunden";
 "capture.selfTimer.cancel" = "Selbstauslöser abbrechen";
 "capture.level" = "Wasserwaage";
+"capture.level.level" = "Gerade";
+"capture.level.tilted" = "Schief";

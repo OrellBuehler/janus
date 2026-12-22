@@ -153,6 +153,20 @@ struct ViewfinderSettingsTests {
         }
         #expect(try decode() == AppSettings())
     }
+
+    @Test(arguments: VolumeButtonAction.allCases)
+    func theHardwareButtonsAreTheShutterWhileTheCamerasShow(action: VolumeButtonAction) {
+        #expect(action.captures(camerasRun: true, isChoosingLayout: false, isRecording: false))
+        #expect(action.captures(camerasRun: true, isChoosingLayout: false, isRecording: true))
+        #expect(!action.captures(camerasRun: false, isChoosingLayout: false, isRecording: false))
+        #expect(!action.captures(camerasRun: false, isChoosingLayout: true, isRecording: true))
+        #expect(!action.captures(camerasRun: true, isChoosingLayout: true, isRecording: false))
+    }
+
+    @Test func underTheLayoutsTheyOnlyEndARecording() {
+        #expect(VolumeButtonAction.video.captures(camerasRun: true, isChoosingLayout: true, isRecording: true))
+        #expect(!VolumeButtonAction.photo.captures(camerasRun: true, isChoosingLayout: true, isRecording: true))
+    }
 }
 
 struct VideoQualityTests {

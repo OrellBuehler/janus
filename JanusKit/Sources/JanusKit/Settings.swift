@@ -118,6 +118,12 @@ public enum SecondSource: String, Codable, CaseIterable, Sendable {
 public enum VolumeButtonAction: String, Codable, CaseIterable, Sendable {
     case video
     case photo
+
+    /// Whether the buttons are the shutter now, or stay the volume. Under the sheet of the layouts they only end a
+    /// recording.
+    public func captures(camerasRun: Bool, isChoosingLayout: Bool, isRecording: Bool) -> Bool {
+        camerasRun && (!isChoosingLayout || self == .video && isRecording)
+    }
 }
 
 public struct CaptureSettings: Codable, Hashable, Sendable {

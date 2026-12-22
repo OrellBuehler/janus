@@ -95,7 +95,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var holdChecks: [String: HoldCheck] = [:]
     /// Session queue only: the light was asked for and the cameras have not stopped since; how it was last said
     /// to stand.
-    private var torchWanted = false
+    private var torchControl = TorchControl()
     private var torchState = TorchState.absent
     private var torchObservers: [NSKeyValueObservation] = []
     private var audioOutput: AVCaptureAudioDataOutput?
@@ -627,7 +627,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     func setTorch(_ isOn: Bool) {
         sessionQueue.async {
-            self.torchWanted = isOn
+            self.torchControl.set(isOn)
             self.applyTorch()
         }
     }
@@ -636,34 +636,34 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// back camera, not of the session: it also has to go off when that camera is no longer in use. Session queue.
     private func applyTorch() {
         guard let device = devices[.back], device.hasTorch else {
-            torchWanted = false
-            report(torch: .absent)
+            report(torch: torchControl.update(hasTorch: false, isInUse: false, isRunning: false, isAvailable: false))
             return
         }
-        let isInUse = inputs[.back] != nil
-        // It does not come back by itself after the phone has cooled down.
-        torchWanted = torchWanted && isInUse && device.isTorchAvailable && device.isTorchModeSupported(.on)
-        if torchWanted || device.torchMode != .off {
+        var state = torchControl.update(
+            hasTorch: true,
+            isInUse: inputs[.back] != nil,
+            // A session that failed or found no format is stopped.
+            isRunning: session?.isRunning == true,
+            isAvailable: device.isTorchAvailable && device.isTorchModeSupported(.on)
+        )
+        if state == .on || device.torchMode != .off {
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
-                if torchWanted {
+                if state == .on {
                     try device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
                 } else if device.isTorchModeSupported(.off) {
                     device.torchMode = .off
                 }
             } catch {
-                torchWanted = false
+                torchControl.set(false)
+                if state == .on {
+                    state = .off
+                }
                 Diagnostics.shared.log("torch", "not set: \(error.localizedDescription)")
             }
         }
-        if !isInUse {
-            report(torch: .absent)
-        } else if !device.isTorchAvailable {
-            report(torch: .unavailable)
-        } else {
-            report(torch: torchWanted ? .on : .off)
-        }
+        report(torch: state)
     }
 
     private func report(torch: TorchState) {
@@ -1178,7 +1178,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     func stop(completion: (@Sendable () -> Void)?) {
         sessionQueue.async {
-            self.torchWanted = false
+            self.torchControl.set(false)
             self.applyTorch()
             self.session?.stopRunning()
             if let completion {

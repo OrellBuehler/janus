@@ -677,6 +677,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             if restarting {
                 configure()
+            } else {
+                // No light behind a dead picture.
+                source.setTorch(false)
             }
         case let .thermal(level):
             thermalChanged(level)

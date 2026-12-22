@@ -188,8 +188,13 @@
 "settings.volumeButtons.video" = "Record video";
 "settings.volumeButtons.photo" = "Take a photo";
 "capture.torch" = "Torch";
+"capture.torch.on" = "On";
+"capture.torch.off" = "Off";
 "capture.selfTimer" = "Self-timer";
 "capture.selfTimer.off" = "Off";
 "capture.selfTimer.seconds" = "%ld s";
+"capture.selfTimer.value" = "%ld seconds";
 "capture.selfTimer.cancel" = "Cancel self-timer";
 "capture.level" = "Level";
+"capture.level.level" = "Level";
+"capture.level.tilted" = "Tilted";

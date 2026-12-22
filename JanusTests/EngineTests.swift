@@ -416,6 +416,19 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.torch, .absent)
     }
 
+    func testASessionThatStaysDeadTakesTheTorchAway() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        // More errors in a row than are answered with a restart.
+        for _ in 0 ... RestartBudget.limit {
+            engine.queue.async { engine.receive(.failed("test")) }
+        }
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+    }
+
     func testAHotPhoneTakesTheTorchAway() throws {
         let (engine, _) = try makeEngine { _ in }
         engine.start()
@@ -445,7 +458,8 @@ final class EngineTests: XCTestCase {
     }
 
     func testAPreparedRecordingRunsTheFullFormatAheadAndGivesItBack() throws {
-        let (engine, _) = try makeEngine {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
             $0.dual.resolution = .hd720
             $0.dual.frameRate = .fps60
         }
@@ -458,11 +472,17 @@ final class EngineTests: XCTestCase {
         engine.cancelPreparedRecording()
         XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
 
-        // Taken back before the switch is done.
-        engine.prepareRecording()
-        engine.cancelPreparedRecording()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+        // Taken back before the switch is done: it runs to its end, then the lighter format follows.
+        let before = engine.queue.sync { box.source?.lighterAsked.count ?? 0 }
+        // Asked from the queue itself, so that both are there before the source answers.
+        engine.queue.sync {
+            engine.prepareRecording()
+            engine.cancelPreparedRecording()
+        }
+        XCTAssertTrue(wait(engine) { snapshot in
+            let asked = engine.queue.sync { Array(box.source?.lighterAsked.dropFirst(before) ?? []) }
+            return asked == [false, true] && snapshot.previewRung == Rung(.hd720, 30)
+        })
     }
 
     private func photoSize(_ url: URL) throws -> CGSize {

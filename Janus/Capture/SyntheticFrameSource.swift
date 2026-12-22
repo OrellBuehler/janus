@@ -116,7 +116,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// Queue only; tests read it through the queue.
     private(set) var currentFrameRate = 30
     private(set) var exposures: [CameraPosition: CameraExposure] = [:]
-    private var torchWanted = false
+    private var torchControl = TorchControl()
     private var isTorchAvailable = true
     var isRunning: Bool {
         timer != nil
@@ -221,6 +221,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 )
             }
             guard let target = usable(request.plan) else {
+                self.reportTorch()
                 completion(nil)
                 return
             }
@@ -258,7 +259,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func setTorch(_ isOn: Bool) {
         queue.async {
-            self.torchWanted = isOn
+            self.torchControl.set(isOn)
             self.reportTorch()
         }
     }
@@ -273,15 +274,12 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     /// Like a phone it has one light, beside the back camera.
     private func reportTorch() {
-        let hasTorch = request.map { $0.mode == .dual || $0.singleCamera == .back } ?? false
-        torchWanted = torchWanted && hasTorch && isTorchAvailable && timer != nil
-        let state: TorchState = if !hasTorch {
-            .absent
-        } else if !isTorchAvailable {
-            .unavailable
-        } else {
-            torchWanted ? .on : .off
-        }
+        let state = torchControl.update(
+            hasTorch: true,
+            isInUse: request.map { $0.mode == .dual || $0.singleCamera == .back } ?? false,
+            isRunning: timer != nil,
+            isAvailable: isTorchAvailable
+        )
         sink?.receive(.torch(state))
     }
 

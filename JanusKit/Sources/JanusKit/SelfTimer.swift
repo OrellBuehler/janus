@@ -13,8 +13,9 @@ public enum Shot: Equatable, Sendable {
 /// The wait of the self-timer: what a press of a shot button and each second mean.
 public struct Countdown: Equatable, Sendable {
     public enum Step: Equatable, Sendable {
-        /// Now: take the photo, or start or stop the video.
-        case shoot(Shot)
+        case takePhoto
+        case startRecording
+        case stopRecording
         /// Seconds left to show.
         case count(Int)
         /// The wait ends without a shot.
@@ -31,24 +32,33 @@ public struct Countdown: Equatable, Sendable {
     }
 
     /// A press of either button ends a running wait. While a video records the timer is off: stopping is never
-    /// delayed, and a photo beside the recording is wanted now.
+    /// delayed, not even by a wait that was begun before the recording showed, and a photo beside it is wanted now.
     public mutating func press(_ shot: Shot, timer: SelfTimer, isRecording: Bool) -> Step {
+        if isRecording {
+            cancel()
+            return shot == .video ? .stopRecording : .takePhoto
+        }
         if isRunning {
             cancel()
             return .cancel
         }
-        guard !isRecording, timer != .off else { return .shoot(shot) }
+        guard timer != .off else { return Self.step(for: shot) }
         self.shot = shot
         remaining = timer.rawValue
         return .count(remaining)
     }
 
-    /// One second is over; nil when nothing counts.
-    public mutating func tick() -> Step? {
+    /// One second is over; nil when nothing counts. A wait for a video only ever starts one: where a recording
+    /// already runs it ends without doing anything.
+    public mutating func tick(isRecording: Bool) -> Step? {
         guard let shot else { return nil }
+        if isRecording, shot == .video {
+            cancel()
+            return .cancel
+        }
         guard remaining > 1 else {
             cancel()
-            return .shoot(shot)
+            return Self.step(for: shot)
         }
         remaining -= 1
         return .count(remaining)
@@ -57,5 +67,9 @@ public struct Countdown: Equatable, Sendable {
     public mutating func cancel() {
         shot = nil
         remaining = 0
+    }
+
+    private static func step(for shot: Shot) -> Step {
+        shot == .video ? .startRecording : .takePhoto
     }
 }

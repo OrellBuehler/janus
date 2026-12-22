@@ -200,6 +200,8 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     private let inner: SyntheticFrameSource
     private let queue: DispatchQueue
     private(set) var photoRequests = 0
+    /// For each format asked for: whether a lighter one was asked for beside it, to run while nothing records.
+    private(set) var lighterAsked: [Bool] = []
     private(set) var delivered: [CameraPosition: Data] = [:]
 
     init(queue: DispatchQueue) {
@@ -245,6 +247,7 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     }
 
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
+        lighterAsked.append(request.previewPlan != nil)
         inner.apply(request, completion: completion)
     }
 

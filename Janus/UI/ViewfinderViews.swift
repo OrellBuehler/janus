@@ -73,7 +73,8 @@ final class LevelOverlay: UIView {
         }
         addSubview(marks)
         addSubview(horizon)
-        isAccessibilityElement = true
+        // An element here would hide what VoiceOver can do with the picture; tests look for it.
+        isAccessibilityElement = AppEnvironment.isUITest
         accessibilityIdentifier = "capture.level"
         accessibilityLabel = L10n.tr("capture.level")
         show(LevelMeter())
@@ -91,7 +92,7 @@ final class LevelOverlay: UIView {
         }
         marks.transform = CGAffineTransform(rotationAngle: CGFloat(-meter.quarter) * .pi / 2)
         horizon.transform = CGAffineTransform(rotationAngle: CGFloat(-meter.roll) * .pi / 180)
-        accessibilityValue = meter.isLevel ? "level" : "tilted"
+        accessibilityValue = L10n.tr(meter.isLevel ? "capture.level.level" : "capture.level.tilted")
         let wanted: CGFloat = meter.isShown ? 1 : 0
         guard alpha != wanted else { return }
         UIView.animate(withDuration: 0.25) { self.alpha = wanted }

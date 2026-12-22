@@ -24,16 +24,6 @@ struct SourceOrientation: Hashable {
     }
 }
 
-/// The light of the back camera in use.
-enum TorchState: Equatable {
-    /// No camera with a torch runs.
-    case absent
-    /// The system does not allow it, a hot phone for instance.
-    case unavailable
-    case off
-    case on
-}
-
 enum SourceEvent {
     case orientation(SourceOrientation)
     case interrupted(String)
