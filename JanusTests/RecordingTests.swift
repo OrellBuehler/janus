@@ -152,9 +152,17 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: buffer, x: pip.center.x, y: pip.center.y), .frontColor, accuracy: 0.08)
     }
 
-    private func recordTwoFiles(_ directory: URL, soundFrom soundStart: Int? = nil) throws -> RecordingResult {
+    private func recordTwoFiles(
+        _ directory: URL,
+        soundFrom soundStart: Int? = nil,
+        sides: [CameraPosition] = [],
+        lostAt: Int? = nil,
+        position: Position? = nil
+    ) throws -> RecordingResult {
         var twoFiles = setup(directory, range: .sdr)
-        twoFiles.audio = soundStart != nil
+        twoFiles.audio = soundStart != nil || !sides.isEmpty
+        twoFiles.sound = sides.isEmpty ? .everything : .frontAndBack
+        twoFiles.position = position
         let format = VideoFormat(
             width: 320,
             height: 180,
@@ -177,6 +185,7 @@ final class RecordingTests: XCTestCase {
                 let tone = try TestBuffers.tone(at: time(frame), samples: 1600)
                 recorder.append(AudioSample(buffer: tone))
             }
+            try feed(recorder, sides: sides, lostAt: lostAt, frame: frame)
             if frame == 15 {
                 layout.swap()
             }
@@ -241,6 +250,24 @@ final class RecordingTests: XCTestCase {
         try assertColor(TestBuffers.color(in: first, x: 0.75, y: 0.5), .backColor, accuracy: 0.08)
     }
 
+    func testThePlaceGoesIntoBothFilesTheSidecarAndTheExport() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let position = Position(latitude: -33.8688, longitude: 151.2093, accuracy: 10, time: Date())
+        let result = try recordTwoFiles(directory, position: position)
+        let sidecar = try XCTUnwrap(result.sidecar)
+        XCTAssertEqual(try Sidecar.decode(Data(contentsOf: sidecar)).location, position)
+        let exported = try await Recompositor.export(
+            sidecarURL: sidecar,
+            choice: .recorded,
+            output: directory.appendingPathComponent("exported.mov")
+        )
+        for url in result.videos + [exported] {
+            let written = try await place(in: url)
+            XCTAssertEqual(written, "-33.8688+151.2093/", url.lastPathComponent)
+        }
+    }
+
     /// The microphone can start after the cameras: the sound has to stay in its place.
     func testSoundThatStartsLateIsExportedAtItsPlace() async throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
@@ -261,36 +288,6 @@ final class RecordingTests: XCTestCase {
         let source = try await frames(of: result.videos[0], count: 60)
         let pictures = try await frames(of: exported, count: 60)
         XCTAssertEqual(pictures.count, source.count)
-    }
-
-    /// When the sound can be heard: the reader fills the time before it with silence.
-    private func firstTone(in url: URL) async throws -> Double? {
-        let asset = AVURLAsset(url: url)
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let track = try XCTUnwrap(tracks.first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 48000,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ])
-        reader.add(output)
-        XCTAssertTrue(reader.startReading())
-        while let sample = output.copyNextSampleBuffer() {
-            let count = CMSampleBufferGetNumSamples(sample)
-            guard count > 0, let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-            var samples = [Int16](repeating: 0, count: count)
-            let size = count * MemoryLayout<Int16>.size
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &samples)
-            if let first = samples.firstIndex(where: { abs(Int($0)) > 2000 }) {
-                return CMSampleBufferGetPresentationTimeStamp(sample).seconds + Double(first) / 48000
-            }
-        }
-        return nil
     }
 
     func testACleanFileOfOneCameraExportsWithItsSmallPicture() async throws {
@@ -404,6 +401,279 @@ final class RecordingTests: XCTestCase {
             }
         }
         return buffers
+    }
+
+    /// Both cameras deliver thirty frames with sound, but the recording begins at the sixteenth.
+    private func recordFromTheMiddle(_ directory: URL) throws -> RecordingResult {
+        var twoFiles = setup(directory, range: .sdr)
+        twoFiles.audio = true
+        let format = VideoFormat(width: 320, height: 180, range: .sdr, frameRate: 30)
+        let recorder = try TwoFileRecorder(
+            setup: twoFiles,
+            formats: [.back: format, .front: format],
+            layout: .preset(.pip)
+        )
+        recorder.start(at: time(15))
+        let buffer = try TestBuffers.solid(width: 320, height: 180, range: .sdr, color: .backColor)
+        for frame in 0 ..< 30 {
+            try recorder.append(AudioSample(buffer: TestBuffers.tone(at: time(frame), samples: 1600)))
+            recorder.append(CameraFrame(camera: .front, buffer: buffer, time: time(frame)))
+            recorder.append(CameraFrame(camera: .back, buffer: buffer, time: time(frame)))
+            usleep(100_000)
+        }
+        return finish(recorder)
+    }
+
+    // MARK: Front and back sound
+
+    /// The sound of one frame: one tone per side, and from `lostAt` on nothing for a moment and then the tone from
+    /// all around.
+    private func feed(_ recorder: Recorder, sides: [CameraPosition], lostAt: Int?, frame: Int) throws {
+        guard let lostAt, frame >= lostAt else {
+            for side in sides {
+                try recorder.append(toneSample(of: side, frame: frame))
+            }
+            return
+        }
+        if frame >= lostAt + 5 {
+            try recorder.append(toneSample(of: nil, frame: frame))
+        }
+    }
+
+    /// The test tone of a side for the length of a frame, at the time of that frame.
+    private func toneSample(of side: CameraPosition?, frame: Int) throws -> AudioSample {
+        let start = SoundBlock.position(at: time(frame).seconds)
+        let block = SoundBlock(start: start, samples: SyntheticSound.tone(of: side, start ..< start + 1600))
+        return try AudioSample(buffer: XCTUnwrap(SoundBuffers.make(block)), side: side)
+    }
+
+    /// A composited recording of a second and a half whose pictures swap after 0.8 s.
+    private func recordMixed(sides: [CameraPosition], lostAt: Int? = nil) throws -> RecordingResult {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        var mixed = try setup(temporaryDirectory(), range: .sdr)
+        mixed.audio = true
+        mixed.sound = .frontAndBack
+        let recorder = try CompositedRecorder(setup: mixed)
+        var layout = LayoutState.preset(.pip, canvasAspect: canvas.aspect)
+        for frame in 0 ..< 45 {
+            if frame == 24 {
+                layout.swap()
+            }
+            recorder.record(layout, at: time(frame))
+            if let output = recorder.outputBuffer(at: time(frame)) {
+                recorder.commit(output, at: time(frame))
+            }
+            try feed(recorder, sides: sides, lostAt: lostAt, frame: frame)
+            usleep(50000)
+        }
+        return finish(recorder)
+    }
+
+    /// Stabilized frames that arrive first were captured before the recording began; the sound starts with it.
+    func testARecordingStartedAtATimeLeavesOutWhatWasCapturedBefore() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let result = try recordFromTheMiddle(temporaryDirectory())
+        XCTAssertEqual(result.errors, [])
+        // Fifteen frames of each camera belong to it, written or dropped: none of the earlier ones counts.
+        XCTAssertEqual(result.frameCounts.reduce(0, +) + result.droppedFrames, 30)
+        let start = try await firstTone(in: result.videos[0])
+        XCTAssertEqual(try XCTUnwrap(start), 0, accuracy: 0.1)
+    }
+
+    func testARecordingWithoutAPictureLeavesNoFile() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let recorder = try CompositedRecorder(setup: setup(temporaryDirectory(), range: .sdr))
+        recorder.start(at: time(5))
+        XCTAssertNil(recorder.outputBuffer(at: time(4)))
+        XCTAssertEqual(recorder.droppedFrames, 0)
+        let result = finish(recorder)
+        XCTAssertEqual(result.videos, [])
+        XCTAssertFalse(result.errors.isEmpty)
+    }
+
+    func testTheSoundOfACompositedFileFollowsTheLargePicture() async throws {
+        let result = try recordMixed(sides: CameraPosition.allCases)
+        XCTAssertEqual(result.errors, [])
+        XCTAssertTrue(result.sound?.contains("0 dropped") == true, result.sound ?? "no sound")
+        let sound = try await TestSound.read(XCTUnwrap(result.videos.first))
+        // Nothing is left in the mixer when the recording ends.
+        XCTAssertEqual(Double(sound.count) / 48000, 1.5, accuracy: 0.1)
+        XCTAssertEqual(try TestSound.amplitude(of: .back, in: sound, from: 0.2, to: 0.6), 0.3, accuracy: 0.03)
+        XCTAssertEqual(try TestSound.amplitude(of: .front, in: sound, from: 0.2, to: 0.6), 0.075, accuracy: 0.015)
+        let fading = try TestSound.amplitude(of: .back, in: sound, from: 0.9, to: 1)
+        XCTAssertGreaterThan(fading, 0.11)
+        XCTAssertLessThan(fading, 0.26)
+        XCTAssertEqual(try TestSound.amplitude(of: .back, in: sound, from: 1.2, to: 1.4), 0.075, accuracy: 0.015)
+        XCTAssertEqual(try TestSound.amplitude(of: .front, in: sound, from: 1.2, to: 1.4), 0.3, accuracy: 0.03)
+    }
+
+    func testACompositedFileWithOnlyOneSideKeepsItToTheEnd() async throws {
+        let result = try recordMixed(sides: [.back])
+        XCTAssertEqual(result.errors, [])
+        let sound = try await TestSound.read(XCTUnwrap(result.videos.first))
+        XCTAssertEqual(Double(sound.count) / 48000, 1.5, accuracy: 0.1)
+        XCTAssertEqual(try TestSound.amplitude(of: .back, in: sound, from: 0.2, to: 0.6), 0.3, accuracy: 0.03)
+    }
+
+    func testACompositedFileGetsTheSoundFromAllAroundOnceWhenBothSidesAreLost() async throws {
+        let result = try recordMixed(sides: CameraPosition.allCases, lostAt: 18)
+        XCTAssertEqual(result.errors, [])
+        let sound = try await TestSound.read(XCTUnwrap(result.videos.first))
+        XCTAssertEqual(Double(sound.count) / 48000, 1.5, accuracy: 0.1)
+        XCTAssertEqual(try TestSound.amplitude(of: .back, in: sound, from: 0.2, to: 0.5), 0.3, accuracy: 0.03)
+        // The way to the sound from all around stays silent: the writer would close it and move what follows.
+        XCTAssertLessThan(try TestSound.amplitude(of: nil, in: sound, from: 0.63, to: 0.73), 0.02)
+        XCTAssertEqual(try TestSound.amplitude(of: nil, in: sound, from: 0.9, to: 1.4), 0.3, accuracy: 0.03)
+        XCTAssertLessThan(try TestSound.amplitude(of: .back, in: sound, from: 0.9, to: 1.4), 0.02)
+    }
+
+    func testTwoFilesGetTheSameSoundWhenBothSidesAreLost() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory, sides: CameraPosition.allCases, lostAt: 12)
+        XCTAssertEqual(result.errors, [])
+        for (index, side) in CameraPosition.allCases.enumerated() {
+            let sound = try await TestSound.read(result.videos[index])
+            XCTAssertEqual(try TestSound.amplitude(of: side, in: sound, from: 0.1, to: 0.35), 0.3, accuracy: 0.03)
+            XCTAssertLessThan(try TestSound.amplitude(of: nil, in: sound, from: 0.43, to: 0.53), 0.02)
+            XCTAssertEqual(try TestSound.amplitude(of: nil, in: sound, from: 0.65, to: 0.95), 0.3, accuracy: 0.03)
+        }
+        let url = try XCTUnwrap(result.sidecar)
+        let sidecar = try Sidecar.decode(Data(contentsOf: url))
+        XCTAssertEqual(try XCTUnwrap(sidecar.soundSharedFrom), 17.0 / 30, accuracy: 0.01)
+        // Two files with the same sound play it once.
+        let exported = try await Recompositor.export(
+            sidecarURL: url,
+            choice: .recorded,
+            output: directory.appendingPathComponent("shared.mov")
+        )
+        let sound = try await TestSound.read(exported)
+        XCTAssertEqual(try TestSound.amplitude(of: nil, in: sound, from: 0.65, to: 0.95), 0.3, accuracy: 0.03)
+    }
+
+    func testTwoFilesGetOneSideEach() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let result = try recordTwoFiles(temporaryDirectory(), sides: CameraPosition.allCases)
+        XCTAssertEqual(result.errors, [])
+        let back = try await TestSound.read(result.videos[0])
+        let front = try await TestSound.read(result.videos[1])
+        XCTAssertEqual(try TestSound.level(of: .back, in: back), 0.3, accuracy: 0.03)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: back), 0.02)
+        XCTAssertEqual(try TestSound.level(of: .front, in: front), 0.3, accuracy: 0.03)
+        XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(result.sidecar)))
+        XCTAssertEqual(sidecar.sound, .frontAndBack)
+        XCTAssertEqual(sidecar.soundFile(of: .front), "REC_0001_front.mov")
+    }
+
+    /// Before the swap at 0.5 s the back sound is in front, after the fade the front sound.
+    private func assertFollowsTheSwap(_ sound: [Float], file: StaticString = #filePath, line: UInt = #line) throws {
+        let before = try (
+            TestSound.amplitude(of: .back, in: sound, from: 0.1, to: 0.4),
+            TestSound.amplitude(of: .front, in: sound, from: 0.1, to: 0.4)
+        )
+        let after = try (
+            TestSound.amplitude(of: .back, in: sound, from: 0.85, to: 0.95),
+            TestSound.amplitude(of: .front, in: sound, from: 0.85, to: 0.95)
+        )
+        XCTAssertEqual(before.0, 0.3, accuracy: 0.03, "back before", file: file, line: line)
+        XCTAssertEqual(before.1, 0.075, accuracy: 0.015, "front before", file: file, line: line)
+        XCTAssertEqual(after.0, 0.075, accuracy: 0.015, "back after", file: file, line: line)
+        XCTAssertEqual(after.1, 0.3, accuracy: 0.03, "front after", file: file, line: line)
+    }
+
+    func testTheExportMixesBothSoundsAsTheEditorPlaysThem() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory, sides: CameraPosition.allCases)
+        let url = try XCTUnwrap(result.sidecar)
+        var sidecar = try Sidecar.decode(Data(contentsOf: url))
+        let exported = try await Recompositor.export(
+            sidecarURL: url,
+            choice: .recorded,
+            output: directory.appendingPathComponent("mixed.mov")
+        )
+        try await assertFollowsTheSwap(TestSound.read(exported))
+
+        let composition = try await EditorComposition.make(sidecar: sidecar, directory: directory)
+        XCTAssertEqual(Set(composition.soundTracks.keys), [.back, .front])
+        let tracks = try await composition.asset.loadTracks(withMediaType: .audio)
+        let reader = try AVAssetReader(asset: composition.asset)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: TestSound.settings)
+        let curve = SoundCurve(timeline: sidecar.timeline, mix: .follow)
+        output.audioMix = EditorComposition.audioMix(curve, tracks: composition.soundTracks)
+        try assertFollowsTheSwap(TestSound.read(output, of: reader))
+
+        sidecar.soundMix = .front
+        try sidecar.encoded().write(to: url, options: .atomic)
+        let chosen = try await Recompositor.export(
+            sidecarURL: url,
+            choice: .recorded,
+            output: directory.appendingPathComponent("front.mov")
+        )
+        let front = try await TestSound.read(chosen)
+        XCTAssertEqual(try TestSound.level(of: .front, in: front), 0.3, accuracy: 0.03)
+        XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02)
+    }
+
+    func testARecordingWithOnlyOneSoundIsStillExported() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let directory = try temporaryDirectory()
+        let result = try recordTwoFiles(directory, sides: [.back])
+        XCTAssertEqual(result.errors, [])
+        let exported = try await Recompositor.export(
+            sidecarURL: XCTUnwrap(result.sidecar),
+            choice: .recorded,
+            output: directory.appendingPathComponent("back.mov")
+        )
+        let sound = try await TestSound.read(exported)
+        XCTAssertEqual(try TestSound.amplitude(of: .back, in: sound, from: 0.1, to: 0.4), 0.3, accuracy: 0.03)
+        XCTAssertEqual(try TestSound.amplitude(of: .back, in: sound, from: 0.85, to: 0.95), 0.075, accuracy: 0.015)
+    }
+
+    /// The microphone hands out what it likes: the adapter reads the layout instead of assuming one.
+    func testCaptureSoundIsReadInItsOwnLayout() throws {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: 48000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+        let pairs: [Int16] = (0 ..< 100).flatMap { _ in [8192, 16384] }
+        let interleaved = try TestSound.buffer(
+            pairs.withUnsafeBytes { Array($0) },
+            frames: 100,
+            description: description,
+            at: CMTime(value: 1, timescale: 2)
+        )
+        let first = try XCTUnwrap(SoundBuffers.read(interleaved))
+        XCTAssertEqual(first.samples, [Float](repeating: 0.375, count: 100))
+        XCTAssertEqual(first.position, 24000)
+
+        description.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked
+            | kAudioFormatFlagIsNonInterleaved
+        description.mBitsPerChannel = 32
+        let planes = [Float](repeating: 0.5, count: 100) + [Float](repeating: -0.25, count: 100)
+        let planar = try TestSound.buffer(
+            planes.withUnsafeBytes { Array($0) },
+            frames: 100,
+            description: description,
+            at: .zero
+        )
+        let second = try XCTUnwrap(SoundBuffers.read(planar))
+        XCTAssertEqual(second.samples, [Float](repeating: 0.125, count: 100))
+        XCTAssertEqual(second.format.channels, 2)
+        XCTAssertFalse(second.format.isInterleaved)
+
+        let block = SoundBlock(start: 96000, samples: SyntheticSound.tone(of: .front, 0 ..< 100))
+        let made = try XCTUnwrap(SoundBuffers.read(XCTUnwrap(SoundBuffers.make(block))))
+        XCTAssertEqual(made.samples, block.samples)
+        XCTAssertEqual(made.position, 96000)
     }
 
     func testTransformTurnsRoundTrip() {

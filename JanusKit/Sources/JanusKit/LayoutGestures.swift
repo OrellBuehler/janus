@@ -81,7 +81,7 @@ public extension LayoutState {
         choosingSection: Bool,
         canvasAspect: Double
     ) -> Bool {
-        if let pip = pipIndex, panes[pip].frame.contains(point, margin: 0.08) {
+        if let pip = pipIndex, panes[pip].frame.contains(point, margin: LayoutLimits.pipPinchMargin) {
             guard !choosingSection else {
                 zoomCrop(paneAt: pip, scale: scale)
                 return false
@@ -103,20 +103,22 @@ public extension LayoutState {
     }
 
     /// A preset from the layout menu, with the style of the small picture from the settings.
-    mutating func choose(_ preset: LayoutPreset, style: PiPStyle, canvasAspect: Double) {
+    mutating func choose(_ preset: LayoutPreset, style: PiPStyle, followsFace: Bool = false, canvasAspect: Double) {
         apply(preset, canvasAspect: canvasAspect)
         setPiPStyle(style)
+        setFollowsFace(followsFace)
     }
 
     /// A shape from the layout menu: only the shape changes, the small picture keeps its place and its size.
     mutating func choosePiPShape(
         _ aspect: Double,
         style: PiPStyle,
+        followsFace: Bool = false,
         canvasAspect: Double,
         insets: LayoutInsets = .zero
     ) {
         if preset != .pip {
-            choose(.pip, style: style, canvasAspect: canvasAspect)
+            choose(.pip, style: style, followsFace: followsFace, canvasAspect: canvasAspect)
             snapPiP(canvasAspect: canvasAspect, insets: insets)
         }
         setPiPAspect(aspect, canvasAspect: canvasAspect)

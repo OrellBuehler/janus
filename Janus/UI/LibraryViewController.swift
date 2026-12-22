@@ -326,7 +326,13 @@ private enum LibraryThumbnailLoader {
         } else {
             await SourcePictures.videoFrames(sidecar: sidecar, directory: item.directory, seconds: 0.3, maxPixels: side)
         }
-        let layout = sidecar.timeline.layout(at: item.kind == .photo ? 0 : 0.3)
+        let time = item.kind == .photo ? 0 : 0.3
+        let layout = FacePaths(sidecar).resolve(
+            sidecar.timeline.layout(at: time),
+            at: time,
+            canvasAspect: sidecar.canvas.aspect,
+            sourceAspect: pictures.aspect(of:)
+        )
         let width = sidecar.canvas.isPortrait ? side * 3 / 4 : side
         let image = await decode {
             Unchecked(pictures.composed(layout: layout, sidecar: sidecar, width: width))

@@ -63,6 +63,8 @@ struct VideoFormat {
 /// Where the sound of a file starts and ends and how long it was missing in between, in seconds of the file.
 private struct SoundLog {
     var dropped = 0
+    /// How often sound that is kept for the writer found it busy.
+    var busy = 0
     private var start: Double?
     private var end = 0.0
     private var longestGap = 0.0
@@ -77,8 +79,10 @@ private struct SoundLog {
     }
 
     var summary: String {
-        guard let start else { return "no sound, \(dropped) dropped" }
-        return String(format: "sound %.2f to %.2f s, longest gap %.2f s, %d dropped", start, end, longestGap, dropped)
+        let kept = busy > 0 ? ", writer busy \(busy) times" : ""
+        guard let start else { return "no sound, \(dropped) dropped\(kept)" }
+        let format = "sound %.2f to %.2f s, longest gap %.2f s, %d dropped"
+        return String(format: format, start, end, longestGap, dropped) + kept
     }
 }
 
@@ -97,11 +101,14 @@ final class VideoWriter: @unchecked Sendable {
     private(set) var audioFinished = false
     private var sound = SoundLog()
 
-    init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true) throws {
+    init(url: URL, format: VideoFormat, audio: Bool, realTime: Bool = true, position: Position? = nil) throws {
         self.url = url
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = false
+        if let position {
+            writer.metadata = [VideoWriter.locationItem(position)]
+        }
         if realTime {
             // Fragments keep what was recorded playable when the app dies before the file is finished.
             writer.movieFragmentInterval = CMTime(seconds: 4, preferredTimescale: 600)
@@ -118,12 +125,15 @@ final class VideoWriter: @unchecked Sendable {
         guard writer.canAdd(videoInput) else { throw VideoWriterError.cannotAddInput }
         writer.add(videoInput)
         if audio {
-            let settings: [String: Any] = [
+            var settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48000,
                 AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 96000,
+                AVEncoderBitRateKey: 128_000,
             ]
+            if !writer.canApply(outputSettings: settings, forMediaType: .audio) {
+                settings[AVEncoderBitRateKey] = 96000
+            }
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
             input.expectsMediaDataInRealTime = realTime
             if writer.canAdd(input) {
@@ -135,6 +145,15 @@ final class VideoWriter: @unchecked Sendable {
         } else {
             audioInput = nil
         }
+    }
+
+    /// Where the file was made, in the form Photos and other players read.
+    private static func locationItem(_ position: Position) -> AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = .quickTimeMetadataLocationISO6709
+        item.dataType = kCMMetadataDataType_QuickTimeMetadataLocation_ISO6709 as String
+        item.value = position.iso6709 as NSString
+        return item
     }
 
     var isStarted: Bool {
@@ -181,15 +200,37 @@ final class VideoWriter: @unchecked Sendable {
         return true
     }
 
-    func append(audio sample: CMSampleBuffer) {
-        guard !isFinished, !audioFinished, let audioInput, let startTime, writer.status == .writing else { return }
+    /// False when the writer did not take it.
+    @discardableResult
+    func append(audio sample: CMSampleBuffer) -> Bool {
+        guard !isFinished, !audioFinished, let audioInput, let startTime, writer.status == .writing else {
+            return false
+        }
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
-        guard time >= startTime else { return }
+        guard time >= startTime else { return false }
         guard audioInput.isReadyForMoreMediaData, audioInput.append(sample) else {
             sound.dropped += 1
-            return
+            return false
         }
         sound.add(from: (time - startTime).seconds, duration: CMSampleBufferGetDuration(sample).seconds)
+        return true
+    }
+
+    /// Whether the writer can take sound that is kept for it. Without a sound track it is done with at once.
+    func takesAudio() -> Bool {
+        guard audioInput != nil else { return true }
+        if !isAudioReady {
+            sound.busy += 1
+        }
+        return isAudioReady
+    }
+
+    /// For sound that is kept: false while the writer cannot take more, so that it comes again. One it will never
+    /// take is done with.
+    func offer(audio sample: CMSampleBuffer) -> Bool {
+        guard takesAudio() else { return false }
+        append(audio: sample)
+        return true
     }
 
     /// No more pictures: an offline writer stops waiting for them.
@@ -218,7 +259,8 @@ final class VideoWriter: @unchecked Sendable {
 
     func finish(completion: @escaping @Sendable (Result<URL, Error>) -> Void) {
         let url = url
-        guard startTime != nil, writer.status == .writing else {
+        // Sound alone is no video: without a picture there is no file.
+        guard startTime != nil, frameCount > 0, writer.status == .writing else {
             let message = writer.error?.localizedDescription
             if writer.status == .writing || writer.status == .unknown {
                 writer.cancelWriting()

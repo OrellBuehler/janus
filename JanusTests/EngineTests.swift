@@ -1,9 +1,15 @@
+import AVFoundation
 import CoreImage
 @testable import Janus
 import JanusKit
 import XCTest
 
 final class EngineTests: XCTestCase {
+    /// When the running test started.
+    private var began: Date {
+        testRun?.startDate ?? .distantPast
+    }
+
     private func makeStore() throws -> SettingsStore {
         let suite = "engine-tests-\(UUID().uuidString)"
         return try SettingsStore(defaults: XCTUnwrap(UserDefaults(suiteName: suite)))
@@ -12,6 +18,10 @@ final class EngineTests: XCTestCase {
     private func makeEngine(
         source: ((DispatchQueue) -> FrameSource)? = nil,
         store: SettingsStore? = nil,
+        location: LocationProvider? = nil,
+        drainTimeout: TimeInterval = 1.5,
+        keepsCache: Bool = false,
+        pictures: Int = SyntheticFrameSource.testPictures,
         _ change: (inout AppSettings) -> Void
     ) throws -> (CaptureEngine, Library) {
         let store = try store ?? makeStore()
@@ -22,13 +32,22 @@ final class EngineTests: XCTestCase {
         store.settings = settings
         let library = try Library(root: temporaryDirectory())
         let queue = DispatchQueue(label: "engine-tests")
-        CapabilityCache.clear()
+        if !keepsCache {
+            CapabilityCache.clear()
+        }
+        let made = source?(queue) ?? SyntheticFrameSource(queue: queue)
+        // Whatever the format says: at more, the encoders of a simulator hold up the pipeline queue for seconds.
+        made.syntheticCameras?.mostPictures = pictures
         let engine = CaptureEngine(
-            source: source?(queue) ?? SyntheticFrameSource(queue: queue),
+            source: made,
             queue: queue,
             library: library,
-            store: store
+            store: store,
+            location: location,
+            drainTimeout: drainTimeout
         )
+        // A stop that waits holds on to its engine for a minute: its cameras must not run on under the next tests.
+        addTeardownBlock { engine.suspend() }
         return (engine, library)
     }
 
@@ -97,12 +116,23 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.layout, stored)
     }
 
+    /// Waits for the recording that was stopped to be saved. Its log says why it was not.
+    private func assertSaved(_ engine: CaptureEngine, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(
+            wait(engine, timeout: 30) { !$0.isRecording && $0.notice == .saved(inPhotos: false) },
+            "\(String(describing: engine.snapshot.notice))\n\(soundLog(since: began))",
+            file: file,
+            line: line
+        )
+    }
+
     private func record(_ engine: CaptureEngine, seconds: TimeInterval = 1.5) {
         engine.startRecording()
-        XCTAssertTrue(wait(engine) { $0.isRecording })
-        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
+        guard let cameras = engine.source.syntheticCameras else { return XCTFail("no synthetic cameras") }
+        waitForPictures(engine, cameras, after: seconds, of: engine.snapshot.shownTwice ?? .back)
         engine.stopRecording()
-        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        assertSaved(engine)
     }
 
     func testCompositedRecordingLandsInTheLibrary() throws {
@@ -140,6 +170,224 @@ final class EngineTests: XCTestCase {
         let photo = try XCTUnwrap(items.first { $0.kind == .photo })
         XCTAssertEqual(photo.files.count, 2)
         XCTAssertNotNil(photo.sidecar)
+    }
+
+    private func readSound(_ url: URL, _ context: String = "") throws -> [Float] {
+        let box = SoundBox()
+        let done = expectation(description: "read")
+        Task.detached {
+            box.sound = try? await TestSound.read(url)
+            done.fulfill()
+        }
+        // The first sound a simulator decodes can take a minute, while it loads its audio system.
+        wait(for: [done], timeout: 240)
+        return try XCTUnwrap(box.sound, context)
+    }
+
+    private func makeSoundEngine(_ change: (inout AppSettings) -> Void) throws -> (CaptureEngine, Library) {
+        try makeEngine(source: { SyntheticFrameSource(queue: $0, audio: true) }) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            change(&$0)
+        }
+    }
+
+    /// The "sound", "record" and "photo" lines of the diagnostics since `start`, with when each was written.
+    private func soundLog(since start: Date) -> String {
+        let categories: Set = ["sound", "record", "photo"]
+        let events = Diagnostics.shared.events.filter { $0.time >= start && categories.contains($0.category) }
+        let lines = events.map { event -> String in
+            let seconds = String(format: "+%.2f s", event.time.timeIntervalSince(start))
+            return "\(seconds) [\(event.category)] \(event.message)"
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Waits for the engine to log all of `parts`. A slow simulator gets to each step late, but it gets there.
+    private func waitForLog(since start: Date, _ parts: String...) -> Bool {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            let log = soundLog(since: start)
+            if parts.allSatisfy({ log.contains($0) }) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return false
+    }
+
+    /// Records with front and back sound, loses the two once both arrive, or has neither from the start, and goes
+    /// on for a moment after the engine has told it. The log of the recording belongs into every failure message.
+    private func recordLosingSides(
+        _ saveMode: SaveMode,
+        fromTheStart: Bool = false,
+        lose: (SyntheticFrameSource) -> Void
+    ) throws -> (video: Janus.LibraryItem, log: String) {
+        var made: SyntheticFrameSource?
+        let (engine, library) = try makeEngine(source: { queue in
+            let source = SyntheticFrameSource(queue: queue, audio: true)
+            made = source
+            return source
+        }) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.saveMode = saveMode
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        if fromTheStart {
+            try lose(XCTUnwrap(made))
+        }
+        let start = Date()
+        engine.startRecording()
+        XCTAssertTrue(wait(engine, timeout: 30) { $0.isRecording }, soundLog(since: start))
+        if !fromTheStart {
+            XCTAssertTrue(waitForLog(since: start, "back buffers", "front buffers"), soundLog(since: start))
+            try waitForPictures(engine, XCTUnwrap(made), after: 1)
+            try lose(XCTUnwrap(made))
+        }
+        XCTAssertTrue(waitForLog(since: start, "front and back lost"), soundLog(since: start))
+        try waitForPictures(engine, XCTUnwrap(made), after: 2)
+        engine.stopRecording()
+        XCTAssertTrue(
+            wait(engine, timeout: 30) { !$0.isRecording && $0.notice == .saved(inPhotos: false) },
+            soundLog(since: start)
+        )
+        let log = soundLog(since: start)
+        return try (XCTUnwrap(library.items().first, log), log)
+    }
+
+    /// The tone from all around at the end of a file, and no more of the two sides.
+    private func assertEndsAllAround(
+        _ url: URL,
+        _ log: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let sound = try readSound(url, log)
+        let end = Double(sound.count) / SoundBlock.sampleRate
+        guard end > 1 else {
+            XCTFail("only \(end) s of sound in \(url.lastPathComponent)\n\(log)", file: file, line: line)
+            return
+        }
+        let message = "\(url.lastPathComponent): \(end) s of sound\n\(log)"
+        let around = try TestSound.amplitude(of: nil, in: sound, from: end - 0.8, to: end - 0.3)
+        XCTAssertEqual(around, 0.3, accuracy: 0.05, message, file: file, line: line)
+        for side in CameraPosition.allCases {
+            let left = try TestSound.amplitude(of: side, in: sound, from: end - 0.8, to: end - 0.3)
+            XCTAssertLessThan(left, 0.02, message, file: file, line: line)
+        }
+    }
+
+    private func assertBothFilesEndAllAround(
+        _ video: Janus.LibraryItem,
+        _ log: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        XCTAssertEqual(video.files.count, 2, log, file: file, line: line)
+        for url in video.files {
+            try assertEndsAllAround(url, log, file: file, line: line)
+        }
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar, log)))
+        XCTAssertTrue(sidecar.hasSideSounds, log, file: file, line: line)
+        XCTAssertNotNil(sidecar.soundSharedFrom, log, file: file, line: line)
+    }
+
+    func testSidesThatFallSilentAreReplacedByTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.composited) { $0.silenceSides() }
+        try assertEndsAllAround(XCTUnwrap(video.files.first, log), log)
+    }
+
+    func testSidesThatFallSilentAreReplacedInBothFiles() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.twoFiles) { $0.silenceSides() }
+        try assertBothFilesEndAllAround(video, log)
+    }
+
+    func testSidesThatNeverDeliverAreReplacedByTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.composited, fromTheStart: true) { $0.silenceSides() }
+        try assertEndsAllAround(XCTUnwrap(video.files.first, log), log)
+    }
+
+    func testAnotherMicrophoneDuringARecordingEndsTheMixWithTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.composited) { $0.connectMicrophone() }
+        try assertEndsAllAround(XCTUnwrap(video.files.first, log), log)
+    }
+
+    func testAnotherMicrophoneDuringARecordingPutsTheSameSoundIntoBothFiles() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.twoFiles) { $0.connectMicrophone() }
+        try assertBothFilesEndAllAround(video, log)
+    }
+
+    func testFrontAndBackSoundGoIntoTheirOwnFiles() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let back = try readSound(video.files[0])
+        let front = try readSound(video.files[1])
+        XCTAssertGreaterThan(try TestSound.level(of: .back, in: back), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: back), 0.02)
+        XCTAssertGreaterThan(try TestSound.level(of: .front, in: front), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertTrue(sidecar.hasSideSounds)
+    }
+
+    func testACompositedFileMixesTheSoundOfTheLargePictureInFront() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine { $0.sound = .frontAndBack }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let sound = try readSound(video.files[0])
+        let back = try TestSound.level(of: .back, in: sound)
+        let front = try TestSound.level(of: .front, in: sound)
+        XCTAssertGreaterThan(back, 0.2)
+        XCTAssertGreaterThan(front, 0.04)
+        XCTAssertLessThan(front, 0.12)
+        XCTAssertLessThan(try TestSound.level(of: nil, in: sound), 0.02)
+    }
+
+    func testTheSoundFromAllAroundStaysTheDefault() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let sound = try readSound(video.files[0])
+        XCTAssertGreaterThan(try TestSound.level(of: nil, in: sound), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: sound), 0.02)
+    }
+
+    func testASecondBackLensKeepsTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.secondSource = .ultraWide
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertNil(sidecar.sound)
+        let sound = try readSound(video.files[0])
+        XCTAssertGreaterThan(try TestSound.level(of: nil, in: sound), 0.2)
     }
 
     func testTheSameCameraShownTwiceRecordsOneCompositedFile() throws {
@@ -285,9 +533,9 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.isRecording })
         XCTAssertNil(engine.snapshot.previewRung)
         XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd720, 60))
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 1)
         engine.stopRecording()
-        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        assertSaved(engine)
         XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
         XCTAssertFalse(engine.snapshot.isStarting)
     }
@@ -385,6 +633,106 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in isRunning() })
     }
 
+    func testTheTorchBelongsToTheBackCameraAndGoesOffWithEveryPause() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.torch == .off })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(engine.snapshot.torch, .on)
+
+        engine.hold()
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+        engine.release()
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        engine.suspend()
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+        engine.resume()
+
+        store.update {
+            $0.mode = .single
+            $0.singleCamera = .front
+        }
+        XCTAssertTrue(wait(engine) { $0.torch == .absent })
+        engine.setTorch(true)
+        engine.queue.sync {}
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(engine.snapshot.torch, .absent)
+    }
+
+    func testASessionThatStaysDeadTakesTheTorchAway() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        // More errors in a row than are answered with a restart.
+        for _ in 0 ... RestartBudget.limit {
+            engine.queue.async { engine.receive(.failed("test")) }
+        }
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+    }
+
+    func testAHotPhoneTakesTheTorchAway() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        source.setTorchAvailable(false)
+        XCTAssertTrue(wait(engine) { $0.torch == .unavailable })
+        source.setTorchAvailable(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .off })
+    }
+
+    func testTheTorchStaysThroughTheFormatSwitchesOfARecording() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setTorch(true)
+        XCTAssertTrue(wait(engine) { $0.torch == .on })
+        record(engine)
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(engine.snapshot.torch, .on)
+    }
+
+    func testAPreparedRecordingRunsTheFullFormatAheadAndGivesItBack() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == Rung(.hd720, 30) })
+        engine.prepareRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == nil })
+        XCTAssertFalse(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+        engine.cancelPreparedRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+
+        // Taken back before the switch is done: it runs to its end, then the lighter format follows.
+        let before = engine.queue.sync { box.source?.lighterAsked.count ?? 0 }
+        // Asked from the queue itself, so that both are there before the source answers.
+        engine.queue.sync {
+            engine.prepareRecording()
+            engine.cancelPreparedRecording()
+        }
+        XCTAssertTrue(wait(engine) { snapshot in
+            let asked = engine.queue.sync { Array(box.source?.lighterAsked.dropFirst(before) ?? []) }
+            return asked == [false, true] && snapshot.previewRung == Rung(.hd720, 30)
+        })
+    }
+
     private func photoSize(_ url: URL) throws -> CGSize {
         let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
         return image.extent.size
@@ -428,6 +776,534 @@ final class EngineTests: XCTestCase {
         let delivered = engine.queue.sync { box.source?.delivered ?? [:] }
         XCTAssertEqual(try Data(contentsOf: photo.files[0]), delivered[.back])
         XCTAssertEqual(try Data(contentsOf: photo.files[1]), delivered[.front])
+    }
+
+    private func stabilized(_ engine: CaptureEngine) throws -> Set<CameraPosition> {
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        return engine.queue.sync { source.stabilized }
+    }
+
+    private func synthetic(
+        _ change: @escaping (SyntheticFrameSource) -> Void
+    ) -> (DispatchQueue) -> FrameSource {
+        { queue in
+            let source = SyntheticFrameSource(queue: queue)
+            change(source)
+            return source
+        }
+    }
+
+    func testStabilizationHoldsThroughEveryFormatTheCameraRuns() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        engine.prepareRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == nil })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        engine.cancelPreparedRecording()
+        XCTAssertTrue(wait(engine) { $0.previewRung == Rung(.hd720, 30) })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        store.update { $0.stabilization = false }
+        engine.queue.sync {}
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+    }
+
+    func testOnlyCamerasThatCanAreStabilized() throws {
+        let source = synthetic { $0.stabilizationSupport = [.back] }
+        let (engine, _) = try makeEngine(source: source) { $0.stabilization = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(try stabilized(engine), [.back])
+        XCTAssertFalse(engine.snapshot.stabilizationUnavailable)
+    }
+
+    func testAFormatThatDoesNotFitWithStabilizationRunsWithoutIt() throws {
+        let source = synthetic { $0.stabilizationSurcharge = 0.5 }
+        let (engine, _) = try makeEngine(source: source) { $0.stabilization = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.active?.rung, Rung(.hd1080, 30))
+        XCTAssertFalse(engine.snapshot.fellBack)
+        XCTAssertEqual(try stabilized(engine), [])
+        XCTAssertTrue(engine.snapshot.stabilizationUnavailable)
+    }
+
+    func testOneStabilizedCameraRecordsWithTheOtherOne() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let source = synthetic { $0.stabilizationSupport = [.back] }
+        let (engine, library) = try makeEngine(source: source) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        // The back camera is late, yet the two pictures shown are of the same instant.
+        XCTAssertTrue(wait(engine) { _ in shownTimes(engine).count == 2 })
+        for _ in 0 ..< 10 {
+            let times = shownTimes(engine)
+            XCTAssertNotNil(times[.back])
+            XCTAssertEqual(times[.back], times[.front])
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        record(engine)
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(library.items().count, 2)
+        XCTAssertEqual(try stabilized(engine), [.back])
+    }
+
+    /// When the pictures on screen were captured; the synthetic cameras capture both at the same time.
+    private func shownTimes(_ engine: CaptureEngine) -> [CameraPosition: Double] {
+        engine.queue.sync { engine.latest.mapValues(\.time.seconds) }
+    }
+
+    func testCamerasTooFarApartRunWithoutStabilizationAlsoAfterARestart() throws {
+        let store = try makeStore()
+        let source = synthetic {
+            $0.stabilizationSupport = [.back]
+            $0.stabilizationDelay = 12
+        }
+        let (engine, _) = try makeEngine(source: source, store: store, pictures: .max) { $0.stabilization = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+        XCTAssertTrue(engine.snapshot.stabilizationUnavailable)
+        // A new format asks again, and gets none.
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertEqual(try stabilized(engine), [])
+        engine.suspend()
+
+        let (restarted, _) = try makeEngine(source: source, keepsCache: true, pictures: .max) {
+            $0.stabilization = true
+        }
+        restarted.start()
+        XCTAssertTrue(wait(restarted) { $0.isReady })
+        XCTAssertEqual(try stabilized(restarted), [])
+        XCTAssertTrue(restarted.snapshot.stabilizationUnavailable)
+    }
+
+    func testADelayOnlyTheRecordingFormatCannotBridgeIsSeenBeforeARecording() throws {
+        let store = try makeStore()
+        let source = synthetic {
+            $0.stabilizationSupport = [.back]
+            $0.stabilizationDelay = 5
+        }
+        let (engine, _) = try makeEngine(source: source, store: store, pictures: .max) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+        // Five frames of the preview would still meet; the same time is ten frames of a recording at 60.
+        let measured: () -> [Double?] = {
+            engine.queue.sync { CameraPosition.allCases.map { engine.delays.delay(of: $0) } }
+        }
+        XCTAssertTrue(wait(engine) { $0.stabilizationUnavailable }, "arrival delays \(measured())")
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+        // At 30 the same cameras still meet.
+        store.update { $0.dual.frameRate = .fps30 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.frameRate == 30 })
+        XCTAssertEqual(try stabilized(engine), [.back])
+        XCTAssertFalse(engine.snapshot.stabilizationUnavailable)
+    }
+
+    func testARecordingKeepsItsSessionWhenTheCamerasTurnOutTooFarApart() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let source = synthetic {
+            $0.stabilizationSupport = [.back]
+            $0.stabilizationDelay = 12
+            // No frames yet: the delays are measured once the recording runs.
+            $0.setSilent([.back, .front])
+        }
+        let (engine, library) = try makeEngine(source: source, drainTimeout: 60) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let cameras = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        cameras.setSilent([])
+        XCTAssertTrue(wait(engine, timeout: 60) { $0.stabilizationUnavailable })
+        waitForPictures(engine, cameras, after: 0.5)
+        XCTAssertTrue(engine.snapshot.isRecording)
+        XCTAssertEqual(try stabilized(engine), [.back])
+        engine.stopRecording()
+        assertSaved(engine)
+        XCTAssertEqual(library.items().count, 1)
+        XCTAssertTrue(wait(engine) { _ in (try? stabilized(engine))?.isEmpty == true })
+    }
+
+    func testTheEndOfARecordingChangesLensAndStabilizationAtOnce() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(box.source)
+        source.inner.stabilizationSupport = [.back]
+        source.inner.stabilizationDelay = 12
+        // No frames before the recording: its delays are the first to be measured.
+        source.inner.setSilent([.back, .front])
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        source.inner.setSilent([])
+        // The telephoto lens takes this over once the recording has ended.
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine, timeout: 60) { $0.stabilizationUnavailable })
+        // Its frames come in time.
+        engine.queue.sync { source.inner.stabilizationDelay = 1 }
+        let before = engine.queue.sync { source.lighterAsked.count }
+        engine.stopRecording()
+        // What was found for the wide lens says nothing about this one.
+        XCTAssertTrue(wait(engine) {
+            !$0.isRecording && $0.isReady && $0.zoom[.back]?.running == .telephoto && !$0.stabilizationUnavailable
+        })
+        waitForPictures(engine, source.inner, after: 0.5)
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, before + 1)
+        XCTAssertEqual(engine.queue.sync { source.inner.stabilized }, [.back])
+    }
+
+    func testDelaysAreMeasuredAnewWheneverTheHeatCapChanges() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+            $0.lowPowerPreview = false
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        func isMeasured() -> Bool {
+            engine.queue.sync { engine.delays.delay(of: .back) != nil }
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 0.5)
+        engine.queue.sync {
+            XCTAssertNotNil(engine.delays.delay(of: .back))
+            engine.receive(.thermal(.serious))
+            XCTAssertNil(engine.delays.delay(of: .back))
+        }
+        XCTAssertTrue(wait(engine) { _ in isMeasured() })
+        // Without frames nothing is measured after the cap is lifted, which the end of the recording does.
+        source.setSilent([.back, .front])
+        engine.queue.async { engine.receive(.thermal(.fair)) }
+        engine.stopRecording()
+        assertSaved(engine)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.currentFrameRate } == 60 })
+        XCTAssertFalse(isMeasured())
+    }
+
+    /// Waits until frames captured this long from now have reached the engine: a recording has that much of pictures
+    /// and sound then, however long the simulator takes for it.
+    private func waitForPictures(
+        _ engine: CaptureEngine,
+        _ source: SyntheticFrameSource,
+        after seconds: Double,
+        of camera: CameraPosition = .back
+    ) {
+        let target = engine.source.now.seconds + seconds
+        XCTAssertTrue(
+            wait(engine, timeout: 60) { _ in engine.queue.sync { source.delivered[camera]?.seconds ?? 0 } > target },
+            soundLog(since: began)
+        )
+    }
+
+    /// A stabilized recording with pictures in it, stopped while the cameras stall: the last frames from before
+    /// the stop cannot come, so it stays open.
+    private func stalledStop(
+        drainTimeout: TimeInterval = 60
+    ) throws -> (CaptureEngine, Library, SyntheticFrameSource) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(drainTimeout: drainTimeout) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 0.5)
+        source.setSilent([.back, .front])
+        engine.stopRecording()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isRecording)
+        return (engine, library, source)
+    }
+
+    func testSidesThatFallSilentWhileAStopWaitsBringNoFallback() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine(source: { SyntheticFrameSource(queue: $0, audio: true) }, drainTimeout: 60) {
+            $0.dual.resolution = .hd720
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 0.5)
+        // The front camera stalls: the stop stays open while the back one delivers, and the sides are gone.
+        source.setSilent([.front])
+        engine.stopRecording()
+        engine.queue.sync {}
+        source.silenceSides()
+        waitForPictures(engine, source, after: 2.5)
+        XCTAssertTrue(engine.snapshot.isRecording)
+        XCTAssertEqual(engine.queue.sync { source.sound }, .frontAndBack)
+        source.setSilent([])
+        assertSaved(engine)
+    }
+
+    func testAStopEndsTheRecordingWhenTheLastFramesNeverCome() throws {
+        let (engine, library, _) = try stalledStop(drainTimeout: 1.5)
+        assertSaved(engine)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    func testLeavingTheAppEndsAStopThatStillWaits() throws {
+        let (engine, library, _) = try stalledStop()
+        let saved = expectation(description: "saved")
+        engine.suspend { saved.fulfill() }
+        wait(for: [saved], timeout: 20)
+        // The user had stopped: it was not the interruption that ended the recording.
+        XCTAssertEqual(engine.snapshot.notice, .saved(inPhotos: false))
+        XCTAssertFalse(engine.snapshot.isRecording)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    func testLeavingTheAppWaitsForARecordingThatWasJustStopped() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 1)
+        let saved = expectation(description: "saved")
+        engine.stopRecording()
+        engine.suspend {
+            XCTAssertFalse(engine.snapshot.isRecording)
+            XCTAssertEqual(engine.snapshot.notice, .saved(inPhotos: false))
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 20)
+    }
+
+    func testLeavingTheAppWaitsForAPhotoThatWasJustTaken() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            // No lighter preview format: the picture is grabbed right at the press.
+            $0.dual.frameRate = .fps30
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        waitForPictures(engine, source, after: 0.3)
+        let saved = expectation(description: "saved")
+        engine.capturePhoto()
+        engine.suspend {
+            XCTAssertEqual(engine.snapshot.notice, .photoSaved(inPhotos: false))
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 20)
+    }
+
+    func testAnInterruptionEndsAStopThatStillWaits() throws {
+        let (engine, library, _) = try stalledStop()
+        engine.queue.async { engine.receive(.interrupted("a call")) }
+        assertSaved(engine)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    func testASecondTapWhileAStopStillWaitsChangesNothing() throws {
+        let (engine, library, source) = try stalledStop()
+        engine.stopRecording()
+        engine.startRecording()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isRecording)
+        source.setSilent([])
+        assertSaved(engine)
+        engine.queue.sync {}
+        XCTAssertFalse(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+        XCTAssertEqual(library.items().count, 1)
+    }
+
+    /// Pictures that arrive half a second late: the recording waits for those from before the stop.
+    private func recordStabilized() throws -> (CaptureEngine, Library) {
+        let (engine, library) = try makeEngine(source: { queue in
+            let source = MicrophoneSource(queue: queue)
+            source.cameras.stabilizationDelay = 8
+            return source
+        }, drainTimeout: 60) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? MicrophoneSource).cameras
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 1.3)
+        // The cameras stall around the stop: what was captured before it is still to come.
+        source.setSilent([.back, .front])
+        engine.stopRecording()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isRecording)
+        source.setSilent([])
+        assertSaved(engine)
+        return (engine, library)
+    }
+
+    func testAStabilizedRecordingKeepsItsSoundAtBothEnds() async throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try recordStabilized()
+        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
+        let url = try XCTUnwrap(library.items().first?.files.first)
+        let asset = AVURLAsset(url: url)
+        let pictureTracks = try await asset.loadTracks(withMediaType: .video)
+        let soundTracks = try await asset.loadTracks(withMediaType: .audio)
+        let pictures = try await XCTUnwrap(pictureTracks.first).load(.timeRange)
+        let sound = try await XCTUnwrap(soundTracks.first).load(.timeRange)
+        let log = soundLog(since: began)
+        XCTAssertGreaterThan(pictures.end.seconds, 1.2, log)
+        XCTAssertEqual(pictures.end.seconds, sound.end.seconds, accuracy: 0.25, log)
+        let start = try await firstTone(in: url)
+        XCTAssertLessThan(try XCTUnwrap(start, log), 0.25, log)
+    }
+
+    func testAStabilizedRecordingMixesFrontAndBackSoundFromItsStart() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        // The front picture large: its sound is in front from the first moment on.
+        var layout = engine.layout
+        layout.swap()
+        engine.layout = layout
+        record(engine)
+        let log = soundLog(since: began)
+        let sound = try readSound(XCTUnwrap(library.items().first?.files.first, log), log)
+        let first = try TestSound.amplitude(of: .front, in: sound, from: 0.05, to: 0.2)
+        XCTAssertEqual(first, 0.3, accuracy: 0.03, log)
+        XCTAssertEqual(try TestSound.level(of: .front, in: sound), 0.3, accuracy: 0.03, log)
+        XCTAssertEqual(try TestSound.level(of: .back, in: sound), 0.075, accuracy: 0.02, log)
+    }
+
+    func testAStabilizedRecordingInTwoFilesKeepsOneSideInEach() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(try stabilized(engine), [.back, .front])
+        record(engine)
+        let log = soundLog(since: began)
+        let video = try XCTUnwrap(library.items().first, log)
+        XCTAssertEqual(video.files.count, 2, log)
+        let back = try readSound(XCTUnwrap(video.files.first, log), log)
+        let front = try readSound(XCTUnwrap(video.files.last, log), log)
+        XCTAssertEqual(try TestSound.level(of: .back, in: back), 0.3, accuracy: 0.03, log)
+        XCTAssertLessThan(try TestSound.level(of: .front, in: back), 0.02, log)
+        XCTAssertEqual(try TestSound.level(of: .front, in: front), 0.3, accuracy: 0.03, log)
+        XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02, log)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar, log)))
+        XCTAssertTrue(sidecar.hasSideSounds, log)
+    }
+
+    /// Front and back sound with a swap in the middle, from pictures that arrive a third of a second late.
+    private func recordASwapWithLatePictures() throws -> URL {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.dual.frameRate = .fps30
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        source.stabilizationDelay = 5
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 1)
+        var layout = engine.layout
+        layout.swap()
+        engine.layout = layout
+        waitForPictures(engine, source, after: 1)
+        engine.stopRecording()
+        assertSaved(engine)
+        try XCTSkipIf(engine.snapshot.droppedFrames > 3, "the simulator's encoder is too slow to tell")
+        return try XCTUnwrap(library.items().first?.files.first)
+    }
+
+    func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
+        let url = try recordASwapWithLatePictures()
+        let picture = try await firstFrontPicture(in: url)
+        let seen = try XCTUnwrap(picture)
+        let sound = try await TestSound.read(url)
+        func level(_ side: CameraPosition, at time: Double) throws -> Double {
+            try TestSound.amplitude(of: side, in: sound, from: time, to: time + 0.02)
+        }
+        let times = stride(from: 0.1, to: Double(sound.count) / SoundBlock.sampleRate - 0.02, by: 0.01)
+        let heard = try times.first {
+            let front = try level(.front, at: $0)
+            let back = try level(.back, at: $0)
+            return front > 0.1 && front > back
+        }
+        // Half way through the fade both are as loud.
+        let log = soundLog(since: began)
+        XCTAssertEqual(try XCTUnwrap(heard, log) - seen, SoundCurve.fade / 2, accuracy: 0.15, log)
+    }
+
+    /// When the middle of the picture first shows the front camera, whose pattern is the reddish one.
+    private func firstFrontPicture(in url: URL) async throws -> Double? {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let reader = try AVAssetReader(asset: asset)
+        let output = try AVAssetReaderTrackOutput(track: XCTUnwrap(tracks.first), outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
+        ])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let color = try TestBuffers.color(in: buffer, x: 0.5, y: 0.5)
+            if color.red > color.blue {
+                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            }
+        }
+        return nil
     }
 
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {
@@ -524,12 +1400,471 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { $0.notice == .thermalFrameRateLowered })
         XCTAssertEqual(rate(), 30)
         engine.queue.async { engine.receive(.thermal(.fair)) }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        waitForPictures(engine, source, after: 0.5)
         XCTAssertEqual(rate(), 30)
         engine.stopRecording()
-        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        assertSaved(engine)
         XCTAssertTrue(wait(engine) { _ in rate() == 60 })
     }
+
+    private func savedPhoto(
+        source: ((DispatchQueue) -> FrameSource)? = nil,
+        location: LocationProvider,
+        _ change: (inout AppSettings) -> Void
+    ) throws -> Janus.LibraryItem {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(source: source, location: location, change)
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        return try XCTUnwrap(library.items().first { $0.kind == .photo })
+    }
+
+    private func assertPlace(of url: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let block = try XCTUnwrap(gps(in: url), "no place", file: file, line: line)
+        let latitude = block[kCGImagePropertyGPSLatitude] as? Double
+        let longitude = block[kCGImagePropertyGPSLongitude] as? Double
+        XCTAssertEqual(latitude ?? 0, 47.3769, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(longitude ?? 0, 8.5417, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(block[kCGImagePropertyGPSLatitudeRef] as? String, "N", file: file, line: line)
+        XCTAssertEqual(block[kCGImagePropertyGPSLongitudeRef] as? String, "E", file: file, line: line)
+    }
+
+    func testAPhotoCarriesWhereItWasTaken() throws {
+        let photo = try savedPhoto(location: FixedLocation()) { $0.location = true }
+        try assertPlace(of: XCTUnwrap(photo.primaryFile))
+    }
+
+    func testAPhotoInTwoFilesKeepsThePlaceInBothAndInItsSidecar() throws {
+        let photo = try savedPhoto(location: FixedLocation()) {
+            $0.location = true
+            $0.photoSaveMode = .twoFiles
+        }
+        XCTAssertEqual(photo.files.count, 2)
+        for file in photo.files {
+            try assertPlace(of: file)
+        }
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(photo.sidecar)))
+        XCTAssertEqual(sidecar.location?.latitude, 47.3769)
+    }
+
+    func testNoPlaceIsSavedUnlessAskedForAndRecent() throws {
+        let notAsked = try savedPhoto(location: FixedLocation()) { _ in }
+        XCTAssertNil(try gps(in: XCTUnwrap(notAsked.primaryFile)))
+        let stale = try savedPhoto(location: FixedLocation(age: 3600)) { $0.location = true }
+        XCTAssertNil(try gps(in: XCTUnwrap(stale.primaryFile)))
+    }
+
+    func testPhotoOutputsAreToldThePlaceAndTheComposedPhotoKeepsIt() throws {
+        let box = SourceBox()
+        let photo = try savedPhoto(source: box.make, location: FixedLocation()) { $0.location = true }
+        XCTAssertEqual(box.source?.requestedPosition?.latitude, 47.3769)
+        try assertPlace(of: XCTUnwrap(photo.primaryFile))
+    }
+
+    func testAPhotoThatWaitsForALensKeepsThePlaceOfThePress() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let location = MovingLocation()
+        let (engine, _) = try makeEngine(source: box.make, location: location) { $0.location = true }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.capturePhoto()
+        engine.queue.sync {
+            location.latitude = 10
+            source.answer()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(engine.queue.sync { source.requestedPosition?.latitude }, 47)
+    }
+
+    private func recordWithPlace() throws -> (CaptureEngine, Library) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(location: FixedLocation()) {
+            $0.location = true
+            $0.dual.resolution = .hd720
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        record(engine)
+        return (engine, library)
+    }
+
+    func testARecordingCarriesWhereItStarted() async throws {
+        let (_, library) = try recordWithPlace()
+        let video = try XCTUnwrap(library.items().first?.primaryFile)
+        let written = try await place(in: video)
+        XCTAssertEqual(written, "+47.3769+008.5417+408.000/")
+    }
+
+    private func deviceZoom(_ engine: CaptureEngine) -> [CameraPosition: Double] {
+        let source = engine.source as? SyntheticFrameSource
+        return engine.queue.sync { source?.zoom ?? [:] }
+    }
+
+    private func mainLens(_ engine: CaptureEngine) -> Lens? {
+        let source = engine.source as? SyntheticFrameSource
+        return engine.queue.sync { source?.lens }
+    }
+
+    func testZoomReachesTheCamerasAndStaysThroughAFormatSwitch() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.ultraWide, .wide, .telephoto])
+        XCTAssertEqual(engine.snapshot.zoom[.front]?.lenses.map(\.lens), [.wide])
+
+        engine.setZoom(3, of: .back, settles: true)
+        engine.setZoom(2, of: .front, settles: true)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine) == [.back: 3, .front: 2] })
+        XCTAssertEqual(mainLens(engine), .wide)
+
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine) == [.back: 3, .front: 2] })
+    }
+
+    func testTheBackCameraChangesItsLensOnlyOnceTheZoomSettles() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+
+        engine.setZoom(0.5, of: .back, settles: false)
+        engine.queue.sync {}
+        XCTAssertEqual(mainLens(engine), .wide)
+        XCTAssertEqual(deviceZoom(engine)[.back], 1)
+
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(mainLens(engine), .ultraWide)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1 })
+
+        engine.setZoom(7, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .telephoto })
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1.4 })
+
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.suspend()
+        engine.resume()
+        engine.hold()
+        engine.release()
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.isRunning } })
+        XCTAssertEqual(mainLens(engine), .telephoto)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1.4 })
+    }
+
+    func testARecordingKeepsItsLensAndZoomsIt() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(3, of: .back, settles: true)
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 3 })
+
+        engine.setZoom(7, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 7 })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1 })
+        XCTAssertEqual(mainLens(engine), .wide)
+
+        // Without a picture nothing would be saved.
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 0.2)
+        engine.stopRecording()
+        assertSaved(engine)
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+    }
+
+    func testTheSecondPictureTakingTheLensInUseBringsTheWideOneBack() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+
+        store.update { $0.secondSource = .ultraWide }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.second == .ultraWide })
+        XCTAssertEqual(mainLens(engine), .wide)
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.wide, .telephoto])
+        XCTAssertEqual(engine.snapshot.zoom[.front]?.lenses.map(\.lens), [.ultraWide])
+        XCTAssertEqual(engine.zoomControl.factors[.back], 1)
+    }
+
+    func testOneCameraShownTwiceIsNotZoomedByItsDevice() throws {
+        let (engine, _) = try makeEngine { $0.secondSource = .same }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.isShownTwice, true)
+        engine.setZoom(3, of: .back, settles: true)
+        engine.queue.sync {}
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine) == [.back: 1, .front: 1] })
+    }
+
+    func testACropZoomStoredForALargePictureIsCleared() throws {
+        let store = try makeStore()
+        var stored = LayoutState.preset(.pip)
+        stored.panes[0].cropZoom = 3
+        stored.panes[1].cropZoom = 2
+        stored.setFollowsFace(true)
+        store.layout = stored
+        let (engine, _) = try makeEngine(store: store) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.layout.panes.map(\.cropZoom), [1, 2])
+        XCTAssertEqual(store.layout?.panes.map(\.cropZoom), [1, 2])
+        XCTAssertTrue(engine.layout.followsFace)
+    }
+
+    func testAZoomEndsATappedPlaceAndMovesALockedOne() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.updateExposure { $0.tap(.back, at: .center) }
+        engine.setZoom(2, of: .back, settles: true)
+        XCTAssertNil(engine.exposure.spot)
+
+        engine.updateExposure { $0.tap(.back, at: LayoutPoint(x: 0.6, y: 0.5), locks: true) }
+        engine.setZoom(4, of: .back, settles: true)
+        XCTAssertEqual(engine.exposure.spot?.shownPoint.x ?? 0, 0.7, accuracy: 0.001)
+
+        // Another back lens leaves a place locked with the front camera.
+        engine.updateExposure { $0.tap(.front, at: .center, locks: true) }
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(engine.exposure.spot?.camera, .front)
+    }
+
+    func testAPhotoAskedForDuringALensSwitchWaitsForThePhotoOutputs() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        let before = engine.queue.sync { source.lighterAsked.count }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.capturePhoto()
+        XCTAssertEqual(engine.queue.sync { source.photoRequests }, 0)
+
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(engine.queue.sync { source.photoRequests }, 1)
+        // The switch of the lens alone: the photo asked for no full format.
+        XCTAssertEqual(engine.queue.sync { Array(source.lighterAsked.dropFirst(before)) }, [true])
+        XCTAssertEqual(engine.snapshot.previewRung, Rung(.hd720, 30))
+    }
+
+    func testAPhotoWithoutPhotoOutputsIsGrabbedOnceTheLensSwitchIsDone() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        // Asked from the queue itself, so that both are there before the source answers.
+        engine.queue.sync {
+            engine.setZoom(0.5, of: .back, settles: true)
+            engine.capturePhoto()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) && $0.previewRung != nil })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .ultraWide)
+        XCTAssertTrue(library.items().contains { $0.kind == .photo })
+    }
+
+    func testALensSwitchWaitsForAPhotoThatIsBeingTaken() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsPhotos = true }
+        engine.capturePhoto()
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.photoRequests } == 1 })
+        let before = engine.queue.sync { source.lighterAsked.count }
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, before)
+
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+    }
+
+    func testAPreparedRecordingKeepsTheLens() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.prepareRecording()
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.queue.sync {}
+        XCTAssertEqual(engine.zoomControl.factors[.back], 1)
+        XCTAssertEqual(mainLens(engine), .wide)
+
+        engine.cancelPreparedRecording()
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+    }
+
+    func testALensWithoutAFormatGivesTheWideOneAndLosesItsItem() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.refusedLens = .ultraWide }
+        // A recording asked for during the switch.
+        engine.queue.sync {
+            engine.setZoom(0.5, of: .back, settles: true)
+            engine.startRecording()
+        }
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .wide)
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.wide, .telephoto])
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+        // Measuring anew, as the diagnostics offer it, asks for the lens again.
+        engine.queue.sync { source.refusedLens = nil }
+        CapabilityCache.clear()
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.lenses.map(\.lens) == [.ultraWide, .wide, .telephoto] })
+    }
+
+    func testAfterARecordingTheLensFollowsTheZoom() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.setZoom(2, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] } == 4 })
+
+        engine.queue.sync { source.holdsFormats = true }
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+        // A recording and a photo asked for right away wait for the lens.
+        engine.startRecording()
+        engine.capturePhoto()
+        engine.queue.sync {}
+        XCTAssertTrue(engine.snapshot.isStarting)
+        XCTAssertFalse(engine.snapshot.isRecording)
+
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { $0.isRecording && $0.zoom[.back]?.running == .wide })
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] } == 2 })
+        // Composing the photo in software takes a while on a busy machine.
+        XCTAssertTrue(
+            wait(engine, timeout: 60) { $0.notice == .photoSaved(inPhotos: false) },
+            "\(String(describing: engine.snapshot.notice))\n\(soundLog(since: began))"
+        )
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+    }
+
+    func testARecordingThatThePauseEndedGivesItsLensBack() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.setZoom(2, of: .back, settles: true)
+        engine.suspend()
+        XCTAssertTrue(wait(engine) { !$0.isRecording })
+        engine.resume()
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.running == .wide })
+    }
+
+    func testAnotherLensIsWiredForTheSoundOfTheSettings() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { $0.sound = .frontAndBack }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(engine.queue.sync { source.soundsAsked.last }, .frontAndBack)
+    }
+
+    func testARecordingAskedForDuringALensSwitchHasFrontAndBackSound() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.saveMode = .twoFiles
+            $0.sound = .frontAndBack
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        // Asked from the queue itself, so that the switch is under way when the recording is asked for.
+        engine.queue.sync {
+            engine.setZoom(0.5, of: .back, settles: true)
+            engine.startRecording()
+        }
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.running, .ultraWide)
+        try waitForPictures(engine, XCTUnwrap(engine.source.syntheticCameras), after: 1.5)
+        engine.stopRecording()
+        assertSaved(engine)
+        let video = try XCTUnwrap(library.items().first)
+        let back = try readSound(video.files[0])
+        let front = try readSound(video.files[1])
+        XCTAssertGreaterThan(try TestSound.level(of: .back, in: back), 0.2)
+        XCTAssertGreaterThan(try TestSound.level(of: .front, in: front), 0.2)
+        XCTAssertLessThan(try TestSound.level(of: nil, in: back), 0.02)
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
+        XCTAssertTrue(sidecar.hasSideSounds)
+    }
+
+    func testTheSyntheticCameraShowsItsZoom() throws {
+        let buffer = try XCTUnwrap(PixelBuffers.make(width: 640, height: 360, range: .sdr))
+        // The moving bar is far from the place that is read.
+        SyntheticPattern.fill(buffer, camera: .back, frame: 100)
+        let wide = try TestBuffers.color(in: buffer, x: 0.1, y: 0.5)
+        SyntheticPattern.fill(buffer, camera: .back, frame: 100, zoom: 2)
+        let closer = try TestBuffers.color(in: buffer, x: 0.1, y: 0.5)
+        XCTAssertGreaterThan(closer.blue, wide.blue + 0.05)
+    }
+}
+
+/// A place that changes when the test says so.
+private final class MovingLocation: LocationProvider, @unchecked Sendable {
+    var latitude = 47.0
+
+    var lastPosition: Position? {
+        Position(latitude: latitude, longitude: 8.5, accuracy: 5, time: Date())
+    }
+
+    @MainActor var isDenied: Bool {
+        false
+    }
+
+    @MainActor func requestAccess() async -> Bool {
+        true
+    }
+
+    @MainActor func setRunning(_: Bool) {}
 }
 
 private final class SourceBox: @unchecked Sendable {
@@ -540,4 +1875,8 @@ private final class SourceBox: @unchecked Sendable {
         source = made
         return made
     }
+}
+
+private final class SoundBox: @unchecked Sendable {
+    var sound: [Float]?
 }

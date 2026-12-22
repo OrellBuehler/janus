@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import JanusKit
 import Photos
@@ -179,6 +180,7 @@ final class Library: @unchecked Sendable {
         _ urls: [URL],
         kind: RecordingKind,
         directory: URL? = nil,
+        location: Position? = nil,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
         guard !urls.isEmpty, AppEnvironment.savesToPhotos else {
@@ -197,6 +199,7 @@ final class Library: @unchecked Sendable {
                     let options = PHAssetResourceCreationOptions()
                     options.shouldMoveFile = false
                     request.addResource(with: kind == .video ? .video : .photo, fileURL: url, options: options)
+                    request.location = location?.location
                     if let identifier = request.placeholderForCreatedAsset?.localIdentifier {
                         created.add(identifier)
                     }

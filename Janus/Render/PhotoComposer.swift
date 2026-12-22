@@ -140,12 +140,23 @@ enum PhotoComposer {
 
     /// "4032x3024" from the header of an encoded image, for the log.
     static func pixelSize(of data: Data) -> String {
+        guard let stored = header(of: data)?.size else { return "?" }
+        return "\(stored.width)x\(stored.height)"
+    }
+
+    /// The size of an encoded image as it is shown, turned as its orientation tag says.
+    static func uprightSize(of data: Data) -> Canvas? {
+        header(of: data).map { $0.orientation > 4 ? $0.size.rotated : $0.size }
+    }
+
+    private static func header(of data: Data) -> (size: Canvas, orientation: Int)? {
         guard
             let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int,
             let height = properties[kCGImagePropertyPixelHeight] as? Int
-        else { return "?" }
-        return "\(width)x\(height)"
+        else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (Canvas(width: width, height: height), orientation)
     }
 }

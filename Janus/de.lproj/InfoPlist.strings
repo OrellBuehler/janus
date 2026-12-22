@@ -1,4 +1,6 @@
 "NSCameraUsageDescription" = "Janus nimmt Fotos und Videos mit der Front- und der Rückkamera auf.";
 "NSMicrophoneUsageDescription" = "Janus nimmt den Ton zu deinen Videos auf.";
+"NSMotionUsageDescription" = "Janus nutzt Bewegungsdaten für die Wasserwaage im Sucher.";
+"NSLocationWhenInUseUsageDescription" = "Janus speichert in deinen Fotos und Videos, wo sie entstanden sind, wenn du das in den Einstellungen einschaltest.";
 "NSPhotoLibraryAddUsageDescription" = "Janus speichert deine Aufnahmen in deiner Fotomediathek.";
 "NSPhotoLibraryUsageDescription" = "Janus löscht die Kopien einer Aufnahme, die du löschst, wenn du das in den Einstellungen einschaltest.";

@@ -12,6 +12,7 @@ final class Diagnostics: @unchecked Sendable {
     private var table = CapabilityTable()
     private var formats: [CameraPosition: [FormatDescriptor]] = [:]
     private var active: CapabilityEntry?
+    private var stabilized: [CameraPosition]?
     private var multiCam = false
 
     func log(_ category: String, _ message: String) {
@@ -32,6 +33,11 @@ final class Diagnostics: @unchecked Sendable {
 
     func set(active: CapabilityEntry?) {
         lock.withLock { self.active = active }
+    }
+
+    /// The cameras the running format stabilizes; nil while stabilization is switched off.
+    func set(stabilized: Set<CameraPosition>?) {
+        lock.withLock { self.stabilized = stabilized.map { set in CameraPosition.allCases.filter(set.contains) } }
     }
 
     var events: [DiagnosticsEvent] {
@@ -73,7 +79,8 @@ final class Diagnostics: @unchecked Sendable {
                 frontFormats: formats[.front] ?? [],
                 active: active,
                 counters: counters,
-                events: ring.events
+                events: ring.events,
+                stabilized: stabilized
             )
         }
     }

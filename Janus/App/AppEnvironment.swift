@@ -32,6 +32,13 @@ enum AppEnvironment {
         #endif
     }
 
+    /// UI tests have no motion sensor: how the phone is held comes as `-gravity x,y,z`.
+    static var testGravity: (x: Double, y: Double, z: Double)? {
+        guard isUITest, let raw = value(after: "-gravity") else { return nil }
+        let parts = raw.split(separator: ",").compactMap { Double($0) }
+        return parts.count == 3 ? (parts[0], parts[1], parts[2]) : nil
+    }
+
     static func value(after flag: String) -> String? {
         guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
@@ -40,9 +47,33 @@ enum AppEnvironment {
     static func makeSource(queue: DispatchQueue) -> FrameSource {
         if usesSyntheticCamera {
             let demo = value(after: "-demo").flatMap { DemoPictures(directory: URL(fileURLWithPath: $0)) }
-            return SyntheticFrameSource(queue: queue, demo: demo)
+            // Composing in software starves the simulator while a UI test drives it. The app that only hosts the
+            // unit tests shows its cameras to nobody, and the tests have engines of their own to run.
+            let mostPictures = isUITest ? 15 : NSClassFromString("XCTestCase") != nil ? 1 : Int.max
+            return SyntheticFrameSource(
+                queue: queue,
+                demo: demo,
+                audio: value(after: "-sound") != nil,
+                voices: arguments.contains("-voices"),
+                mostPictures: mostPictures
+            )
         }
         return MultiCamFrameSource(outputQueue: queue)
+    }
+
+    /// The test patterns have no face to find: the simulator gets one, unless photos stand in for the cameras.
+    static func makeFaceDetector() -> FaceDetecting {
+        usesSyntheticCamera && value(after: "-demo") == nil
+            ? SyntheticFaceDetector(gate: value(after: "-holdFaces"))
+            : VisionFaceDetector()
+    }
+
+    /// Tests get a fixed place: the permission dialog would block them.
+    static func makeLocation() -> LocationProvider {
+        if isUITest || NSClassFromString("XCTestCase") != nil {
+            return FixedLocation(isRefused: value(after: "-location") == "denied")
+        }
+        return SystemLocation()
     }
 
     /// UI tests start from a known state: default settings, an empty library unless they keep it, and the options
@@ -73,6 +104,9 @@ enum AppEnvironment {
         }
         if let raw = value(after: "-second"), let second = SecondSource(rawValue: raw) {
             settings.secondSource = second
+        }
+        if let raw = value(after: "-sound"), let sound = SoundSource(rawValue: raw) {
+            settings.sound = sound
         }
         SettingsStore.shared.settings = settings
     }

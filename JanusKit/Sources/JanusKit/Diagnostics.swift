@@ -24,6 +24,8 @@ public struct DiagnosticsReport: Codable, Sendable {
     public var active: CapabilityEntry?
     public var counters: [String: Int]
     public var events: [DiagnosticsEvent]
+    /// The cameras that run stabilized; nil while stabilization is switched off.
+    public var stabilized: [CameraPosition]?
 
     public init(
         appVersion: String,
@@ -36,7 +38,8 @@ public struct DiagnosticsReport: Codable, Sendable {
         frontFormats: [FormatDescriptor],
         active: CapabilityEntry?,
         counters: [String: Int],
-        events: [DiagnosticsEvent]
+        events: [DiagnosticsEvent],
+        stabilized: [CameraPosition]? = nil
     ) {
         self.appVersion = appVersion
         self.build = build
@@ -49,6 +52,7 @@ public struct DiagnosticsReport: Codable, Sendable {
         self.active = active
         self.counters = counters
         self.events = events
+        self.stabilized = stabilized
     }
 
     public func encoded() throws -> Data {
