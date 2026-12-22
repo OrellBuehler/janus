@@ -365,6 +365,19 @@ func firstTone(in url: URL) async throws -> Double? {
     return nil
 }
 
+extension SyntheticFrameSource {
+    /// Enough for what the tests record, and few enough for a simulator to compose and encode them while the pipeline
+    /// queue keeps up.
+    static let testPictures = 15
+}
+
+extension FrameSource {
+    /// The synthetic cameras behind any of the sources the tests use.
+    var syntheticCameras: SyntheticFrameSource? {
+        self as? SyntheticFrameSource ?? (self as? PhotoOutputSource)?.inner ?? (self as? MicrophoneSource)?.cameras
+    }
+}
+
 /// The synthetic cameras with a microphone: a tone without gaps for as long as the engine wants sound.
 final class MicrophoneSource: FrameSource, @unchecked Sendable {
     let cameras: SyntheticFrameSource
@@ -431,17 +444,23 @@ final class MicrophoneSource: FrameSource, @unchecked Sendable {
         self.timer = timer
     }
 
+    /// In the small blocks a microphone delivers: a late tick must not hand out one that reaches far past a stop.
     private func tick() {
         let total = Int((now - soundStart).seconds * 48000)
-        let time = soundStart + CMTime(value: CMTimeValue(samples), timescale: 48000)
-        guard total > samples, let tone = try? TestBuffers.tone(at: time, samples: total - samples) else { return }
-        samples = total
-        sink?.receive(AudioSample(buffer: tone))
+        while samples < total {
+            let count = min(total - samples, 1024)
+            let time = soundStart + CMTime(value: CMTimeValue(samples), timescale: 48000)
+            guard let tone = try? TestBuffers.tone(at: time, samples: count) else { return }
+            samples += count
+            sink?.receive(AudioSample(buffer: tone))
+        }
     }
 }
 
 /// The synthetic cameras with photo outputs: delivers HEIC photos like `AVCapturePhotoOutput` would.
 final class PhotoOutputSource: FrameSource, @unchecked Sendable {
+    /// One for all photos: a new one compiles its kernels again.
+    private static let context = CIContext()
     let inner: SyntheticFrameSource
     private let queue: DispatchQueue
     private(set) var photoRequests = 0
@@ -574,7 +593,7 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
                     image = image.settingProperties([kCGImagePropertyGPSDictionary as String: position.gpsProperties])
                 }
                 let space = CGColorSpace(name: CGColorSpace.sRGB)
-                guard let space, let data = CIContext().heifRepresentation(
+                guard let space, let data = PhotoOutputSource.context.heifRepresentation(
                     of: image,
                     format: .RGBA8,
                     colorSpace: space,
