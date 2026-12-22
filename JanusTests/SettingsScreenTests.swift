@@ -260,7 +260,7 @@ final class SettingsScreenTests: XCTestCase {
         let margin: CGFloat = width < 414 ? 16 : 20
         host.addChild(screen)
         screen.view.autoresizingMask = []
-        screen.view.frame = CGRect(x: 0, y: 0, width: width, height: 3000)
+        screen.view.frame = CGRect(x: 0, y: 0, width: width, height: 5000)
         screen.view.directionalLayoutMargins = NSDirectionalEdgeInsets(
             top: 0,
             leading: margin,
