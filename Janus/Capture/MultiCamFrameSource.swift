@@ -813,6 +813,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 queue.async { completion(.unsupported) }
                 return
             }
+            // A photo held for the cameras can find them taken away by now, with the app left say.
+            guard !session.isInterrupted else {
+                queue.async { completion(.failed("the session is interrupted")) }
+                return
+            }
             var shots: [(camera: CameraPosition, path: PhotoPath, settings: AVCapturePhotoSettings)] = []
             for camera in cameras {
                 let angle = CGFloat((((turns[camera] ?? 0) % 4) + 4) % 4 * 90)
@@ -1707,5 +1712,15 @@ private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate, @unc
     func photoOutput(_: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = error == nil ? photo.fileDataRepresentation() : nil
         batch.deliver(camera: camera, data: data, error: error)
+    }
+
+    /// The last message of every capture: one that was cut off may bring no photo at all. The batch takes only the
+    /// first answer of a camera.
+    func photoOutput(
+        _: AVCapturePhotoOutput,
+        didFinishCaptureFor _: AVCaptureResolvedPhotoSettings,
+        error: Error?
+    ) {
+        batch.deliver(camera: camera, data: nil, error: error)
     }
 }

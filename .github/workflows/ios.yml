@@ -41,6 +41,19 @@ jobs:
           python3 -m pip install --quiet pillow
           python3 brand/build.py --check
 
+      # The script judges its own pull request with its new version: one that says
+      # `false` too easily has to fail here, or no macOS job would ever notice.
+      - name: Check which changes need the macOS job
+        run: |
+          set -x
+          mac() { printf '%s\0' "$@" | scripts/ios/needs-mac.sh; }
+          test "$(mac Janus/App/AppDelegate.swift)" = true
+          test "$(mac project.yml)" = true
+          test "$(mac .github/workflows/ios.yml)" = true
+          test "$(mac docs/index.html Janus/App/AppDelegate.swift README.md)" = true
+          test "$(mac docs/index.html)" = false
+          test "$(scripts/ios/needs-mac.sh < /dev/null)" = true
+
   # JanusKit is plain Swift without Apple frameworks: layout, format selection,
   # sidecar, thermal policy. Its tests run on Linux in about a minute, long
   # before a macOS runner is free, and with the Swift version of the pinned Xcode.
@@ -58,12 +71,69 @@ jobs:
         working-directory: JanusKit
         run: swift test
 
-  # Fast compile signal: the simulator build, then the device SDK build (the
-  # camera only exists there, and Metal shaders compile per SDK).
-  ios-build:
-    needs: [lint, core-tests]
+  # Runners with the Xcode image are scarce, and the website, the brand masters, the
+  # store images and the Markdown files in the root cannot change the app: a change
+  # of nothing else needs none. scripts/ios/needs-mac.sh decides, in doubt for the Mac.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mac: ${{ steps.diff.outputs.mac }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the macOS job has to run
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          range=""
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              # The checkout is the merge commit of the pull request: against its first
+              # parent, main, it differs by what the macOS job would newly build. The
+              # base commit of the event can lag behind that parent.
+              if git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+                range="HEAD^1..HEAD"
+              fi
+              ;;
+            push)
+              # Since the last green run, not since the previous push: a newer push
+              # replaces a waiting run, whose changes are then never built.
+              green=$(gh api \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/ios.yml/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty') || green=""
+              if [ -n "$green" ]; then
+                range="$green..$GITHUB_SHA"
+              fi
+              ;;
+          esac
+          mac=true
+          # Without renames, so that a file moved out of the app still counts.
+          if [ -n "$range" ] && git diff --name-only --no-renames -z "$range" -- > "$RUNNER_TEMP/changed"; then
+            echo "Changed in $range:"
+            tr '\0' '\n' < "$RUNNER_TEMP/changed"
+            mac=$(scripts/ios/needs-mac.sh < "$RUNNER_TEMP/changed")
+          fi
+          echo "mac=$mac" | tee -a "$GITHUB_OUTPUT"
+
+  # The one macOS job of a run. The builds come first, so that a compile error shows
+  # within minutes: for the simulator together with the tests, then for the device SDK
+  # (the camera only exists there, and Metal shaders compile per SDK). The simulator
+  # has no camera: the app runs on its synthetic frame source there, so everything
+  # behind the capture session is tested here.
+  ios-tests:
+    needs: [changes, lint, core-tests]
+    if: needs.changes.outputs.mac != 'false'
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Seen so far: builds 3 minutes, unit tests up to 18, UI tests up to 42.
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -74,12 +144,17 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build for the simulator
+      - name: Pick the test simulator
         run: |
-          xcodebuild build \
+          DEVICE_ID=$(scripts/ios/pick-simulator.sh)
+          echo "DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
+
+      - name: Build the app and the tests for the simulator
+        run: |
+          xcodebuild build-for-testing \
             -project Janus.xcodeproj \
             -scheme Janus \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "id=$DEVICE_ID" \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             ARCHS=arm64
@@ -102,40 +177,8 @@ jobs:
           echo "TARGETED_DEVICE_FAMILY = $family"
           test "$family" = 1
 
-  # The simulator has no camera: the app runs on its synthetic frame source
-  # there, so everything behind the capture session is tested here.
-  ios-tests:
-    needs: ios-build
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up the Xcode runner
-        uses: ./.github/actions/ios-setup
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Pick the test simulator
-        run: |
-          DEVICE_ID=$(scripts/ios/pick-simulator.sh)
-          echo "DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
-
-      - name: Build tests
-        id: build-tests
-        run: |
-          xcodebuild build-for-testing \
-            -project Janus.xcodeproj \
-            -scheme Janus \
-            -destination "id=$DEVICE_ID" \
-            -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO \
-            ARCHS=arm64
-
       - name: Run unit tests
-        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
+        id: unit-tests
         run: |
           xcodebuild test-without-building \
             -project Janus.xcodeproj \
@@ -148,10 +191,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             ARCHS=arm64
 
-      # Serial and without retries, so a flaky flow shows up red. A test that
-      # hangs fails on its own time allowance instead of taking the job along.
+      # Serial. A failed test gets two more tries, so only one that keeps failing
+      # shows up red. A test that hangs fails on its own time allowance instead of
+      # taking the job along.
+      # Also after failed unit tests, but not after a failed build or check.
       - name: Run UI tests
-        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.unit-tests.outcome == 'success' || steps.unit-tests.outcome == 'failure') }}
         run: |
           xcodebuild test-without-building \
             -project Janus.xcodeproj \
@@ -182,17 +227,22 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # Always-reporting required check: anything but success in every job fails the gate.
+  # Always-reporting required check: every job has to succeed. Only the macOS job may
+  # be skipped instead, and only when `changes` found that nothing needs it.
   ios-gate:
     if: always()
     permissions: {}
-    needs: [lint, core-tests, ios-build, ios-tests]
+    needs: [changes, lint, core-tests, ios-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require iOS jobs to have passed
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "$RESULTS"
-          echo "$RESULTS" | jq -e 'all(. == "success")' > /dev/null
+          echo "$NEEDS"
+          echo "$NEEDS" | jq -e '
+            (.changes.outputs.mac == "false") as $spared
+            | to_entries
+            | all(.value.result == "success" or ($spared and .key == "ios-tests" and .value.result == "skipped"))
+          ' > /dev/null

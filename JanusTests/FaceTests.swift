@@ -334,21 +334,6 @@ final class FaceTests: XCTestCase {
         XCTAssertNotNil(rig.engine.faceAim)
     }
 
-    /// The colour at a place of a saved photo, from the top left.
-    private func color(inPhoto url: URL, x: Double, y: Double) throws -> RGB {
-        let image = try XCTUnwrap(CIImage(contentsOf: url, options: [.applyOrientationProperty: true]))
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let point = CGRect(
-            x: (x * image.extent.width).rounded(.down),
-            y: ((1 - y) * image.extent.height).rounded(.down),
-            width: 1,
-            height: 1
-        )
-        CIContext().render(image, toBitmap: &pixel, rowBytes: 4, bounds: point, format: .RGBA8, colorSpace: space)
-        return RGB(red: Double(pixel[0]) / 255, green: Double(pixel[1]) / 255, blue: Double(pixel[2]) / 255)
-    }
-
     /// The photo switches to the full format first, and the back camera can deliver before the front one does.
     func testAPhotoRightAfterTheSwitchOfTheFormatShowsTheFace() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")

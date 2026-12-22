@@ -458,9 +458,7 @@ final class CaptureFlowTests: XCTestCase {
         app.buttons["capture.settings"].tap()
         XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
         let toggle = app.switches["settings.stabilization"].firstMatch
-        for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
-            app.tables["settings.table"].swipeUp()
-        }
+        scroll(to: toggle, in: app)
         XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
         toggle.tap()
         XCTAssertTrue(waitForValue(toggle) { $0 == "1" })
@@ -481,9 +479,7 @@ final class CaptureFlowTests: XCTestCase {
         app.buttons["capture.settings"].tap()
         XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
         let toggle = app.switches["settings.location"].firstMatch
-        for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
-            app.tables["settings.table"].swipeUp()
-        }
+        scroll(to: toggle, in: app)
         XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
         return toggle
     }
