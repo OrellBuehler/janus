@@ -1153,8 +1153,9 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(library.items().count, 1)
     }
 
-    /// Pictures that arrive half a second late: the recording waits for those from before the stop.
-    private func recordStabilized() throws -> (CaptureEngine, Library) {
+    /// Pictures that arrive half a second late: the recording waits for those from before the stop. With it come the
+    /// time of the stop in seconds of the file, none too early, and how many pictures the cameras took for it at least.
+    private func recordStabilized() throws -> (engine: CaptureEngine, library: Library, stop: Double, pictures: Int) {
         let (engine, library) = try makeEngine(source: { queue in
             let source = MicrophoneSource(queue: queue)
             source.cameras.stabilizationDelay = 8
@@ -1163,37 +1164,51 @@ final class EngineTests: XCTestCase {
             $0.dual.resolution = .hd720
             $0.stabilization = true
         }
-        let source = try XCTUnwrap(engine.source as? MicrophoneSource).cameras
+        let microphone = try XCTUnwrap(engine.source as? MicrophoneSource)
+        let source = microphone.cameras
         engine.start()
-        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
         engine.startRecording()
-        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
+        let recording = engine.queue.sync { engine.source.now.seconds }
         waitForPictures(engine, source, after: 1.3)
         // The cameras stall around the stop: what was captured before it is still to come.
         source.setSilent([.back, .front])
         engine.stopRecording()
-        engine.queue.sync {}
-        XCTAssertTrue(engine.snapshot.isRecording)
+        // Read after the engine took the stop: none too early.
+        let stopped = engine.queue.sync { engine.source.now.seconds }
+        XCTAssertTrue(engine.snapshot.isRecording, soundLog(since: began))
         source.setSilent([])
         assertSaved(engine)
-        return (engine, library)
+        let (asked, taken) = engine.queue.sync { (microphone.soundStart.seconds, microphone.pictureTimes) }
+        // The file starts a moment after its sound was asked for.
+        return (engine, library, stopped - asked, taken.count(where: { $0 > recording && $0 <= stopped }))
     }
 
     func testAStabilizedRecordingKeepsItsSoundAtBothEnds() async throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let (engine, library) = try recordStabilized()
-        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
-        let url = try XCTUnwrap(library.items().first?.files.first)
-        let asset = AVURLAsset(url: url)
-        let pictureTracks = try await asset.loadTracks(withMediaType: .video)
-        let soundTracks = try await asset.loadTracks(withMediaType: .audio)
-        let pictures = try await XCTUnwrap(pictureTracks.first).load(.timeRange)
-        let sound = try await XCTUnwrap(soundTracks.first).load(.timeRange)
-        let log = soundLog(since: began)
-        XCTAssertGreaterThan(pictures.end.seconds, 1.2, log)
-        XCTAssertEqual(pictures.end.seconds, sound.end.seconds, accuracy: 0.25, log)
+        let take = try recordStabilized()
+        let url = try XCTUnwrap(take.library.items().first?.files.first, soundLog(since: began))
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio)
+        let sound = try await XCTUnwrap(tracks.first, soundLog(since: began)).load(.timeRange).end.seconds
+        let times = try await pictures(in: url).map(\.time)
+        let last = try XCTUnwrap(times.last, soundLog(since: began))
         let start = try await firstTone(in: url)
-        XCTAssertLessThan(try XCTUnwrap(start, log), 0.25, log)
+        let dropped = take.engine.snapshot.droppedFrames
+        let summary = "first tone at \(start ?? -1) s, sound to \(sound) s, last picture at \(last) s, stop asked for at "
+            + "\(take.stop) s; \(times.count) pictures, \(take.pictures) or more taken, \(dropped) dropped\n"
+            + soundLog(since: began)
+        // All of this holds whatever the encoder dropped.
+        XCTAssertLessThan(try XCTUnwrap(start, summary), 0.25, summary)
+        XCTAssertGreaterThan(sound, 1.2, summary)
+        XCTAssertLessThan(sound, take.stop + 0.1, summary)
+        XCTAssertGreaterThanOrEqual(times.count + dropped, take.pictures, summary)
+        // With the pictures right before the stop dropped, where the two end says nothing.
+        try XCTSkipIf(
+            dropped > 0 && sound - last > 0.25,
+            "\(sound - last) s of sound after the last picture\n\(summary)"
+        )
+        XCTAssertEqual(last, sound, accuracy: 0.25, summary)
     }
 
     func testAStabilizedRecordingMixesFrontAndBackSoundFromItsStart() throws {
@@ -1243,7 +1258,7 @@ final class EngineTests: XCTestCase {
     }
 
     /// Front and back sound with a swap in the middle, from pictures that arrive a third of a second late.
-    private func recordASwapWithLatePictures() throws -> URL {
+    private func recordASwapWithLatePictures() throws -> (url: URL, dropped: Int) {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {
             $0.dual.frameRate = .fps30
@@ -1253,9 +1268,9 @@ final class EngineTests: XCTestCase {
         let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
         source.stabilizationDelay = 5
         engine.start()
-        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
         engine.startRecording()
-        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
         waitForPictures(engine, source, after: 1)
         var layout = engine.layout
         layout.swap()
@@ -1263,15 +1278,20 @@ final class EngineTests: XCTestCase {
         waitForPictures(engine, source, after: 1)
         engine.stopRecording()
         assertSaved(engine)
-        try XCTSkipIf(engine.snapshot.droppedFrames > 3, "the simulator's encoder is too slow to tell")
-        return try XCTUnwrap(library.items().first?.files.first)
+        let url = try XCTUnwrap(library.items().first?.files.first, soundLog(since: began))
+        return (url, engine.snapshot.droppedFrames)
     }
 
     func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
-        let url = try recordASwapWithLatePictures()
-        let picture = try await firstFrontPicture(in: url)
-        let seen = try XCTUnwrap(picture)
-        let sound = try await TestSound.read(url)
+        let take = try recordASwapWithLatePictures()
+        let shown = try await pictures(in: take.url)
+        let front = try XCTUnwrap(
+            shown.firstIndex(where: \.isFront),
+            "no front picture among \(shown.count), \(take.dropped) dropped\n\(soundLog(since: began))"
+        )
+        let seen = shown[front].time
+        let before = shown[max(front - 1, 0)].time
+        let sound = try await TestSound.read(take.url)
         func level(_ side: CameraPosition, at time: Double) throws -> Double {
             try TestSound.amplitude(of: side, in: sound, from: time, to: time + 0.02)
         }
@@ -1281,29 +1301,42 @@ final class EngineTests: XCTestCase {
             let back = try level(.back, at: $0)
             return front > 0.1 && front > back
         }
-        // Half way through the fade both are as loud.
-        let log = soundLog(since: began)
-        XCTAssertEqual(try XCTUnwrap(heard, log) - seen, SoundCurve.fade / 2, accuracy: 0.15, log)
+        let summary = "front seen at \(seen) s, the picture before at \(before) s, front heard from \(heard ?? -1) s; "
+            + "\(shown.count) pictures, \(take.dropped) dropped\n" + soundLog(since: began)
+        // The first picture of a file is stamped with its start, whenever it was taken.
+        try XCTSkipIf(front == 0 && take.dropped > 0, "no picture from before the swap\n\(summary)")
+        // The swap lies between the two pictures, however many are missing; half a fade later both are as loud.
+        let swapped = try XCTUnwrap(heard, summary) - SoundCurve.fade / 2
+        XCTAssertGreaterThan(swapped, before - 0.15, summary)
+        XCTAssertLessThan(swapped, seen + 0.15, summary)
+        // Further apart, they no longer tell sound that follows the pictures from sound that follows the tap.
+        try XCTSkipIf(seen - before > 0.18, "\(seen - before) s between the pictures around the swap\n\(summary)")
     }
 
-    /// When the middle of the picture first shows the front camera, whose pattern is the reddish one.
-    private func firstFrontPicture(in url: URL) async throws -> Double? {
+    /// Every picture of a file: when it shows, and whether its middle shows the front camera, whose pattern is the
+    /// reddish one.
+    private func pictures(in url: URL) async throws -> [(time: Double, isFront: Bool)] {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let reader = try AVAssetReader(asset: asset)
-        let output = try AVAssetReaderTrackOutput(track: XCTUnwrap(tracks.first), outputSettings: [
+        let track = try XCTUnwrap(tracks.first, soundLog(since: began))
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
         ])
         reader.add(output)
-        XCTAssertTrue(reader.startReading())
+        XCTAssertTrue(reader.startReading(), "\(String(describing: reader.error))\n\(soundLog(since: began))")
+        var pictures: [(time: Double, isFront: Bool)] = []
         while let sample = output.copyNextSampleBuffer() {
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let color = try TestBuffers.color(in: buffer, x: 0.5, y: 0.5)
-            if color.red > color.blue {
-                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
-            }
+            pictures.append((CMSampleBufferGetPresentationTimeStamp(sample).seconds, color.red > color.blue))
         }
-        return nil
+        XCTAssertEqual(
+            reader.status,
+            .completed,
+            "\(String(describing: reader.error)) after \(pictures.count) pictures\n\(soundLog(since: began))"
+        )
+        return pictures
     }
 
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {

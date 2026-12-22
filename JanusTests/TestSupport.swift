@@ -379,21 +379,36 @@ extension FrameSource {
 }
 
 /// The synthetic cameras with a microphone: a tone without gaps for as long as the engine wants sound.
-final class MicrophoneSource: FrameSource, @unchecked Sendable {
+final class MicrophoneSource: FrameSource, FrameSink, @unchecked Sendable {
     let cameras: SyntheticFrameSource
+    weak var sink: FrameSink?
     private let queue: DispatchQueue
     private var timer: DispatchSourceTimer?
-    private var soundStart = CMTime.zero
+    /// On the source's queue: when the sound was last asked for.
+    private(set) var soundStart = CMTime.zero
     private var samples = 0
+    /// On the source's queue: when each picture of the back camera that was handed on was captured.
+    private(set) var pictureTimes: [Double] = []
 
     init(queue: DispatchQueue) {
         cameras = SyntheticFrameSource(queue: queue)
         self.queue = queue
+        cameras.sink = self
     }
 
-    var sink: FrameSink? {
-        get { cameras.sink }
-        set { cameras.sink = newValue }
+    func receive(_ frame: CameraFrame) {
+        if frame.camera == .back {
+            pictureTimes.append(frame.time.seconds)
+        }
+        sink?.receive(frame)
+    }
+
+    func receive(_ audio: AudioSample) {
+        sink?.receive(audio)
+    }
+
+    func receive(_ event: SourceEvent) {
+        sink?.receive(event)
     }
 
     var isMultiCamSupported: Bool {
