@@ -289,8 +289,8 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     private let writer: VideoWriter
     private let pool: PixelBufferPool
     private(set) var droppedFrames = 0
-    private var inFlight = 0
-    private let maxInFlight = 3
+    /// What is on the GPU, and what is rendered and waits for the writer.
+    private var line = PictureLine<(buffer: CVPixelBuffer, time: CMTime)>()
     private var startFailure: String?
     private var isFinishing = false
     private var isFinished = false
@@ -325,6 +325,11 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
 
     var isStarted: Bool {
         writer.isStarted
+    }
+
+    /// Where the file begins, on the clock of the frames. Tests read it through the queue.
+    var startTime: CMTime? {
+        writer.startTime
     }
 
     func start(at time: CMTime) {
@@ -401,39 +406,51 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     }
 
     /// A buffer to render the frame for `time` into, or nil when the encoder is behind and the frame is dropped.
-    func outputBuffer(at time: CMTime) -> CVPixelBuffer? {
+    /// `together` for a frame that was released with others: all of those get one.
+    func outputBuffer(at time: CMTime, together: Bool = false) -> CVPixelBuffer? {
         if !writer.isStarted {
             start(at: time)
         }
         guard let startTime = writer.startTime, time >= startTime else { return nil }
-        guard writer.isReady, inFlight < maxInFlight, let buffer = pool.next() else {
+        writePictures()
+        guard line.admit(together: together, isReady: writer.isReady) else {
             droppedFrames += 1
             return nil
         }
-        inFlight += 1
+        guard let buffer = pool.next() else {
+            line.cancel()
+            droppedFrames += 1
+            return nil
+        }
         return buffer
     }
 
     func commit(_ buffer: CVPixelBuffer, at time: CMTime) {
-        inFlight -= 1
-        if !isFinished {
+        if isFinished {
+            line.cancel()
+        } else {
             endTime = time
-            if !writer.append(buffer, at: time) {
-                droppedFrames += 1
-            }
+            line.rendered((buffer: buffer, time: time))
+            writePictures()
         }
         finishIfDrained()
     }
 
     /// Gives back a buffer from `outputBuffer` whose frame could not be rendered.
     func discard() {
-        inFlight -= 1
+        line.cancel()
         droppedFrames += 1
         finishIfDrained()
     }
 
+    /// Offers the writer the pictures that are rendered. What it cannot take now waits.
+    private func writePictures() {
+        let writer = writer
+        droppedFrames += line.write(isReady: { writer.isReady }, append: { writer.append($0.buffer, at: $0.time) })
+    }
+
     private func finishIfDrained() {
-        if inFlight <= 0 {
+        if !line.isRendering {
             runPendingFinish()
         }
     }
@@ -443,10 +460,10 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
         guard !isFinishing else { return }
         isFinishing = true
         pendingFinish = { self.complete(queue: queue, completion: completion) }
-        if inFlight <= 0 {
-            runPendingFinish()
-        } else {
+        if line.isRendering {
             queue.asyncAfter(deadline: .now() + 0.5) { self.runPendingFinish() }
+        } else {
+            runPendingFinish()
         }
     }
 
@@ -457,7 +474,17 @@ final class CompositedRecorder: Recorder, @unchecked Sendable {
     }
 
     private func complete(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
+        offerRest(on: queue) {
+            self.writePictures()
+            return !self.line.isWaiting || self.writer.error != nil
+        } then: {
+            self.completeSound(queue: queue, completion: completion)
+        }
+    }
+
+    private func completeSound(queue: DispatchQueue, completion: @escaping @Sendable (RecordingResult) -> Void) {
         isFinished = true
+        droppedFrames += line.giveUp()
         // No picture follows: a writer that holds the sound back for one takes the rest now.
         writer.finishPictures()
         // What still waits for the other side or for the writer belongs in the file.

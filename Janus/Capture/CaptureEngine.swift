@@ -101,7 +101,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var orientation = SourceOrientation()
     /// Tests read it through the queue.
     private(set) var latest: [CameraPosition: CameraFrame] = [:]
-    private var recorder: Recorder?
+    /// Tests read it through the queue.
+    private(set) var recorder: Recorder?
     /// Entered while a recording that has ended or a photo is written and saved.
     private let writing = DispatchGroup()
     /// Set while a recording with front and back sound can still lose them.
@@ -902,11 +903,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         // A stabilized camera delivers later than the other one: a picture shows both at the same instant.
         if hasTwoCameras, !stabilized.isEmpty {
             delays.add(frame.camera, captured: time, arrived: source.now.seconds)
-            for pair in pairing.add(frame, isMain: frame.camera == driver, at: time) {
+            let pairs = pairing.add(frame, isMain: frame.camera == driver, at: time)
+            // After a camera stalls, what waited for it comes all at once.
+            if pairs.count > 2, recorder is CompositedRecorder {
+                Diagnostics.shared.log("record", "\(pairs.count) pictures at once")
+            }
+            for (index, pair) in pairs.enumerated() {
                 if recorder != nil, pair.isApart, stopping?.drain.includes(pair.main.time.seconds) != false {
                     picturesApart += 1
                 }
-                show([pair.main, pair.other].compactMap(\.self))
+                let frames = [pair.main, pair.other].compactMap(\.self)
+                show(frames, together: pairs.count > 1, isNewest: index == pairs.count - 1)
             }
         } else {
             show([frame])
@@ -956,8 +963,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }.joined(separator: ", ")
     }
 
-    /// The frames of one instant. The preview and the composited file follow the driver.
-    private func show(_ frames: [CameraFrame]) {
+    /// The frames of one instant. The preview and the composited file follow the driver. `together` for one of
+    /// several instants that come at once: all are recorded, only the newest is worth a preview.
+    private func show(_ frames: [CameraFrame], together: Bool = false, isNewest: Bool = true) {
         guard !isConfiguring, active != nil else { return }
         for frame in frames {
             latest[frame.camera] = frame
@@ -971,7 +979,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             guard !isConfiguring else { return }
         }
         guard let main = frames.first(where: { $0.camera == driver }) else { return }
-        render(at: main.time)
+        render(at: main.time, together: together, isNewest: isNewest)
         if let failure = recorder?.failure {
             Diagnostics.shared.log("record", "writer failed: \(failure)")
             finishRecording(reason: .failed(failure))
@@ -1118,7 +1126,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     // MARK: Rendering
 
-    private func render(at time: CMTime) {
+    private func render(at time: CMTime, together: Bool, isNewest: Bool) {
         guard let compositor else { return }
         let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
         follow(layout, at: time.seconds)
@@ -1126,13 +1134,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         request.mirrorFront = mirrorFront
         request.mirrorBack = mirrorBack
         request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
-        if let layer {
+        if let layer, isNewest {
             request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
         }
         // After a stop only the preview goes on.
         let recording = stopping?.drain.includes(time.seconds) == false ? nil : recorder
         recording?.record(layout, at: time)
-        if let composited = recording as? CompositedRecorder, let output = composited.outputBuffer(at: time) {
+        if let composited = recording as? CompositedRecorder,
+           let output = composited.outputBuffer(at: time, together: together)
+        {
             request.output = output
             let box = Unchecked(output)
             let queue = queue

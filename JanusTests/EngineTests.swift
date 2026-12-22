@@ -1337,6 +1337,51 @@ final class EngineTests: XCTestCase {
         try XCTSkipIf(seen - before > 0.18, "\(seen - before) s between the pictures around the swap\n\(summary)")
     }
 
+    /// A composited recording in which the front camera is silent for a while: what the back camera takes meanwhile
+    /// waits for its partner and comes all at once when it is back.
+    private func recordAStalledCamera() throws -> (url: URL, stalled: [Double], dropped: Int) {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeEngine(source: { MicrophoneSource(queue: $0) }) {
+            $0.dual.resolution = .hd720
+            $0.stabilization = true
+        }
+        let microphone = try XCTUnwrap(engine.source as? MicrophoneSource)
+        let source = microphone.cameras
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady }, soundLog(since: began))
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording }, soundLog(since: began))
+        waitForPictures(engine, source, after: EngineTests.encoderStart)
+        source.setSilent([.front])
+        let silenced = engine.queue.sync { engine.source.now.seconds }
+        waitForPictures(engine, source, after: 0.3)
+        let resumed = engine.queue.sync { engine.source.now.seconds }
+        source.setSilent([])
+        // What the stabilized front camera still held comes first, then its first picture since the stall.
+        waitForPictures(engine, source, after: 0.5, of: .front)
+        let (start, taken) = engine.queue.sync {
+            ((engine.recorder as? CompositedRecorder)?.startTime?.seconds, microphone.pictureTimes)
+        }
+        engine.stopRecording()
+        assertSaved(engine)
+        let zero = try XCTUnwrap(start, soundLog(since: began))
+        let url = try XCTUnwrap(library.items().first?.files.first, soundLog(since: began))
+        let stalled = taken.filter { $0 > silenced && $0 < resumed }.map { $0 - zero }
+        return (url, stalled, engine.snapshot.droppedFrames)
+    }
+
+    func testEveryPictureOfAStalledCameraIsRecorded() async throws {
+        let take = try recordAStalledCamera()
+        let times = try await pictures(in: take.url).map(\.time)
+        let missing = take.stalled.filter { stalled in !times.contains { abs($0 - stalled) < 0.01 } }
+        let summary = "\(missing.count) of \(take.stalled.count) pictures of the stall missing, at \(missing) s; "
+            + "\(times.count) pictures, \(take.dropped) dropped\n" + soundLog(since: began)
+        XCTAssertTrue(soundLog(since: began).contains("pictures at once"), summary)
+        // More than are rendered at a time otherwise.
+        XCTAssertGreaterThan(take.stalled.count, 3, summary)
+        XCTAssertEqual(missing, [], summary)
+    }
+
     /// Every picture of a file: when it shows, and whether its middle shows the front camera, whose pattern is the
     /// reddish one.
     private func pictures(in url: URL) async throws -> [(time: Double, isFront: Bool)] {
