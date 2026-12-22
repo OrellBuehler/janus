@@ -280,13 +280,15 @@ final class CaptureFlowTests: XCTestCase {
         let shutter = app.buttons["capture.shutter"]
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
-        XCTAssertFalse(app.buttons["capture.zoom.1"].isEnabled)
-        XCTAssertFalse(app.buttons["capture.zoom.5"].isEnabled)
-        XCTAssertTrue(app.buttons["capture.zoom.0.5"].isEnabled)
+        // Only what the ultra-wide lens of the recording can do is left.
+        XCTAssertTrue(app.buttons["capture.zoom.0.5"].exists)
+        XCTAssertFalse(app.buttons["capture.zoom.1"].exists)
+        XCTAssertFalse(app.buttons["capture.zoom.5"].exists)
+        XCTAssertEqual(zoom.value as? String, "0.5x")
 
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
-        XCTAssertTrue(app.buttons["capture.zoom.5"].isEnabled)
+        XCTAssertTrue(app.buttons["capture.zoom.5"].waitForExistence(timeout: 10))
     }
 
     func testAPinchOnTheLargePictureZoomsItsCameraAndCropsNothing() {
