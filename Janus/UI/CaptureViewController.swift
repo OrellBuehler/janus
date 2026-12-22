@@ -987,8 +987,10 @@ final class CaptureViewController: UIViewController {
         guard !levelOverlay.isHidden else { return }
         if levelMeter.update(x: x, y: y, z: z) {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            // Said, since the lines are no element that would lie over the picture. Not into a recording.
-            if !snapshot.isRecording {
+            // Said, since the lines are no element that would lie over the picture. Not into a recording, over the
+            // numbers of the self-timer or under the sheet.
+            let isBusy = snapshot.isRecording || snapshot.isStarting || countdown.isRunning || isChoosingLayout
+            if !isBusy, levelMeter.say(at: CACurrentMediaTime()) {
                 UIAccessibility.post(notification: .announcement, argument: L10n.tr("capture.level.level"))
             }
         }

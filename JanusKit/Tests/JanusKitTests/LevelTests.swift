@@ -15,6 +15,14 @@ struct LevelMeterTests {
         return meter.update(x: x, y: y, z: z)
     }
 
+    @Test func itIsNotSaidAgainRightAway() {
+        var meter = LevelMeter()
+        let first = meter.say(at: 100)
+        let soon = meter.say(at: 100 + LevelMeter.quietSeconds - 0.1)
+        let later = meter.say(at: 100 + LevelMeter.quietSeconds)
+        #expect([first, soon, later] == [true, false, true])
+    }
+
     @Test(arguments: [(0.0, 0), (90.0, 1), (180.0, 2), (-90.0, 3)])
     func everySideCanBeLevel(roll: Double, quarter: Int) {
         var meter = LevelMeter()
