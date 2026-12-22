@@ -50,6 +50,7 @@ final class EditorViewController: UIViewController {
     private let resetButton = UIButton(type: .system)
     private let soundButton = UIButton(type: .system)
     private let autoCutButton = UIButton(type: .system)
+    private let toolRow = UIScrollView()
     private let hintLabel = UILabel()
     private let exportButton = UIButton(configuration: .filled())
     private let progressView = UIProgressView(progressViewStyle: .default)
@@ -133,6 +134,12 @@ final class EditorViewController: UIViewController {
         // Leaving stopped a search for faces; coming back takes it up again.
         analyseFaces()
         updateCanvasValue()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Where the tools do not all fit, this shows that their row goes on.
+        toolRow.flashScrollIndicators()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -1397,7 +1404,7 @@ final class EditorViewController: UIViewController {
         ])
         tools.axis = .horizontal
         tools.spacing = 8
-        let toolRow = scrolling(tools)
+        fillToolRow(with: tools)
         let exportRow = UIStackView(arrangedSubviews: [exportButton, shareButton])
         exportRow.axis = .horizontal
         exportRow.spacing = 8
@@ -1426,7 +1433,7 @@ final class EditorViewController: UIViewController {
 
     /// The tools as wide as the screen while their titles fit, equal as far as they allow, and wider with the row
     /// scrolling when they do not, as with larger text.
-    private func scrolling(_ tools: UIStackView) -> UIScrollView {
+    private func fillToolRow(with tools: UIStackView) {
         let shown = tools.arrangedSubviews.filter { !$0.isHidden }
         for tool in shown {
             tool.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
@@ -1437,11 +1444,10 @@ final class EditorViewController: UIViewController {
             equal.priority = .defaultLow
             equal.isActive = true
         }
-        let row = UIScrollView()
-        row.addSubview(tools)
+        toolRow.addSubview(tools)
         tools.translatesAutoresizingMaskIntoConstraints = false
-        let content = row.contentLayoutGuide
-        let visible = row.frameLayoutGuide
+        let content = toolRow.contentLayoutGuide
+        let visible = toolRow.frameLayoutGuide
         let fill = tools.widthAnchor.constraint(equalTo: visible.widthAnchor)
         fill.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -1453,7 +1459,6 @@ final class EditorViewController: UIViewController {
             tools.widthAnchor.constraint(greaterThanOrEqualTo: visible.widthAnchor),
             fill,
         ])
-        return row
     }
 
     private func buildOverlays() {
