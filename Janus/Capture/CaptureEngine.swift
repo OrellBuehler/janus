@@ -47,6 +47,8 @@ struct EngineSnapshot {
     var recordingStart: Date?
     var thermal = ThermalLevel.nominal
     var torch = TorchState.absent
+    /// What the picture of each slot can zoom with the cameras that run.
+    var zoom: [CameraPosition: ZoomInfo] = [:]
     var droppedFrames = 0
     var notice: EngineNotice?
     var noticeID = 0
@@ -58,6 +60,7 @@ private struct CameraSet: Equatable {
     var second: SecondSource
     var shownTwice: CameraPosition?
     var single: CameraPosition?
+    var lens: Lens
 }
 
 /// Owns the pipeline: frames in, composited preview out, recorders in between. Everything except the few
@@ -75,6 +78,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// Where the face followed by the small picture was in the frame drawn last.
     private var sharedFaceAim: FaceAim?
     private var sharedExposure = ExposureControl()
+    private var sharedZoom = ZoomControl()
     private var previewLayer: CAMetalLayer?
     private var sharedSnapshot = EngineSnapshot()
     private var listener: (@MainActor @Sendable (EngineSnapshot) -> Void)?
@@ -109,6 +113,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
     private var cameraSet: CameraSet?
+    /// The back lens the zoom asks for in the main picture, and the one of the last request: the wide one where the
+    /// other cannot be had.
+    private var wantedLens = Lens.wide
+    private var runningLens = Lens.wide
+    /// Lenses without a usable format: not asked for again while the app runs.
+    private var refusedLenses: Set<Lens> = []
+    private var zoomInfos: [CameraPosition: ZoomInfo] = [:]
     /// A change of the exposure or of the format looks like a new scene to the camera: until then it is none.
     private var sceneHoldsUntil: CFTimeInterval = 0
     private var isSuspended = false
@@ -384,6 +395,100 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
+    // MARK: Zoom
+
+    var zoomControl: ZoomControl {
+        lock.withLock { sharedZoom }
+    }
+
+    /// Zooms the picture of a slot as far as its camera goes. `settles` lets the back camera change its lens for it:
+    /// with a tap and when a pinch ends, never with each movement of the fingers.
+    func setZoom(_ factor: Double, of slot: CameraPosition, settles: Bool, ramps: Bool = false) {
+        let snapshot = snapshot
+        guard let info = snapshot.zoom[slot], !info.isShownTwice else { return }
+        let maySwitch = !snapshot.isRecording && !snapshot.isStarting
+        let ratio = lock.withLock {
+            let before = sharedZoom.zoom(for: info, maySwitch: false).deviceFactor
+            sharedZoom.set(factor, info: info, maySwitch: maySwitch)
+            return sharedZoom.zoom(for: info, maySwitch: false).deviceFactor / before
+        }
+        // A tapped place moves with the picture around it.
+        updateExposure { $0.zoomed(slot, by: ratio) }
+        queue.async {
+            if settles, slot == .back, self.settleLens() { return }
+            self.applyZoom(ramps: ramps)
+        }
+    }
+
+    /// Changes to the lens the zoom of the back camera belongs to, unless a recording runs or is about to. True when
+    /// the session changes for it.
+    private func settleLens() -> Bool {
+        guard let info = zoomInfos[.back], !info.isShownTwice else { return false }
+        let lens = zoomControl.zoom(for: info, maySwitch: true).lens
+        guard lens != info.running else { return false }
+        guard recorder == nil, !startPending, !startPrepared, !isSuspended else {
+            normalizeZoom()
+            publish()
+            return false
+        }
+        if photoViaOutputs {
+            // The outputs that take the photo must not be torn down under it.
+            queue.asyncAfter(deadline: .now() + 0.3) {
+                if !self.settleLens() {
+                    self.applyZoom()
+                }
+            }
+            return true
+        }
+        wantedLens = lens
+        configure()
+        return true
+    }
+
+    /// What a camera is set to never says more than what it can show on the lens that runs.
+    private func normalizeZoom() {
+        lock.withLock {
+            for info in zoomInfos.values where !info.isShownTwice {
+                sharedZoom.set(sharedZoom.zoom(for: info, maySwitch: false).factor, info: info, maySwitch: false)
+            }
+        }
+    }
+
+    private func applyZoom(ramps: Bool = false) {
+        let control = zoomControl
+        let factors = zoomInfos.mapValues { control.zoom(for: $0, maySwitch: false).deviceFactor }
+        source.setZoom(factors, ramps: ramps)
+    }
+
+    private func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        let options = source.lensOptions(for: slot, mode: mode, second: second)
+        return slot == .back ? options.filter { !refusedLenses.contains($0.lens) } : options
+    }
+
+    private func zoomInfo(
+        for slot: CameraPosition,
+        mode: CaptureMode,
+        second: SecondSource,
+        shownTwice: CameraPosition?,
+        lens: Lens
+    ) -> ZoomInfo {
+        if let shownTwice {
+            // A zoom of the one camera would change both pictures: the large one is cropped instead.
+            return ZoomInfo(
+                camera: ZoomedCamera(slot: shownTwice, second: .same),
+                lenses: [LensOption(lens: .wide, zoom: 1 ... LayoutLimits.maxCropZoom)],
+                isShownTwice: true
+            )
+        }
+        let other = mode == .dual ? second : .front
+        return ZoomInfo(
+            camera: ZoomedCamera(slot: slot, second: other),
+            lenses: lensOptions(for: slot, mode: mode, second: second),
+            running: slot == .back ? lens : other.lens ?? .wide,
+            isFront: slot == .front && other == .front
+        )
+    }
+
     // MARK: Exposure
 
     private func applyExposure() {
@@ -438,7 +543,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let shownTwice: CameraPosition? = second == .same ? settings.sameCamera : nil
         let captureMode: CaptureMode = shownTwice == nil ? mode : .single
         let camera: CameraPosition = shownTwice ?? settings.singleCamera
-        let back = source.formats(for: .back)
+        let hasMainBack = shownTwice == nil && (mode == .dual || camera == .back)
+        let canRunWanted = hasMainBack
+            && lensOptions(for: .back, mode: mode, second: second).contains { $0.lens == wantedLens }
+        let lens = canRunWanted ? wantedLens : .wide
+        if hasMainBack {
+            wantedLens = lens
+        }
+        let back = source.formats(lens: lens)
         let front = shownTwice == nil ? source.secondFormats(second) : source.formats(for: .front)
         let ceiling = ceiling
         let frontLayout: LayoutPreset? = settings.saveMode == .composited ? settings.defaultLayout : nil
@@ -475,14 +587,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             plan: candidates,
             previewPlan: previewPlan,
             photoPixelLimit: settings.photoResolution.pixelLimit,
-            sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source
+            sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source,
+            lens: lens
         )
         let cameras = CameraSet(
             mode: mode,
             second: second,
             shownTwice: shownTwice,
-            single: mode == .single ? camera : nil
+            single: mode == .single ? camera : nil,
+            lens: lens
         )
+        let slots: [CameraPosition] = mode == .dual ? [.back, .front] : [camera]
+        zoomInfos = Dictionary(uniqueKeysWithValues: slots.map { slot in
+            (slot, zoomInfo(for: slot, mode: mode, second: second, shownTwice: shownTwice, lens: lens))
+        })
         if cameras != cameraSet {
             // The tapped place belongs to the cameras before: the new ones must not start with it.
             cameraSet = cameras
@@ -490,10 +608,23 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             lock.withLock { sharedFaceAim = nil }
             updateExposure { $0.clearSpot() }
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
+            normalizeZoom()
         }
+        applyZoom()
+        let previousLens = runningLens
+        runningLens = lens
         latest = [:]
         let began = CACurrentMediaTime()
         source.apply(request) { applied in
+            if applied == nil, lens != .wide {
+                // The lens has no format for these settings: the wide one instead.
+                Diagnostics.shared.log("zoom", "no usable format for \(lens.rawValue)")
+                self.refusedLenses.insert(lens)
+                self.wantedLens = .wide
+                self.isConfiguring = false
+                self.configure(then: completion)
+                return
+            }
             let entry: CapabilityEntry? = applied.map { value in
                 var copy = value.target
                 copy.mode = mode
@@ -510,6 +641,21 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.cappedRate = nil
             self.appliedCeiling = ceiling
             self.applyExposure()
+            for (slot, limits) in applied?.zoomLimits ?? [:] {
+                guard let info = self.zoomInfos[slot], !info.isShownTwice,
+                      let index = info.lenses.firstIndex(where: { $0.lens == info.running })
+                else { continue }
+                self.zoomInfos[slot]?.lenses[index].zoom = limits
+            }
+            self.applyZoom()
+            if lens != previousLens {
+                let cost = entry?.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
+                let took = CaptureEngine.seconds(since: began)
+                Diagnostics.shared.log(
+                    "zoom",
+                    "lens \(previousLens.rawValue) to \(lens.rawValue) in \(took), cost \(cost)"
+                )
+            }
             self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)
             if let entry {
@@ -540,9 +686,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 restored.setPiPStyle(self.settings.pipStyle)
                 self.layout = restored
             }
+            if mode == .dual, shownTwice == nil {
+                // The cameras zoom the large pictures: a crop zoom stored for one must not stay on top.
+                var cleared = self.layout
+                cleared.resetLargeCropZooms()
+                if cleared != self.layout {
+                    self.layout = cleared
+                    self.store.layout = cleared.upright(self.canvas)
+                }
+            }
             let offLadder = entry.map { !wanted.rungs().contains($0.rung) } ?? false
             let fellBack = offLadder || entry.map { $0.range != wanted.dynamicRange } ?? false
-            if offLadder, ceiling == .none {
+            if offLadder, ceiling == .none, lens == .wide {
                 // The stored combination does not work on this device any more: back to Auto.
                 var reset = wanted
                 reset.resolution = .auto
@@ -554,8 +709,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let snapshotCanvas = self.canvas
             let orientation = self.orientation
             let previewRung = self.runningPreview ? running?.rung : nil
+            let zoomInfos = self.zoomInfos
             self.publish(notice: entry == nil ? .noFormat : nil) {
                 $0.isReady = entry != nil
+                $0.zoom = zoomInfos
                 $0.mode = mode
                 $0.second = second
                 $0.shownTwice = shownTwice
@@ -998,6 +1155,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func beginRecording() {
         guard recorder == nil, let active, let pair = active.pair else { return }
+        // The recording runs on this lens: a switch that was asked for and not done yet is off.
+        if zoomInfos[.back]?.isShownTwice == false {
+            wantedLens = runningLens
+        }
+        normalizeZoom()
         let composited = mode == .dual && settings.saveMode == .composited
         var formats: [CameraPosition: VideoFormat] = [:]
         if !composited {

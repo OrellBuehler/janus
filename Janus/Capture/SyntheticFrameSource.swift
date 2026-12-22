@@ -9,7 +9,8 @@ enum SyntheticPattern {
         camera: CameraPosition,
         frame: Int,
         second: SecondSource = .front,
-        gain: Double = 1
+        gain: Double = 1,
+        zoom: Double = 1
     ) {
         guard let range = PixelBuffers.range(of: buffer) else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
@@ -47,8 +48,10 @@ enum SyntheticPattern {
         var lumaRow = [UInt16](repeating: 0, count: width)
         var chromaRow = [UInt16](repeating: 0, count: (width / 2) * 2)
         for x in 0 ..< width {
-            let shade = 0.35 + 0.65 * Double(x) / Double(max(width - 1, 1))
-            let inBar = abs(x - bar) < max(width / 40, 2)
+            // Zoomed around the middle, as a lens does it: the shading spreads and the bar grows.
+            let place = 0.5 + (Double(x) / Double(max(width - 1, 1)) - 0.5) / zoom
+            let shade = (0.35 + 0.65 * place).clamped(0, 1)
+            let inBar = abs(place * Double(width - 1) - Double(bar)) < Double(max(width / 40, 2))
             let scale = inBar ? 1.0 : min(shade * gain, 1)
             let encoded = coding.encode(red: tint.red * scale, green: tint.green * scale, blue: tint.blue * scale)
             lumaRow[x] = code(encoded.luma)
@@ -137,6 +140,12 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private(set) var exposures: [CameraPosition: CameraExposure] = [:]
     private var torchControl = TorchControl()
     private var isTorchAvailable = true
+    private(set) var zoom: [CameraPosition: Double] = [:]
+    /// The back lens of the last request.
+    var lens: Lens {
+        request?.lens ?? .wide
+    }
+
     var isRunning: Bool {
         timer != nil
     }
@@ -199,6 +208,23 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func availability(of _: SecondSource) -> SecondAvailability {
         .available
+    }
+
+    /// The lenses of a phone with three on the back.
+    private static let lensFactors: [Lens: Double] = [.ultraWide: 0.5, .wide: 1, .telephoto: 5]
+
+    func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        let second = mode == .dual ? second : .front
+        func option(_ lens: Lens, zoom: ClosedRange<Double> = 1 ... 20) -> LensOption {
+            LensOption(lens: lens, factor: Self.lensFactors[lens] ?? 1, zoom: zoom)
+        }
+        if slot == .front {
+            return [second.lens.map { option($0) } ?? option(.wide, zoom: 1 ... 8)]
+        }
+        if second == .same {
+            return [option(.wide)]
+        }
+        return Lens.allCases.filter { $0 != second.lens }.map { option($0) }
     }
 
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
@@ -285,6 +311,16 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         queue.async { self.exposures = exposures }
     }
 
+    func setZoom(_ factors: [CameraPosition: Double], ramps _: Bool) {
+        queue.async { self.zoom = factors }
+    }
+
+    /// What the pattern of a camera is magnified by: its lens and the device zoom on top.
+    private func magnification(of camera: CameraPosition, request: SourceRequest) -> Double {
+        let lens: Lens? = camera == .back ? request.lens : request.second.lens
+        return (lens.flatMap { Self.lensFactors[$0] } ?? 1) * (zoom[camera] ?? 1)
+    }
+
     func setTorch(_ isOn: Bool) {
         queue.async {
             self.torchControl.set(isOn)
@@ -369,8 +405,14 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 continue
             }
             guard let buffer = PixelBuffers.make(width: width, height: height, range: range) else { continue }
-            let gain = pow(2, bias)
-            SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second, gain: gain)
+            SyntheticPattern.fill(
+                buffer,
+                camera: camera,
+                frame: frame,
+                second: request.second,
+                gain: pow(2, bias),
+                zoom: magnification(of: camera, request: request)
+            )
             sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
         }
     }

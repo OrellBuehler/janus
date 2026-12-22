@@ -71,6 +71,8 @@ struct AppliedFormat {
     var running: CapabilityEntry
     /// Both formats were known from before, so the session switched without trying them.
     var wasKnown = false
+    /// The device zoom factors each camera takes as it runs now.
+    var zoomLimits: [CameraPosition: ClosedRange<Double>] = [:]
 }
 
 struct SourceRequest {
@@ -84,6 +86,8 @@ struct SourceRequest {
     var photoPixelLimit: Int? = PhotoResolution.mp12.pixelLimit
     /// The sound a recording will ask for: the session is wired for it beforehand.
     var sound = SoundSource.everything
+    /// The back lens in the main picture.
+    var lens = Lens.wide
 }
 
 protocol FrameSource: AnyObject, Sendable {
@@ -96,6 +100,10 @@ protocol FrameSource: AnyObject, Sendable {
     /// The formats of the device behind the second picture: the front camera, a back lens, or the back camera again.
     func secondFormats(_ second: SecondSource) -> [FormatDescriptor]
     func availability(of second: SecondSource) -> SecondAvailability
+    /// The formats of a back lens in the main picture; `formats(for: .back)` are those of the wide one.
+    func formats(lens: Lens) -> [FormatDescriptor]
+    /// The lenses the picture of a slot can run, widest first.
+    func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption]
     /// The dual rows of the back camera paired with `second`.
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void)
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void)
@@ -118,6 +126,9 @@ protocol FrameSource: AnyObject, Sendable {
     func capFrameRate(_ rate: Int?)
     /// Brightness, focus and metering of each camera, on the running session. Kept across format changes.
     func setExposures(_ exposures: [CameraPosition: CameraExposure])
+    /// The device zoom factor of each camera, on the running session, gliding there when `ramps`. Kept across format
+    /// changes.
+    func setZoom(_ factors: [CameraPosition: Double], ramps: Bool)
     /// The light of the back camera. Kept across format changes, gone with `stop`; how it stands comes back as an
     /// event.
     func setTorch(_ isOn: Bool)
@@ -149,6 +160,17 @@ extension FrameSource {
     func setExposures(_: [CameraPosition: CameraExposure]) {}
 
     func setTorch(_: Bool) {}
+
+    func formats(lens _: Lens) -> [FormatDescriptor] {
+        formats(for: .back)
+    }
+
+    /// One lens that does not zoom: there is nothing to offer.
+    func lensOptions(for _: CameraPosition, mode _: CaptureMode, second _: SecondSource) -> [LensOption] {
+        [LensOption(lens: .wide, zoom: 1 ... 1)]
+    }
+
+    func setZoom(_: [CameraPosition: Double], ramps _: Bool) {}
 
     /// One camera shown twice has no pair to measure: its rows are the single rows of that camera.
     func sameTable(camera: CameraPosition) -> [CapabilityEntry] {
