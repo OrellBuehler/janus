@@ -333,9 +333,25 @@ struct SoundMixerTests {
             taken.append(block)
             return true
         }
-        // Five seconds wait behind the piece that is offered; what is older is gone.
-        #expect(taken.first?.start == rate * 14)
+        // Five seconds wait; what is older is gone.
+        #expect(taken.first?.start == rate * 15)
         #expect(taken.last?.end == rate * 20)
+    }
+
+    @Test func noPieceIsMixedOnlyToBeThrownAway() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        for side in CameraPosition.allCases {
+            mixer.add(constant(0.5, rate * 11 / 2), at: 0, side: side)
+        }
+        #expect(mixer.isOverfull)
+        var offered = 0
+        mixer.drain { _ in
+            offered += 1
+            return false
+        }
+        #expect(offered == 1)
+        #expect(!mixer.isOverfull)
+        #expect(mixer.stats(of: .back).lostSamples == rate)
     }
 
     @Test func whatIsRefusedBeforeTheTakeoverKeepsBothSides() {
@@ -441,7 +457,7 @@ struct SoundMixerTests {
             taken.append(block)
             return true
         }
-        #expect(taken.first?.start == rate * 14)
+        #expect(taken.first?.start == rate * 15)
         #expect(taken.last?.end == rate * 18)
     }
 

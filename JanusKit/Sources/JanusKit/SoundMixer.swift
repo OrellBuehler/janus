@@ -303,15 +303,20 @@ public struct SoundMixer: Sendable {
     }
 
     /// Hands `take` what can be mixed now. A piece it refuses stays and comes again, so that what follows does not move
-    /// forward; only once more than `backlog` waits behind it, it is given up.
+    /// forward; only while more than `backlog` waits, the oldest is given up.
     public mutating func drain(take: (SoundBlock) -> Bool) {
         var after = self
         while let block = after.drain() {
-            if !take(block) {
-                guard after.isOverfull else { return }
+            if take(block) {
+                self = after
+            } else if isOverfull {
                 after.lose(block.samples.count)
+                self = after
+                // Nothing more has to go: the next piece is not mixed for a writer that refuses.
+                if !isOverfull { return }
+            } else {
+                return
             }
-            self = after
         }
     }
 
