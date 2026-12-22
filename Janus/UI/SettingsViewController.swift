@@ -46,7 +46,7 @@ final class SettingsViewController: UITableViewController {
 
     private let engine: CaptureEngine
     private var groups: [Group] = []
-    private var observer: (any NSObjectProtocol)?
+    private var observers: [any NSObjectProtocol] = []
     private var isSliding = false
 
     init(engine: CaptureEngine) {
@@ -78,22 +78,21 @@ final class SettingsViewController: UITableViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reload()
-        guard observer == nil else { return }
-        observer = NotificationCenter.default.addObserver(
-            forName: SettingsStore.didChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.reload() }
+        guard observers.isEmpty else { return }
+        // The app becomes active again after the permissions were changed in the system settings.
+        observers = [SettingsStore.didChange, UIApplication.didBecomeActiveNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.reload() }
+            }
         }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if let observer {
+        for observer in observers {
             NotificationCenter.default.removeObserver(observer)
         }
-        observer = nil
+        observers = []
     }
 
     // MARK: Model
@@ -212,6 +211,7 @@ final class SettingsViewController: UITableViewController {
     private func reload() {
         // A reload would take the slider away from under the finger.
         guard !isSliding else { return }
+        engine.location?.switchOffIfDenied()
         rebuild()
         tableView.reloadData()
     }

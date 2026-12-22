@@ -188,7 +188,7 @@
 "settings.deleteFromPhotos" = "Auch aus Fotos löschen";
 "settings.deleteFromPhotos.footer" = "iOS fragt nach, bevor etwas aus Fotos gelöscht wird.";
 "settings.location" = "Standort speichern";
-"settings.location.footer" = "Neue Fotos und Videos merken sich, wo sie entstanden sind. Wer sie von dir bekommt, sieht das auch.";
+"settings.location.footer" = "Neue Fotos und Videos merken sich, wo sie entstanden sind. Wer sie von dir bekommt, sieht das auch. Frühere behalten ihren Ort, auch beim späteren Export.";
 "capture.exposure" = "Belichtung";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Belichtung schliessen";

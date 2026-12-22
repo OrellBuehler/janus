@@ -115,6 +115,13 @@ final class CaptureViewController: UIViewController {
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        // iOS shows a permission dialog only to an active app: location is asked for again then.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateViewfinder),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(leftForeground),
@@ -1031,7 +1038,7 @@ final class CaptureViewController: UIViewController {
     }
 
     /// Grid, level, location, hardware buttons and a running self-timer all depend on the picture being there.
-    private func updateViewfinder() {
+    @objc private func updateViewfinder() {
         let settings = SettingsStore.shared.settings
         captureButtons?.isEnabled = takesCaptureButtons
         if AppEnvironment.isUITest {

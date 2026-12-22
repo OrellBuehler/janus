@@ -188,7 +188,7 @@
 "settings.deleteFromPhotos" = "Also delete from Photos";
 "settings.deleteFromPhotos.footer" = "iOS asks before anything is deleted from Photos.";
 "settings.location" = "Save location";
-"settings.location.footer" = "New photos and videos keep where they were taken. Anyone you share them with can see it.";
+"settings.location.footer" = "New photos and videos keep where they were taken. Anyone you share them with can see it. Earlier ones keep their place, also when exported later.";
 "capture.exposure" = "Exposure";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Close exposure";

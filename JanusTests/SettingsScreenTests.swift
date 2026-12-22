@@ -82,6 +82,16 @@ final class SettingsScreenTests: XCTestCase {
         XCTAssertFalse(try locationSwitch(of: makeScreen(location: FixedLocation(isRefused: true))).isOn)
     }
 
+    func testARefusedPermissionSwitchesSavingOffForGood() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        SettingsStore.shared.settings = AppSettings(location: true)
+        let screen = try makeScreen(location: FixedLocation(isRefused: true))
+        screen.viewWillAppear(false)
+        screen.viewWillDisappear(false)
+        XCTAssertFalse(SettingsStore.shared.settings.location)
+    }
+
     /// A row of a section and the footer under that section.
     private func row(
         _ identifier: String,

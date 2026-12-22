@@ -12,6 +12,15 @@ protocol LocationProvider: AnyObject, Sendable {
     @MainActor func setRunning(_ running: Bool)
 }
 
+extension LocationProvider {
+    /// A refused permission switches the setting off: saving must not come back by itself once it is allowed again.
+    @MainActor func switchOffIfDenied(_ store: SettingsStore = .shared) {
+        guard isDenied, store.settings.location else { return }
+        store.update { $0.location = false }
+        Diagnostics.shared.log("location", "refused, setting switched off")
+    }
+}
+
 /// Core Location while the app is in use. Made on the main thread, so its delegate is called there.
 final class SystemLocation: NSObject, LocationProvider, @unchecked Sendable {
     private let lock = NSLock()
@@ -21,8 +30,10 @@ final class SystemLocation: NSObject, LocationProvider, @unchecked Sendable {
     private var isRunning = false
     private var isUpdating = false
     private var waiting: [CheckedContinuation<Bool, Never>] = []
+    private let store: SettingsStore
 
-    override init() {
+    init(store: SettingsStore = .shared) {
+        self.store = store
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
@@ -47,13 +58,16 @@ final class SystemLocation: NSObject, LocationProvider, @unchecked Sendable {
     }
 
     @MainActor func setRunning(_ running: Bool) {
-        guard running != isRunning else { return }
         isRunning = running
-        // "Allow once" ends with the app: the next time the cameras run, iOS is asked again.
-        if running, manager.authorizationStatus == .notDetermined {
+        askIfForgotten()
+        update()
+    }
+
+    /// "Allow once" ends some time after the app was left, so iOS is asked again while the cameras run.
+    private func askIfForgotten() {
+        if isRunning, manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
         }
-        update()
     }
 
     private var isAllowed: Bool {
@@ -76,10 +90,17 @@ final class SystemLocation: NSObject, LocationProvider, @unchecked Sendable {
 extension SystemLocation: CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_: CLLocationManager) {
         let allowed = isAllowed
-        if !allowed {
-            lock.withLock { stored = nil }
+        // What was found before can be more precise than what is allowed now.
+        lock.withLock { stored = nil }
+        if isUpdating {
+            // Starting again brings a new position at once.
+            manager.stopUpdatingLocation()
+            isUpdating = false
         }
         update()
+        askIfForgotten()
+        // The manager is made on the main thread, so it calls there.
+        MainActor.assumeIsolated { switchOffIfDenied(store) }
         guard manager.authorizationStatus != .notDetermined else { return }
         let accuracy = manager.accuracyAuthorization == .fullAccuracy ? "full" : "reduced"
         Diagnostics.shared.log("location", allowed ? "allowed, \(accuracy) accuracy" : "not allowed")
