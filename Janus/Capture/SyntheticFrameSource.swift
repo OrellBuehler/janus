@@ -188,6 +188,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var sidesAreSilent = false
     private let demo: DemoPictures?
     private let voices: Bool
+    /// A second. Composing and encoding more of them in software starves the simulator while a UI test drives it.
+    private let mostPictures: Int
     private let longSide: Int
     private let shortSide: Int
 
@@ -200,6 +202,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         self.demo = demo
         self.voices = voices
         hasAudio = audio
+        mostPictures = demo != nil ? DemoPictures.frameRate : AppEnvironment.isUITest ? 15 : .max
         longSide = demo == nil ? 640 : DemoPictures.longSide
         shortSide = demo == nil ? 360 : DemoPictures.shortSide
     }
@@ -341,7 +344,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             self.baseRate = running.candidate.pair.frameRate
             self.currentFrameRate = running.candidate.pair.frameRate
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            let rate = self.demo == nil ? running.candidate.pair.frameRate : DemoPictures.frameRate
+            let rate = min(running.candidate.pair.frameRate, self.mostPictures)
             timer.schedule(deadline: .now(), repeating: 1.0 / Double(rate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
