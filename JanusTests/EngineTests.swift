@@ -1159,7 +1159,8 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(sidecar.hasSideSounds)
     }
 
-    func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
+    /// Front and back sound with a swap in the middle, from pictures that arrive a third of a second late.
+    private func recordASwapWithLatePictures() throws -> URL {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, library) = try makeSoundEngine {
             $0.sound = .frontAndBack
@@ -1179,7 +1180,11 @@ final class EngineTests: XCTestCase {
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
         try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
-        let url = try XCTUnwrap(library.items().first?.files.first)
+        return try XCTUnwrap(library.items().first?.files.first)
+    }
+
+    func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
+        let url = try recordASwapWithLatePictures()
         let picture = try await firstFrontPicture(in: url)
         let seen = try XCTUnwrap(picture)
         let sound = try await TestSound.read(url)
