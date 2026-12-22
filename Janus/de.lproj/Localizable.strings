@@ -1,5 +1,7 @@
 "app.name" = "Janus";
 "common.cancel" = "Abbrechen";
+"common.on" = "Ein";
+"common.off" = "Aus";
 "capture.library" = "Bibliothek";
 "capture.photo" = "Foto aufnehmen";
 "capture.record" = "Aufnahme starten";
@@ -30,6 +32,7 @@
 "notice.noFormat" = "Für diese Einstellungen gibt es kein Kameraformat.";
 "permission.camera.denied" = "Der Kamerazugriff ist ausgeschaltet. Erlaube ihn für Janus in den Einstellungen, um aufzunehmen.";
 "permission.photos.denied" = "Janus braucht vollen Zugriff auf Fotos, um dort zu löschen. Erlaube ihn für Janus in den Einstellungen.";
+"permission.location.denied" = "Der Standortzugriff ist ausgeschaltet. Erlaube ihn für Janus in den Einstellungen, um den Aufnahmeort zu speichern.";
 "permission.openSettings" = "Einstellungen öffnen";
 "library.title" = "Bibliothek";
 "library.done" = "Fertig";
@@ -80,6 +83,9 @@
 "diagnostics.app" = "App";
 "diagnostics.multiCam" = "Multi-Cam unterstützt";
 "diagnostics.active" = "Aktives Format";
+"diagnostics.stabilization" = "Stabilisierung";
+"diagnostics.stabilization.off" = "aus";
+"diagnostics.stabilization.none" = "mit diesem Format nicht möglich";
 "diagnostics.yes" = "ja";
 "diagnostics.no" = "nein";
 "diagnostics.table" = "%1$@ %2$@";
@@ -128,6 +134,8 @@
 "settings.pipRoundness" = "Eckenrundung";
 "settings.pipFeather" = "Weicher Rand";
 "settings.pip.footer" = "Rundung und weicher Rand gelten auch für Aufnahmen, Fotos und Exporte.";
+"settings.followFace" = "Gesicht folgen";
+"settings.followFace.footer" = "Gesicht folgen hält das Gesicht im Bild, bis du den Ausschnitt von Hand verschiebst.";
 "capture.pipHandle" = "Kleines Bild skalieren";
 "capture.layout.pipSquare" = "Bild im Bild, quadratisch";
 "settings.videoQuality" = "Videoqualität";
@@ -140,6 +148,7 @@
 "capture.section.left" = "Linke Seite zeigen";
 "capture.section.right" = "Rechte Seite zeigen";
 "capture.section.done" = "Fertig";
+"capture.section.face" = "Gesicht folgen";
 "settings.saveMode.clean" = "Video ohne kleines Bild";
 "settings.saving.footer.same" = "Das Video ohne kleines Bild behält das ganze Kamerabild, damit du das kleine Bild später in der Bibliothek hinzufügen kannst.";
 "library.kind.video.clean" = "Video, ohne kleines Bild";
@@ -158,11 +167,19 @@
 "editor.reset" = "Original";
 "editor.reset.message" = "Zurück zum Layout der Aufnahme? Deine Änderungen gehen verloren.";
 "editor.reset.confirm" = "Layout der Aufnahme verwenden";
+"editor.sound" = "Ton";
+"editor.sound.follow" = "Folgt dem grossen Bild";
+"editor.sound.front" = "Vorne";
+"editor.sound.back" = "Hinten";
+"editor.sound.both" = "Beide gleich";
 "editor.export.video" = "Video exportieren";
 "editor.export.photo" = "Foto exportieren";
 "editor.exporting" = "Exportiere…";
 "editor.exported" = "Exportiert";
 "editor.failed" = "Der Export ist fehlgeschlagen. Versuche es noch einmal.";
+"editor.face.analysing" = "Gesichter werden gesucht… %ld %%";
+"editor.face.none" = "Kein Gesicht gefunden.";
+"editor.face.failed" = "Die Gesichtssuche hat nicht geklappt.";
 "editor.hint.video" = "Bild ziehen, zoomen oder antippen, auch beim Abspielen.";
 "editor.hint.marks" = "Eine Änderung gilt von einer Marke bis zur nächsten.";
 "editor.hint.playing" = "Deine Änderungen werden beim Abspielen aufgezeichnet.";
@@ -170,6 +187,8 @@
 "editor.hint.section" = "Ziehe oder zoome den Ausschnitt. Tippe zum Beenden.";
 "settings.deleteFromPhotos" = "Auch aus Fotos löschen";
 "settings.deleteFromPhotos.footer" = "iOS fragt nach, bevor etwas aus Fotos gelöscht wird.";
+"settings.location" = "Standort speichern";
+"settings.location.footer" = "Neue Fotos und Videos merken sich, wo sie entstanden sind. Wer sie von dir bekommt, sieht das auch. Frühere behalten ihren Ort, auch beim späteren Export.";
 "capture.exposure" = "Belichtung";
 "capture.exposure.unit" = "EV";
 "capture.exposure.close" = "Belichtung schliessen";
@@ -181,6 +200,9 @@
 "settings.section.cameras" = "Kameras";
 "settings.section.viewfinder" = "Sucher";
 "settings.video.footer" = "Die Zahlen gelten für eine Datei; bei zwei separaten Dateien kommt eine zweite dazu.";
+"settings.stabilization" = "Stabilisierung";
+"settings.stabilization.footer" = "Die Stabilisierung beruhigt Videos und macht den Bildausschnitt etwas kleiner.";
+"settings.stabilization.unavailable" = "Mit den aktuellen Kameras und diesem Format ist keine Stabilisierung möglich.";
 "settings.viewfinder.footer" = "Die Kamerasteuerung wirkt wie die Lautstärketasten. Mit der stromsparenden Vorschau startet eine Aufnahme einen Moment später, und nach zwei Minuten ohne Berührung pausieren die Kameras.";
 "settings.grid" = "Raster";
 "settings.level" = "Wasserwaage";
@@ -198,3 +220,13 @@
 "capture.level" = "Wasserwaage";
 "capture.level.level" = "Gerade";
 "capture.level.tilted" = "Schief";
+"settings.section.sound" = "Ton";
+"settings.sound" = "Mikrofon";
+"settings.sound.everything" = "Rundum";
+"settings.sound.frontAndBack" = "Vorne und hinten";
+"settings.sound.footer" = "Vorne und hinten: Der Ton folgt dem grossen Bild, bei zwei Dateien bekommt jede ihre Seite. Dafür braucht es Front- und Rückkamera.";
+"settings.sound.locked.single" = "Nicht mit nur einem Bild möglich.";
+"settings.sound.locked.second" = "Nur mit der Frontkamera als zweitem Bild.";
+"capture.zoom" = "Zoom";
+"capture.zoom.item" = "Zoom %@-fach";
+"capture.zoom.value" = "%@-fach";

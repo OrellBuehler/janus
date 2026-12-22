@@ -33,6 +33,8 @@ final class EditorVideo {
     private var seekTarget: CMTime?
     private var isSeeking = false
     private var endObserver: (any NSObjectProtocol)?
+    private var soundTracks: [CameraPosition: CMPersistentTrackID] = [:]
+    private var soundCurve: SoundCurve?
 
     init(sidecar: Sidecar, directory: URL, layoutAt: @escaping (Double) -> LayoutState) {
         self.sidecar = sidecar
@@ -64,6 +66,7 @@ final class EditorVideo {
 
         let item = AVPlayerItem(asset: composition.asset)
         item.videoComposition = composition.videoComposition
+        soundTracks = composition.soundTracks
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: sidecar.dynamicRange),
         ])
@@ -71,6 +74,7 @@ final class EditorVideo {
         self.output = output
         player.actionAtItemEnd = .pause
         player.replaceCurrentItem(with: item)
+        applySound()
         connectTap()
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -80,6 +84,18 @@ final class EditorVideo {
             Task { @MainActor [weak self] in self?.onChange?() }
         }
         seek(to: 0)
+    }
+
+    /// How loud front and back sound play over the time of the recording.
+    func setSound(_ curve: SoundCurve) {
+        guard curve != soundCurve else { return }
+        soundCurve = curve
+        applySound()
+    }
+
+    private func applySound() {
+        guard let soundCurve, !soundTracks.isEmpty else { return }
+        player.currentItem?.audioMix = EditorComposition.audioMix(soundCurve, tracks: soundTracks)
     }
 
     /// The compositor of the player exists once its item has a video composition; until it gets the store of
@@ -216,6 +232,8 @@ struct EditorComposition: @unchecked Sendable {
     var turns: [CameraPosition: Int] = [:]
     /// The aspects of the upright pictures.
     var aspects: [CameraPosition: Double] = [:]
+    /// Front and back sound; empty when a recording has one sound.
+    var soundTracks: [CameraPosition: CMPersistentTrackID] = [:]
     /// Where the pictures end: the sound of the file can run a little longer.
     let duration: Double
     let frameDuration: Double
@@ -237,6 +255,7 @@ struct EditorComposition: @unchecked Sendable {
         turns[.back] = back.turns
         aspects[.back] = back.aspect
         var frontTrack: AVMutableCompositionTrack?
+        var soundTracks: [CameraPosition: CMPersistentTrackID] = [:]
         if let frontAsset {
             guard let frontSource = try await frontAsset.loadTracks(withMediaType: .video).first else {
                 throw EditorError.noVideo
@@ -249,8 +268,16 @@ struct EditorComposition: @unchecked Sendable {
             turns[.front] = turns[.back]
             aspects[.front] = aspects[.back]
         }
-        if let audio = try await backAsset.loadTracks(withMediaType: .audio).first {
-            _ = try await insert(audio, into: composition, type: .audio)
+        // With one sound both files carry it: the back file's is played.
+        let sources: [(CameraPosition, AVURLAsset?)] = [(.back, backAsset), (.front, frontAsset)]
+        for (side, asset) in sources {
+            guard let asset, side == .back || sidecar.hasSideSounds,
+                  let audio = try await asset.loadTracks(withMediaType: .audio).first,
+                  let track = try await insert(audio, into: composition, type: .audio)
+            else { continue }
+            if sidecar.hasSideSounds {
+                soundTracks[side] = track.trackID
+            }
         }
         let duration = try await backSource.load(.timeRange).end.seconds
         let frameRate = max(sidecar.frameRate ?? 30, 1)
@@ -279,9 +306,33 @@ struct EditorComposition: @unchecked Sendable {
             frames: EditorFrames(backTrack: backTrack.trackID, frontTrack: frontTrack?.trackID),
             turns: turns,
             aspects: aspects,
+            soundTracks: soundTracks,
             duration: duration,
             frameDuration: 1 / Double(frameRate)
         )
+    }
+
+    /// The fades of the curve on the two sound tracks of the composition.
+    static func audioMix(_ curve: SoundCurve, tracks: [CameraPosition: CMPersistentTrackID]) -> AVAudioMix {
+        let rate = CMTimeScale(SoundBlock.sampleRate)
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = tracks.map { side, track -> AVAudioMixInputParameters in
+            let parameters = AVMutableAudioMixInputParameters()
+            parameters.trackID = track
+            parameters.setVolume(Float(curve.initial[side]), at: .zero)
+            for ramp in curve.ramps(for: side) {
+                let start = CMTime(seconds: ramp.start, preferredTimescale: rate)
+                let end = CMTime(seconds: ramp.end, preferredTimescale: rate)
+                guard end > start else { continue }
+                parameters.setVolumeRamp(
+                    fromStartVolume: Float(ramp.from),
+                    toEndVolume: Float(ramp.to),
+                    timeRange: CMTimeRange(start: start, end: end)
+                )
+            }
+            return parameters
+        }
+        return mix
     }
 
     private static func insert(

@@ -44,6 +44,28 @@ final class CaptureFlowTests: XCTestCase {
         return false
     }
 
+    /// Drags the settings until all of a control lies in the part of the table that shows. `isHittable` cannot be
+    /// asked on the way there: for a row below the screen it records a failure of its own.
+    private func scroll(to control: XCUIElement, in app: XCUIApplication) {
+        let table = app.tables["settings.table"]
+        XCTAssertTrue(table.waitForExistence(timeout: 10))
+        for _ in 0 ..< 16 {
+            // Below the navigation bar and above the home indicator.
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = min(table.frame.maxY, app.frame.maxY - 40)
+            let frame = control.exists ? control.frame : .zero
+            if !frame.isEmpty, frame.minY >= top, frame.maxY <= bottom {
+                return
+            }
+            let isBelow = frame.isEmpty || frame.maxY > bottom
+            // Short drags in the margin beside the rows, so that they move no switch or slider.
+            let from = table.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: isBelow ? 0.7 : 0.45))
+            let to = table.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: isBelow ? 0.45 : 0.7))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTFail("\(control) does not come into view")
+    }
+
     func testLaunchShowsTheActiveFormat() {
         let app = launch()
         let badge = app.staticTexts["capture.badge"]
@@ -161,12 +183,9 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertFalse(grid.exists)
         XCTAssertFalse(level.exists)
         app.buttons["capture.settings"].tap()
-        let table = app.tables["settings.table"]
         for identifier in ["settings.grid", "settings.level"] {
             let toggle = app.switches[identifier].firstMatch
-            for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
-                table.swipeUp()
-            }
+            scroll(to: toggle, in: app)
             toggle.tap()
         }
         app.buttons["settings.done"].tap()
@@ -247,6 +266,50 @@ final class CaptureFlowTests: XCTestCase {
             guard let pane = self.secondPane(value), let before else { return false }
             return pane.width > before.width + 0.05
         })
+    }
+
+    func testTheZoomPillZoomsAndARecordingKeepsItsLens() {
+        let app = launch(["-resolution", "hd720"])
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        app.buttons["capture.zoom.2"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "2x" })
+        app.buttons["capture.zoom.0.5"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "0.5x" })
+
+        let shutter = app.buttons["capture.shutter"]
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        // Only what the ultra-wide lens of the recording can do is left.
+        XCTAssertTrue(app.buttons["capture.zoom.0.5"].exists)
+        XCTAssertFalse(app.buttons["capture.zoom.1"].exists)
+        XCTAssertFalse(app.buttons["capture.zoom.5"].exists)
+        XCTAssertEqual(zoom.value as? String, "0.5x")
+
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        XCTAssertTrue(app.buttons["capture.zoom.5"].waitForExistence(timeout: 10))
+    }
+
+    func testAPinchOnTheLargePictureZoomsItsCameraAndCropsNothing() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        preview.pinch(withScale: 2, velocity: 1)
+        XCTAssertTrue(waitForValue(zoom) { $0 != "1x" })
+        XCTAssertTrue(waitForValue(preview) { $0.contains("back:0.000,0.000,1.000,1.000,1.00") })
+    }
+
+    func testOneCameraShownTwiceZoomsByCroppingTheLargePicture() {
+        let app = launch(["-second", "same"])
+        let preview = app.otherElements["capture.preview"]
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        XCTAssertFalse(app.buttons["capture.zoom.0.5"].exists)
+        app.buttons["capture.zoom.2"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "2x" })
+        XCTAssertTrue(waitForValue(preview) { $0.contains("back:0.000,0.000,1.000,1.000,2.00") })
     }
 
     func testTheSameCameraShownTwiceCanHaveAHorizontalPiP() {
@@ -389,12 +452,75 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
     }
 
+    func testAStabilizedRecordingIsSaved() {
+        let app = launch(["-resolution", "hd720"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("720p") })
+        app.buttons["capture.settings"].tap()
+        XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
+        let toggle = app.switches["settings.stabilization"].firstMatch
+        for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
+            app.tables["settings.table"].swipeUp()
+        }
+        XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
+        toggle.tap()
+        XCTAssertTrue(waitForValue(toggle) { $0 == "1" })
+        app.buttons["settings.done"].tap()
+
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isHittable && shutter.isEnabled })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        let notice = app.descendants(matching: .any)["capture.notice"].firstMatch
+        XCTAssertTrue(waitForLabel(notice) { $0.contains("Saved") })
+    }
+
+    private func locationSwitch(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["capture.settings"].tap()
+        XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 10))
+        let toggle = app.switches["settings.location"].firstMatch
+        for _ in 0 ..< 8 where !(toggle.exists && toggle.isHittable) {
+            app.tables["settings.table"].swipeUp()
+        }
+        XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
+        return toggle
+    }
+
+    func testSavingTheLocationStaysSwitchedOn() {
+        let app = launch()
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let toggle = locationSwitch(in: app)
+        toggle.tap()
+        XCTAssertTrue(waitForValue(toggle) { $0 == "1" })
+        app.buttons["settings.done"].tap()
+
+        let photo = app.buttons["capture.photo"]
+        XCTAssertTrue(waitForValue(app.buttons["capture.shutter"]) { _ in photo.isHittable && photo.isEnabled })
+        photo.tap()
+        let notice = app.descendants(matching: .any)["capture.notice"].firstMatch
+        XCTAssertTrue(waitForLabel(notice, timeout: 30) { $0.contains("Photo saved") })
+    }
+
+    func testARefusedLocationSwitchesTheSettingBackOff() {
+        let app = launch(["-location", "denied"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        let toggle = locationSwitch(in: app)
+        toggle.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        XCTAssertTrue(alert.buttons["Open Settings"].exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(waitForValue(toggle) { $0 == "0" })
+    }
+
     func testTheQualitySliderMovesInSteps() {
         let app = launch()
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
         app.buttons["capture.settings"].tap()
         let slider = app.sliders["settings.videoQuality"].firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 10))
+        scroll(to: slider, in: app)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '6 Mbit/s'")).firstMatch.exists)
         slider.adjust(toNormalizedSliderPosition: 1)
         let highest = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '12 Mbit/s'")).firstMatch
@@ -433,6 +559,66 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["editor.share"].isHittable)
         // Exporting takes no room from the picture.
         XCTAssertEqual(canvas.frame.height, height, accuracy: 2)
+    }
+
+    func testFrontAndBackSoundIsSwitchedOnInTheSettings() {
+        // The argument gives the simulator a microphone and leaves the sound as it comes.
+        let app = launch(["-resolution", "hd720", "-saveMode", "twoFiles", "-sound", "everything"])
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isEnabled })
+        app.buttons["capture.settings"].tap()
+        let microphone = app.buttons["settings.sound.menu"].firstMatch
+        scroll(to: microphone, in: app)
+        XCTAssertTrue(waitForValue(microphone) { $0 == "Everything around" })
+        microphone.tap()
+        app.buttons["Front and back"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(microphone) { $0 == "Front and back" })
+        app.buttons["settings.done"].tap()
+
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isHittable && shutter.isEnabled })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        // The editor offers the tool only for a recording with front and back sound.
+        XCTAssertTrue(app.buttons["editor.sound"].waitForExistence(timeout: 10))
+    }
+
+    func testTheEditorKeepsTheChosenSound() {
+        let app = launch(["-saveMode", "twoFiles", "-sound", "frontAndBack"])
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+
+        app.buttons["capture.library"].tap()
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let sound = app.buttons["editor.sound"]
+        XCTAssertTrue(sound.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(sound) { $0 == "Follows the large picture" })
+        sound.tap()
+        let front = app.buttons["editor.sound.front"]
+        XCTAssertTrue(front.waitForExistence(timeout: 10))
+        front.tap()
+        XCTAssertTrue(waitForValue(sound) { $0 == "Front" })
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(waitForValue(sound) { $0 == "Front" })
+        app.buttons["editor.export"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["editor.status"], timeout: 60) { $0 == "Exported" })
     }
 
     func testTwoFilePhotoIsEditedAndExported() {

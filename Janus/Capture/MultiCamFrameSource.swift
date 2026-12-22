@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import ImageIO
 import JanusKit
 import QuartzCore
 
@@ -59,12 +60,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private let lensDescriptors: [SecondSource: [FormatDescriptor]]
     /// The device sets the system allows in one multi-cam session, as unique IDs.
     private let multiCamSets: [Set<String>]
+    /// What each back lens shows relative to the wide one.
+    private let lensFactors: [Lens: Double]
     private let microphone = AVCaptureDevice.default(for: .audio)
 
     private var session: AVCaptureSession?
     private var sessionMode: CaptureMode?
     private var sessionCamera: CameraPosition?
     private var sessionSecond = SecondSource.front
+    private var sessionLens = Lens.wide
     private var sessionDevices: [AVCaptureDevice] = []
     private var outputs: [CameraPosition: AVCaptureVideoDataOutput] = [:]
     private var inputs: [CameraPosition: AVCaptureDeviceInput] = [:]
@@ -79,14 +83,24 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var photoDelegates: [UUID: [PhotoDelegate]] = [:]
     private var photoReady = false
     private var activeRate = 0
+    /// Session queue only: when the session was last started, and since when a photo is held for the cameras after it.
+    private var startedAt: CFTimeInterval = 0
+    private var photoHeldSince: CFTimeInterval?
     /// Session queue only: what earlier tries found out, and the format the session runs now.
     private var known = CapabilityCache.loadFormats() ?? KnownFormats()
     private var appliedKey: FormatKey?
     /// Frames of the old format can still arrive right after a switch on the running session: behind `stateLock`.
     private var settling: Settling?
+    /// The timebase of the sample buffers of the running session: behind `stateLock`.
+    private var clock: CMClock?
     /// What each camera should run, and whether the session queue has yet to look at it: behind `stateLock`.
     private var wantedExposures: [CameraPosition: CameraExposure] = [:]
     private var exposuresPending = false
+    /// The device zoom of each camera, whether it glides there, and whether the session queue has yet to look at it:
+    /// behind `stateLock`.
+    private var wantedZoom: [CameraPosition: Double] = [:]
+    private var zoomRamps = false
+    private var zoomPending = false
     /// Session queue only, by device: what was set last, forgotten with each format change; the tap the camera
     /// has focused for, until it has its defaults back; what it is locked at; and the locks that wait for it.
     private var appliedExposures: [String: CameraExposure] = [:]
@@ -98,10 +112,16 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var torchControl = TorchControl()
     private var torchState = TorchState.absent
     private var torchObservers: [NSKeyValueObservation] = []
-    private var audioOutput: AVCaptureAudioDataOutput?
-    private var audioConnection: AVCaptureConnection?
-    /// Session queue only.
+    /// Session queue only: the microphone, the audio outputs on the session, and whether those are one for the
+    /// back and one for the front.
+    private var microphoneInput: AVCaptureDeviceInput?
+    private var audioPaths: [AudioPath] = []
+    private var isAudioSplit = false
     private var audioWanted = false
+    /// Behind `stateLock`: the audio outputs on the session with the way each faces, nil for the one all around, and
+    /// whether the microphone has a front and a back one.
+    private var outputSides: [ObjectIdentifier: CameraPosition?] = [:]
+    private var sidePorts = false
     private var observers: [NSObjectProtocol] = []
     private var pressureObservers: [NSKeyValueObservation] = []
     private var rotationObservers: [NSKeyValueObservation] = []
@@ -142,6 +162,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         self.lenses = lenses
         self.lensDescriptors = lensDescriptors
         multiCamSets = discovery.supportedMultiCamDeviceSets.map { Set($0.map(\.uniqueID)) }
+        lensFactors = Self.virtualLensFactors()
         super.init()
         DispatchQueue.main.async { self.observeRotation() }
     }
@@ -150,12 +171,36 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         microphone != nil && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
 
+    /// Asked before the first sound is switched on, when the route may still list no input: only another microphone
+    /// speaks against the two. A wrong guess ends in the fallback of the recording.
+    var hasSideSounds: Bool {
+        guard hasAudio, stateLock.withLock({ sidePorts }) else { return false }
+        return !hasExternalMicrophone
+    }
+
+    /// AirPods, a headset or a USB microphone: those have no front and back.
+    private var hasExternalMicrophone: Bool {
+        AVAudioSession.sharedInstance().currentRoute.inputs.contains { $0.portType != .builtInMic }
+    }
+
     var orientation: SourceOrientation {
         orientationLock.withLock { currentOrientation }
     }
 
+    var now: CMTime {
+        CMClockGetTime(stateLock.withLock { clock } ?? CMClockGetHostTimeClock())
+    }
+
     func formats(for camera: CameraPosition) -> [FormatDescriptor] {
         descriptors[camera] ?? []
+    }
+
+    func formats(lens: Lens) -> [FormatDescriptor] {
+        switch lens {
+        case .wide: descriptors[.back] ?? []
+        case .ultraWide: lensDescriptors[.ultraWide] ?? []
+        case .telephoto: lensDescriptors[.telephoto] ?? []
+        }
     }
 
     func secondFormats(_ second: SecondSource) -> [FormatDescriptor] {
@@ -179,10 +224,76 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// The device behind a slot: the second slot is the front camera or one of the back lenses.
+    /// The device behind a slot: the first slot is the back lens in use, the second the front camera or another back
+    /// lens.
     private func captureDevice(_ camera: CameraPosition, second: SecondSource) -> AVCaptureDevice? {
-        guard camera == .front else { return devices[.back] }
+        guard camera == .front else { return backDevice(sessionLens) }
         return second == .front ? devices[.front] : lenses[second]
+    }
+
+    private func backDevice(_ lens: Lens) -> AVCaptureDevice? {
+        switch lens {
+        case .wide: devices[.back]
+        case .ultraWide: lenses[.ultraWide]
+        case .telephoto: lenses[.telephoto]
+        }
+    }
+
+    // MARK: Lenses
+
+    /// The phone's virtual cameras know at which zoom factor each of their lenses takes over. They are only asked:
+    /// the sessions run the lenses themselves.
+    private static func virtualLensFactors() -> [Lens: Double] {
+        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera]
+        for type in types {
+            guard let device = AVCaptureDevice.default(type, for: .video, position: .back) else { continue }
+            let lenses: [Lens] = device.constituentDevices.compactMap { constituent in
+                switch constituent.deviceType {
+                case .builtInUltraWideCamera: .ultraWide
+                case .builtInWideAngleCamera: .wide
+                case .builtInTelephotoCamera: .telephoto
+                default: nil
+                }
+            }
+            let switchOvers = device.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue)
+            let factors = ZoomPolicy.lensFactors(of: lenses, switchOvers: switchOvers)
+            let text = factors.sorted { $0.value < $1.value }.map { "\($0.key.rawValue) \($0.value)" }
+            Diagnostics.shared.log("zoom", "lenses \(text.joined(separator: ", ")) (\(device.localizedName))")
+            return factors
+        }
+        return [.wide: 1]
+    }
+
+    func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        let second = mode == .dual ? second : .front
+        if slot == .front {
+            if let lens = second.lens {
+                guard let factor = lensFactors[lens], let device = lenses[second] else { return [] }
+                return [option(lens, factor: factor, device: device)]
+            }
+            return devices[.front].map { [option(.wide, factor: 1, device: $0)] } ?? []
+        }
+        return Lens.allCases.compactMap { lens in
+            guard let device = backDevice(lens), let factor = lensFactors[lens] else { return nil }
+            guard lens == .wide || canRun(lens, mode: mode, second: second) else { return nil }
+            return option(lens, factor: factor, device: device)
+        }
+    }
+
+    /// Another lens in the main picture: not the one of the second picture, and only where the system runs the two
+    /// together.
+    private func canRun(_ lens: Lens, mode: CaptureMode, second: SecondSource) -> Bool {
+        guard mode == .dual else { return true }
+        guard second != .same, second.lens != lens, let device = backDevice(lens),
+              let other = second == .front ? devices[.front] : lenses[second]
+        else { return false }
+        let ids: Set<String> = [device.uniqueID, other.uniqueID]
+        return multiCamSets.contains { ids.isSubset(of: $0) }
+    }
+
+    private func option(_ lens: Lens, factor: Double, device: AVCaptureDevice) -> LensOption {
+        let highest = device.formats.map { Double($0.videoMaxZoomFactor) }.max() ?? 1
+        return LensOption(lens: lens, factor: factor, zoom: 1 ... max(1, highest))
     }
 
     // MARK: Rotation
@@ -223,12 +334,20 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     // MARK: Session
 
-    private func buildSession(mode: CaptureMode, camera: CameraPosition, second: SecondSource) -> AVCaptureSession? {
+    private func buildSession(
+        mode: CaptureMode,
+        camera: CameraPosition,
+        second: SecondSource,
+        lens: Lens = .wide
+    ) -> AVCaptureSession? {
         let second = mode == .dual ? second : .front
-        if let session, sessionMode == mode, mode == .dual ? sessionSecond == second : sessionCamera == camera {
+        if let session, sessionMode == mode, mode == .dual ? sessionSecond == second : sessionCamera == camera,
+           sessionLens == lens
+        {
             return session
         }
         teardown()
+        sessionLens = lens
         let session: AVCaptureSession = mode == .dual ? AVCaptureMultiCamSession() : AVCaptureSession()
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -280,24 +399,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
            session.canAddInput(input)
         {
             session.addInputWithNoConnections(input)
-            let output = AVCaptureAudioDataOutput()
-            output.setSampleBufferDelegate(self, queue: outputQueue)
-            let port = input.ports(
-                for: .audio,
-                sourceDeviceType: microphone.deviceType,
-                sourceDevicePosition: .unspecified
-            ).first
-                ?? input.ports.first { $0.mediaType == .audio }
-            if let port, session.canAddOutput(output) {
-                session.addOutputWithNoConnections(output)
-                let connection = AVCaptureConnection(inputPorts: [port], output: output)
-                if session.canAddConnection(connection) {
-                    session.addConnection(connection)
-                    connection.isEnabled = audioWanted
-                    audioConnection = connection
-                    audioOutput = output
-                }
+            microphoneInput = input
+            if mode == .dual {
+                findSidePorts(of: input)
             }
+            wireAudio(session, split: false)
         }
 
         self.session = session
@@ -310,6 +416,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     private func teardown() {
+        // The light belongs to the lens that leaves; the next one is asked for it again.
+        if let device = backDevice(sessionLens), device.hasTorch, device.torchMode != .off,
+           (try? device.lockForConfiguration()) != nil
+        {
+            device.torchMode = .off
+            device.unlockForConfiguration()
+        }
         session?.stopRunning()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
@@ -330,8 +443,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         activeRate = 0
         appliedKey = nil
         stateLock.withLock { photoReady = false }
-        audioOutput = nil
-        audioConnection = nil
+        microphoneInput = nil
+        audioPaths = []
+        isAudioSplit = false
+        stateLock.withLock {
+            outputSides = [:]
+            sidePorts = false
+        }
         session = nil
         sessionMode = nil
         sessionCamera = nil
@@ -376,13 +494,24 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             self?.sessionQueue.async { self?.appliedKey = nil }
             queue.async { self?.sink?.receive(.failed(text)) }
         })
-        if let torch = devices[.back], torch.hasTorch, sessionDevices.contains(torch) {
+        if let torch = backDevice(sessionLens), torch.hasTorch, sessionDevices.contains(torch) {
             // A hot phone takes the light away.
             torchObservers.append(torch.observe(\.isTorchAvailable) { [weak self] _, _ in
                 guard let self else { return }
                 sessionQueue.async { self.applyTorch() }
             })
         }
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            let inputs = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue)
+            Diagnostics.shared.log("sound", "route changed to \(inputs)")
+            guard let self else { return }
+            guard hasExternalMicrophone else { return }
+            queue.async { self.sink?.receive(.externalMicrophone) }
+        })
         for device in sessionDevices {
             observers.append(center.addObserver(
                 forName: AVCaptureDevice.subjectAreaDidChangeNotification,
@@ -409,7 +538,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    private func set(_ pair: FormatPair, on session: AVCaptureSession) -> Bool {
+    private func set(
+        _ pair: FormatPair,
+        on session: AVCaptureSession,
+        stabilizing: Set<CameraPosition> = []
+    ) -> Bool {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         for camera in CameraPosition.allCases {
@@ -432,8 +565,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             if device.activeFormat.supportedColorSpaces.contains(colorSpace) {
                 device.activeColorSpace = colorSpace
             }
+            // With the format, so that no picture of it shows without the zoom.
+            let zoom = stateLock.withLock { wantedZoom[camera] ?? 1 }
+            device.videoZoomFactor = max(1, min(CGFloat(zoom), device.activeFormat.videoMaxZoomFactor))
             device.unlockForConfiguration()
             appliedExposures[device.uniqueID] = nil
+            // The connection keeps what was asked for the format before: say it for every format.
+            if let connection = videoConnections[camera], connection.isVideoStabilizationSupported {
+                connection.preferredVideoStabilizationMode = stabilizing.contains(camera) ? .standard : .off
+            }
             let pixelFormat = PixelBuffers.pixelFormat(for: pair.range)
             if let output = outputs[camera], output.availableVideoPixelFormatTypes.contains(pixelFormat) {
                 output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
@@ -443,6 +583,129 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         activeRate = pair.frameRate
         return true
+    }
+
+    private func hasStandardStabilization(_ camera: CameraPosition, _ descriptor: FormatDescriptor) -> Bool {
+        guard let device = captureDevice(camera, second: sessionSecond),
+              device.formats.indices.contains(descriptor.index)
+        else { return false }
+        return device.formats[descriptor.index].isVideoStabilizationModeSupported(.standard)
+    }
+
+    /// The cameras whose connection took the stabilization that was asked for with the running format.
+    private var stabilizedConnections: Set<CameraPosition> {
+        Set(videoConnections.filter {
+            $0.value.isVideoStabilizationSupported && $0.value.preferredVideoStabilizationMode == .standard
+        }.keys)
+    }
+
+    /// What a recording of this format would be stabilized with, before the budget has its say.
+    private func stabilizable(_ candidate: Candidate, _ request: SourceRequest) -> Set<CameraPosition> {
+        StabilizationPolicy.cameras(
+            wanted: request.stabilizes(candidate),
+            pair: candidate.pair,
+            supports: hasStandardStabilization
+        )
+    }
+
+    private func logStabilization(_ session: AVCaptureSession) {
+        let cost = cost(of: session).map { String(format: "%.2f", $0) } ?? "-"
+        for camera in CameraPosition.allCases {
+            guard let connection = videoConnections[camera] else { continue }
+            func name(_ mode: AVCaptureVideoStabilizationMode) -> String {
+                switch mode {
+                case .off: "off"
+                case .standard: "standard"
+                default: "mode \(mode.rawValue)"
+                }
+            }
+            Diagnostics.shared.log(
+                "stabilization",
+                "\(camera.rawValue) asked \(name(connection.preferredVideoStabilizationMode)) "
+                    + "active \(name(connection.activeVideoStabilizationMode)) "
+                    + "supported \(connection.isVideoStabilizationSupported) cost \(cost)"
+            )
+        }
+    }
+
+    // MARK: Sound
+
+    private func audioPort(
+        _ position: AVCaptureDevice.Position,
+        of input: AVCaptureDeviceInput
+    ) -> AVCaptureInput.Port? {
+        input.ports(for: .audio, sourceDeviceType: input.device.deviceType, sourceDevicePosition: position).first
+    }
+
+    /// The front and back beams are ports of the microphone that only a multi-cam session offers.
+    private func findSidePorts(of input: AVCaptureDeviceInput) {
+        let back = audioPort(.back, of: input) != nil
+        let front = audioPort(.front, of: input) != nil
+        stateLock.withLock { sidePorts = back && front }
+        let all = input.ports.count(where: { $0.mediaType == .audio })
+        Diagnostics.shared.log(
+            "sound",
+            "\(input.device.localizedName): \(all) audio port(s) listed, back \(back), front \(front)"
+        )
+    }
+
+    /// One output for the microphone all around, or one for its back and one for its front beam. Without both of
+    /// those the sound stays all around.
+    private func wireAudio(_ session: AVCaptureSession, split: Bool) {
+        guard let input = microphoneInput else { return }
+        let split = split && hasSideSounds
+        guard split != isAudioSplit || audioPaths.isEmpty else { return }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        removeAudio(from: session)
+        if split {
+            var sides: [ObjectIdentifier: CameraPosition?] = [:]
+            for camera in CameraPosition.allCases {
+                let port = audioPort(camera == .back ? .back : .front, of: input)
+                guard let path = addAudio(from: port, to: session) else { break }
+                audioPaths.append(path)
+                sides[ObjectIdentifier(path.output)] = camera
+            }
+            if audioPaths.count == CameraPosition.allCases.count {
+                isAudioSplit = true
+                stateLock.withLock { outputSides = sides }
+                Diagnostics.shared.log("sound", "microphone wired for front and back")
+                return
+            }
+            Diagnostics.shared.log("sound", "front and back connections refused, \(audioPaths.count) added")
+            removeAudio(from: session)
+            stateLock.withLock { sidePorts = false }
+        }
+        let port = audioPort(.unspecified, of: input) ?? input.ports.first { $0.mediaType == .audio }
+        if let path = addAudio(from: port, to: session) {
+            audioPaths = [path]
+            stateLock.withLock { outputSides = [ObjectIdentifier(path.output): nil] }
+        }
+    }
+
+    private func addAudio(from port: AVCaptureInput.Port?, to session: AVCaptureSession) -> AudioPath? {
+        let output = AVCaptureAudioDataOutput()
+        output.setSampleBufferDelegate(self, queue: outputQueue)
+        guard let port, session.canAddOutput(output) else { return nil }
+        session.addOutputWithNoConnections(output)
+        let connection = AVCaptureConnection(inputPorts: [port], output: output)
+        guard session.canAddConnection(connection) else {
+            session.removeOutput(output)
+            return nil
+        }
+        session.addConnection(connection)
+        connection.isEnabled = audioWanted
+        return AudioPath(output: output, connection: connection)
+    }
+
+    private func removeAudio(from session: AVCaptureSession) {
+        for path in audioPaths {
+            session.removeConnection(path.connection)
+            session.removeOutput(path.output)
+        }
+        audioPaths = []
+        isAudioSplit = false
+        stateLock.withLock { outputSides = [:] }
     }
 
     // MARK: Photo outputs
@@ -535,9 +798,16 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     func capturePhotos(
         of cameras: [CameraPosition],
         turns: [CameraPosition: Int],
+        position: Position?,
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     ) {
         sessionQueue.async {
+            guard !self.holdsPhoto() else {
+                self.sessionQueue.asyncAfter(deadline: .now() + 0.05) {
+                    self.capturePhotos(of: cameras, turns: turns, position: position, completion: completion)
+                }
+                return
+            }
             let queue = self.outputQueue
             guard let session = self.session, session.isRunning, !cameras.isEmpty else {
                 queue.async { completion(.unsupported) }
@@ -557,6 +827,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 path.connection.videoRotationAngle = angle
                 let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
                 settings.flashMode = .off
+                if let position {
+                    settings.metadata[kCGImagePropertyGPSDictionary as String] = position.gpsProperties
+                }
                 let size = path.output.maxPhotoDimensions
                 if size.width > 0, size.height > 0 {
                     settings.maxPhotoDimensions = size
@@ -586,6 +859,27 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             self.sessionQueue.asyncAfter(deadline: .now() + 30) { self.photoDelegates[id] = nil }
         }
+    }
+
+    /// Right after the cameras start, after a lens change say, exposure, white balance and focus are still on their
+    /// way: a photo asked for then is held until they are there, for a second at most. Session queue.
+    private func holdsPhoto() -> Bool {
+        let now = CACurrentMediaTime()
+        let running = now - startedAt
+        let isAdjusting = inputs.values.contains { input in
+            let device = input.device
+            return device.isAdjustingExposure || device.isAdjustingWhiteBalance || device.isAdjustingFocus
+        }
+        if running < 1, running < 0.5 || isAdjusting {
+            photoHeldSince = photoHeldSince ?? now
+            return true
+        }
+        if let since = photoHeldSince {
+            photoHeldSince = nil
+            let way = isAdjusting ? ", not settled" : ""
+            Diagnostics.shared.log("zoom", String(format: "photo held %.2f s for the cameras", now - since) + way)
+        }
+        return false
     }
 
     // MARK: Frame rate
@@ -635,7 +929,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// Brings the one light of the phone in line with what is wanted and says how it stands. It is a property of the
     /// back camera, not of the session: it also has to go off when that camera is no longer in use. Session queue.
     private func applyTorch() {
-        guard let device = devices[.back], device.hasTorch else {
+        guard let device = backDevice(sessionLens), device.hasTorch else {
             report(torch: torchControl.update(hasTorch: false, isInUse: false, isRunning: false, isAvailable: false))
             return
         }
@@ -672,6 +966,52 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             Diagnostics.shared.log("torch", "\(torch)")
         }
         outputQueue.async { self.sink?.receive(.torch(torch)) }
+    }
+
+    // MARK: Zoom
+
+    /// A pinch asks for a new value with every movement: the session queue takes the latest.
+    func setZoom(_ factors: [CameraPosition: Double], ramps: Bool) {
+        let isWaiting = stateLock.withLock {
+            let isWaiting = zoomPending
+            wantedZoom = factors
+            zoomRamps = ramps
+            zoomPending = true
+            return isWaiting
+        }
+        guard !isWaiting else { return }
+        sessionQueue.async { self.applyZoom() }
+    }
+
+    private func applyZoom() {
+        let (wanted, ramps) = stateLock.withLock {
+            zoomPending = false
+            return (wantedZoom, zoomRamps)
+        }
+        for (camera, input) in inputs {
+            let device = input.device
+            // Outside of what the format takes the device raises an exception.
+            let limits = zoomLimits(of: device)
+            let factor = CGFloat(max(limits.lowerBound, min(wanted[camera] ?? 1, limits.upperBound)))
+            guard factor != device.videoZoomFactor || device.isRampingVideoZoom else { continue }
+            guard (try? device.lockForConfiguration()) != nil else {
+                Diagnostics.shared.log("zoom", "\(device.localizedName) is locked")
+                continue
+            }
+            if ramps, session?.isRunning == true {
+                device.ramp(toVideoZoomFactor: factor, withRate: 8)
+            } else {
+                device.cancelVideoZoomRamp()
+                device.videoZoomFactor = factor
+            }
+            device.unlockForConfiguration()
+        }
+    }
+
+    private func zoomLimits(of device: AVCaptureDevice) -> ClosedRange<Double> {
+        let lowest = Double(device.minAvailableVideoZoomFactor)
+        let highest = Double(min(device.maxAvailableVideoZoomFactor, device.activeFormat.videoMaxZoomFactor))
+        return lowest ... max(lowest, highest)
     }
 
     // MARK: Exposure
@@ -858,6 +1198,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             text += " maxRate \(Int(format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0))"
             text += " hdr \(device.isVideoHDREnabled) color \(device.activeColorSpace.rawValue)"
             text += " stabilization \(stabilization) bestPhoto \(format.isHighestPhotoQualitySupported)"
+            let limits = zoomLimits(of: device)
+            text += " zoom \(device.videoZoomFactor) of \(limits.lowerBound) to \(limits.upperBound)"
             text += " photoSizes \(photos)"
             Diagnostics.shared.log("state", text)
             let binned = device.formats.filter { $0.isVideoBinned && $0.isMultiCamSupported }.map { format in
@@ -892,10 +1234,18 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         Diagnostics.shared.log("cost", "\(label) hardware \(hardwareText) pressure \(pressureText)")
     }
 
-    func setAudioEnabled(_ enabled: Bool) {
+    func setAudio(_ sound: SoundSource?) {
         sessionQueue.async {
-            self.audioWanted = enabled
-            self.audioConnection?.isEnabled = enabled
+            self.audioWanted = sound != nil
+            if let sound, let session = self.session {
+                // The session was wired for it in advance; only a route that changed since makes this do anything.
+                self.wireAudio(session, split: sound == .frontAndBack)
+                let inputs = AVAudioSession.sharedInstance().currentRoute.inputs
+                Diagnostics.shared.log("sound", "route \(inputs.map(\.portType.rawValue))")
+            }
+            for path in self.audioPaths {
+                path.connection.isEnabled = self.audioWanted
+            }
         }
     }
 
@@ -965,66 +1315,84 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// The first candidate whose pair the session accepts within the hardware and pressure budget.
+    /// The first candidate whose pair the session accepts within the hardware and pressure budget, and the cameras
+    /// it stabilizes. `like` is that of the recording's format: a preview is only taken with exactly the same.
     private func firstUsable(
         _ candidates: [Candidate],
         on session: AVCaptureSession,
-        request: SourceRequest
-    ) -> CapabilityEntry? {
-        for candidate in candidates {
-            // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
-            detachPhotoOutputs(from: session, reason: nil)
-            guard set(candidate.pair, on: session) else { continue }
-            let bare = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) without photo outputs"
-            logCost(bare, hardware: self.cost(of: session), pressure: pressureCost(of: session))
-            attachPhotoOutputs(to: session)
-            configurePhotoDimensions(limit: request.photoPixelLimit)
-            var cost = cost(of: session)
-            var pressure = pressureCost(of: session)
-            let standard = PhotoResolution.mp12.pixelLimit
-            var limit = request.photoPixelLimit
-            if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1,
-               request.photoPixelLimit.map({ $0 > (standard ?? 0) }) ?? true
-            {
-                // Larger photos than the cameras can spare: back to the standard size before giving them up.
-                logCost("apply with large photos", hardware: cost, pressure: pressure)
-                limit = standard
-                configurePhotoDimensions(limit: standard)
-                cost = self.cost(of: session)
-                pressure = pressureCost(of: session)
+        request: SourceRequest,
+        like: Set<CameraPosition>? = nil
+    ) -> (entry: CapabilityEntry, stabilized: Set<CameraPosition>)? {
+        formats: for candidate in candidates {
+            let asked = like ?? stabilizable(candidate, request)
+            let key = key(candidate, request, stabilizing: asked)
+            for stabilizing in StabilizationPolicy.attempts(asked) {
+                // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
+                detachPhotoOutputs(from: session, reason: nil)
+                guard set(candidate.pair, on: session, stabilizing: stabilizing) else { continue formats }
+                let bare = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label) without photo outputs"
+                logCost(bare, hardware: self.cost(of: session), pressure: pressureCost(of: session))
+                attachPhotoOutputs(to: session)
+                configurePhotoDimensions(limit: request.photoPixelLimit)
+                var cost = cost(of: session)
+                var pressure = pressureCost(of: session)
+                let standard = PhotoResolution.mp12.pixelLimit
+                var limit = request.photoPixelLimit
+                if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1,
+                   request.photoPixelLimit.map({ $0 > (standard ?? 0) }) ?? true
+                {
+                    // Larger photos than the cameras can spare: back to the standard size before giving them up.
+                    logCost("apply with large photos", hardware: cost, pressure: pressure)
+                    limit = standard
+                    configurePhotoDimensions(limit: standard)
+                    cost = self.cost(of: session)
+                    pressure = pressureCost(of: session)
+                }
+                if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1 {
+                    // The photo outputs must not cost a format: it runs without them and photos use the frame grab.
+                    logCost("apply with photo outputs", hardware: cost, pressure: pressure)
+                    detachPhotoOutputs(from: session, reason: "cost")
+                    cost = self.cost(of: session)
+                    pressure = pressureCost(of: session)
+                }
+                let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
+                let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
+                logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
+                guard (cost ?? 0) <= 1, (pressure ?? 0) <= 1 else {
+                    if !stabilizing.isEmpty {
+                        Diagnostics.shared.log("stabilization", "\(candidate.rung.label) does not fit with it")
+                    }
+                    continue
+                }
+                known[key] = FormatVerdict(
+                    usable: true,
+                    hardwareCost: cost,
+                    photoOutputs: !photoOutputs.isEmpty,
+                    photoPixelLimit: limit,
+                    stabilized: asked.isEmpty ? nil : stabilizedConnections
+                )
+                guard like == nil || stabilizedConnections == like else { continue formats }
+                appliedKey = key
+                return (entry(candidate, cost: cost, request: request), stabilizedConnections)
             }
-            if !photoOutputs.isEmpty, (cost ?? 0) > 1 || (pressure ?? 0) > 1 {
-                // The photo outputs must not cost a format: it runs without them and photos use the frame grab.
-                logCost("apply with photo outputs", hardware: cost, pressure: pressure)
-                detachPhotoOutputs(from: session, reason: "cost")
-                cost = self.cost(of: session)
-                pressure = pressureCost(of: session)
-            }
-            let key = key(candidate, request)
-            let accepted = (cost ?? 0) <= 1 && (pressure ?? 0) <= 1
-            known[key] = accepted ? FormatVerdict(
-                usable: true,
-                hardwareCost: cost,
-                photoOutputs: !photoOutputs.isEmpty,
-                photoPixelLimit: limit
-            ) : .rejected
-            let front = candidate.pair.front.map { "\($0.width)x\($0.height)" } ?? "-"
-            let label = "apply \(candidate.pair.range.rawValue) \(candidate.rung.label)"
-            logCost("\(label) \(request.second.rawValue) \(front)", hardware: cost, pressure: pressure)
-            guard accepted else { continue }
-            appliedKey = key
-            return entry(candidate, cost: cost, request: request)
+            known[key] = .rejected
         }
         return nil
     }
 
-    private func key(_ candidate: Candidate, _ request: SourceRequest) -> FormatKey {
+    private func key(
+        _ candidate: Candidate,
+        _ request: SourceRequest,
+        stabilizing: Set<CameraPosition>
+    ) -> FormatKey {
         FormatKey(
             mode: request.mode,
             singleCamera: request.singleCamera,
             second: request.second,
             photoPixelLimit: request.photoPixelLimit,
-            candidate: candidate
+            candidate: candidate,
+            lens: request.lens,
+            stabilizing: stabilizing
         )
     }
 
@@ -1042,26 +1410,42 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     /// The same result as trying every candidate, looked up instead: nil when something in the plan is new.
     private func applyKnown(_ request: SourceRequest, on session: AVCaptureSession) -> AppliedFormat? {
-        guard case let .known(target, targetVerdict) = known.pick(from: request.plan, key: { key($0, request) })
+        func targetKey(_ candidate: Candidate) -> FormatKey {
+            key(candidate, request, stabilizing: stabilizable(candidate, request))
+        }
+        guard case let .known(target, targetVerdict) = known.pick(from: request.plan, key: targetKey)
         else { return nil }
+        // What the connections took, not what was asked: a measured preview is tried and keyed with that.
+        let stabilized = targetVerdict.stabilized ?? []
         var running = target
         var verdict = targetVerdict
+        var runningKey = targetKey(target)
         if let previewPlan = request.previewPlan {
-            switch known.pick(from: previewPlan(target), key: { key($0, request) }) {
+            let candidates = StabilizationPolicy.previews(
+                previewPlan(target),
+                stabilizing: stabilized,
+                supports: hasStandardStabilization
+            )
+            let pick = known.preview(from: candidates, stabilizing: stabilized) { candidate, cameras in
+                key(candidate, request, stabilizing: cameras)
+            }
+            switch pick {
             case let .known(lighter, lighterVerdict):
                 running = lighter
                 verdict = lighterVerdict
+                runningKey = key(lighter, request, stabilizing: stabilized)
             case .none:
                 break
             case .unknown:
                 return nil
             }
         }
-        guard switchSession(session, to: running, verdict: verdict, key: key(running, request)) else { return nil }
+        guard switchSession(session, to: running, verdict: verdict, key: runningKey) else { return nil }
         return AppliedFormat(
             target: entry(target, cost: targetVerdict.hardwareCost, request: request),
             running: entry(running, cost: verdict.hardwareCost, request: request),
-            wasKnown: true
+            wasKnown: true,
+            stabilized: stabilizedConnections
         )
     }
 
@@ -1079,7 +1463,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         appliedKey = nil
         session.beginConfiguration()
         detachPhotoOutputs(from: session, reason: nil)
-        let formatSet = set(candidate.pair, on: session)
+        let stabilizing = verdict.stabilized ?? []
+        let formatSet = set(candidate.pair, on: session, stabilizing: stabilizing)
         if formatSet, verdict.photoOutputs {
             attachPhotoOutputs(to: session)
             configurePhotoDimensions(limit: verdict.photoPixelLimit)
@@ -1123,22 +1508,32 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         sessionQueue.async {
             var result: AppliedFormat?
             defer {
+                let clock = self.session?.synchronizationClock
+                self.stateLock.withLock { self.clock = clock }
                 // A new format puts the light out.
                 self.applyTorch()
+                result?.zoomLimits = self.inputs.mapValues { self.zoomLimits(of: $0.device) }
                 let result = result
                 self.outputQueue.async { completion(result) }
             }
             guard let session = self.buildSession(
                 mode: request.mode,
                 camera: request.singleCamera,
-                second: request.second
+                second: request.second,
+                lens: request.lens
             )
             else { return }
+            self.wireAudio(session, split: request.sound == .frontAndBack)
             if let switched = self.applyKnown(request, on: session) {
                 result = switched
                 self.applyExposures()
+                self.applyZoom()
                 if !session.isRunning {
                     session.startRunning()
+                    self.startedAt = CACurrentMediaTime()
+                }
+                if request.stabilization {
+                    self.logStabilization(session)
                 }
                 return
             }
@@ -1147,25 +1542,38 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             self.appliedKey = nil
             defer { CapabilityCache.save(self.known) }
-            guard let target = self.firstUsable(request.plan, on: session, request: request) else { return }
+            guard let first = self.firstUsable(request.plan, on: session, request: request) else { return }
+            let target = first.entry
+            let stabilized = first.stabilized
             var running = target
             if let previewPlan = request.previewPlan, let pair = target.pair {
-                let candidates = previewPlan(Candidate(rung: target.rung, pair: pair))
-                if let lighter = self.firstUsable(candidates, on: session, request: request) {
-                    running = lighter
+                let all = previewPlan(Candidate(rung: target.rung, pair: pair))
+                let candidates = StabilizationPolicy.previews(
+                    all,
+                    stabilizing: stabilized,
+                    supports: self.hasStandardStabilization
+                )
+                let lighter = self.firstUsable(candidates, on: session, request: request, like: stabilized)
+                if let lighter {
+                    running = lighter.entry
                 } else if !candidates.isEmpty {
                     // A refused lighter format leaves the session on it: back to the one a recording uses,
                     // without photo outputs (their size belongs to the other format).
                     self.detachPhotoOutputs(from: session, reason: "format change")
-                    _ = self.set(pair, on: session)
+                    _ = self.set(pair, on: session, stabilizing: stabilized)
                     self.appliedKey = nil
                 }
             }
-            result = AppliedFormat(target: target, running: running)
+            result = AppliedFormat(target: target, running: running, stabilized: stabilized)
             Diagnostics.shared.log("photo", self.photoOutputs.isEmpty ? "no photo outputs" : "photo outputs on")
-            self.logState()
             self.applyExposures()
+            self.applyZoom()
+            self.logState()
             session.startRunning()
+            self.startedAt = CACurrentMediaTime()
+            if request.stabilization {
+                self.logStabilization(session)
+            }
         }
     }
 
@@ -1193,7 +1601,10 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
 {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from _: AVCaptureConnection) {
         if output is AVCaptureAudioDataOutput {
-            sink?.receive(AudioSample(buffer: sampleBuffer))
+            // An output that a new wiring replaces delivers until the change is committed: its sound must not count as
+            // the one from all around.
+            guard let side = stateLock.withLock({ outputSides[ObjectIdentifier(output)] }) else { return }
+            sink?.receive(AudioSample(buffer: sampleBuffer, side: side))
             return
         }
         guard
@@ -1241,6 +1652,11 @@ private struct Settling {
     let until: CFTimeInterval
     let sizes: [CameraPosition: Canvas]
     let pixelFormat: OSType
+}
+
+private struct AudioPath {
+    let output: AVCaptureAudioDataOutput
+    let connection: AVCaptureConnection
 }
 
 private struct PhotoPath {

@@ -192,6 +192,13 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var level: Bool
     public var volumeButtons: VolumeButtonAction
     public var selfTimer: SelfTimer
+    public var sound: SoundSource
+    /// New layouts start with a small picture that follows the face in it.
+    public var followFace: Bool
+    /// Steadier videos for a slightly narrower picture.
+    public var stabilization: Bool
+    /// Photos and videos carry where they were taken.
+    public var location: Bool
 
     public init(
         dual: CaptureSettings = .auto,
@@ -212,7 +219,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
         grid: Bool = false,
         level: Bool = false,
         volumeButtons: VolumeButtonAction = .video,
-        selfTimer: SelfTimer = .off
+        selfTimer: SelfTimer = .off,
+        sound: SoundSource = .everything,
+        followFace: Bool = false,
+        stabilization: Bool = false,
+        location: Bool = false
     ) {
         self.dual = dual
         self.single = single
@@ -233,12 +244,16 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.level = level
         self.volumeButtons = volumeButtons
         self.selfTimer = selfTimer
+        self.sound = sound
+        self.followFace = followFace
+        self.stabilization = stabilization
+        self.location = location
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
         case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera, deleteFromPhotos
-        case grid, level, volumeButtons, selfTimer
+        case grid, level, volumeButtons, selfTimer, sound, followFace, stabilization, location
     }
 
     public init(from decoder: Decoder) throws {
@@ -262,6 +277,10 @@ public struct AppSettings: Codable, Hashable, Sendable {
         level = (try? container.decodeIfPresent(Bool.self, forKey: .level)) ?? false
         volumeButtons = (try? container.decodeIfPresent(VolumeButtonAction.self, forKey: .volumeButtons)) ?? .video
         selfTimer = (try? container.decodeIfPresent(SelfTimer.self, forKey: .selfTimer)) ?? .off
+        sound = (try? container.decodeIfPresent(SoundSource.self, forKey: .sound)) ?? .everything
+        followFace = (try? container.decodeIfPresent(Bool.self, forKey: .followFace)) ?? false
+        stabilization = (try? container.decodeIfPresent(Bool.self, forKey: .stabilization)) ?? false
+        location = (try? container.decodeIfPresent(Bool.self, forKey: .location)) ?? false
     }
 
     public var showsOneCameraTwice: Bool {

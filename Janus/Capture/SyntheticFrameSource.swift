@@ -9,14 +9,14 @@ enum SyntheticPattern {
         camera: CameraPosition,
         frame: Int,
         second: SecondSource = .front,
-        gain: Double = 1
+        gain: Double = 1,
+        zoom: Double = 1
     ) {
         guard let range = PixelBuffers.range(of: buffer) else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let coding = ColorCoding(range: range)
         let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
-        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
         let bar = (frame * 4) % max(width, 1)
         let tint: (red: Double, green: Double, blue: Double) = switch (camera, second) {
         case (.back, _): (0.25, 0.45, 0.85)
@@ -24,18 +24,16 @@ enum SyntheticPattern {
         case (.front, _): (0.3, 0.8, 0.4)
         }
 
-        func write(plane: Int, row: Int, values: [UInt16]) {
+        /// All rows are alike: one is built and copied. Writing sample by sample took a build without optimisation a
+        /// tenth of a second a picture, and with it the sound that is due between two pictures piled up.
+        func write(plane: Int, values: [UInt16]) {
             guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) else { return }
-            let pointer = base + row * CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
-            if range == .sdr {
-                let bytes = pointer.assumingMemoryBound(to: UInt8.self)
-                for (index, value) in values.enumerated() {
-                    bytes[index] = UInt8(value >> 8)
-                }
-            } else {
-                let words = pointer.assumingMemoryBound(to: UInt16.self)
-                for (index, value) in values.enumerated() {
-                    words[index] = value
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            let bytes: [UInt8] = range == .sdr ? values.map { UInt8($0 >> 8) } : values.withUnsafeBytes { Array($0) }
+            bytes.withUnsafeBytes { row in
+                guard let source = row.baseAddress else { return }
+                for line in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, plane) {
+                    (base + line * stride).copyMemory(from: source, byteCount: row.count)
                 }
             }
         }
@@ -47,8 +45,10 @@ enum SyntheticPattern {
         var lumaRow = [UInt16](repeating: 0, count: width)
         var chromaRow = [UInt16](repeating: 0, count: (width / 2) * 2)
         for x in 0 ..< width {
-            let shade = 0.35 + 0.65 * Double(x) / Double(max(width - 1, 1))
-            let inBar = abs(x - bar) < max(width / 40, 2)
+            // Zoomed around the middle, as a lens does it: the shading spreads and the bar grows.
+            let place = 0.5 + (Double(x) / Double(max(width - 1, 1)) - 0.5) / zoom
+            let shade = (0.35 + 0.65 * place).clamped(0, 1)
+            let inBar = abs(place * Double(width - 1) - Double(bar)) < Double(max(width / 40, 2))
             let scale = inBar ? 1.0 : min(shade * gain, 1)
             let encoded = coding.encode(red: tint.red * scale, green: tint.green * scale, blue: tint.blue * scale)
             lumaRow[x] = code(encoded.luma)
@@ -57,12 +57,8 @@ enum SyntheticPattern {
                 chromaRow[x + 1] = code(encoded.cr)
             }
         }
-        for row in 0 ..< height {
-            write(plane: 0, row: row, values: lumaRow)
-        }
-        for row in 0 ..< CVPixelBufferGetHeightOfPlane(buffer, 1) {
-            write(plane: 1, row: row, values: chromaRow)
-        }
+        write(plane: 0, values: lumaRow)
+        write(plane: 1, values: chromaRow)
     }
 
     static func solid(_ buffer: CVPixelBuffer, red: Double, green: Double, blue: Double) {
@@ -99,13 +95,42 @@ private extension Double {
     }
 }
 
+/// One tone for each way the microphone can listen, so that a file tells which of them it got.
+enum SyntheticSound {
+    static let amplitude: Float = 0.3
+
+    static func frequency(of side: CameraPosition?) -> Double {
+        switch side {
+        case .back: 440
+        case .front: 1000
+        case nil: 660
+        }
+    }
+
+    static func tone(of side: CameraPosition?, _ range: Range<Int>) -> [Float] {
+        let step = 2 * Double.pi * frequency(of: side) / SoundBlock.sampleRate
+        let (start, length, peak) = (range.lowerBound, range.count, amplitude)
+        // Pointer and `while`: a build without optimisation makes this many times a second for each side.
+        return [Float](unsafeUninitializedCapacity: length) { buffer, count in
+            guard let samples = buffer.baseAddress else { return }
+            var index = 0
+            while index < length {
+                samples[index] = peak * Float(sin(Double(start + index) * step))
+                index += 1
+            }
+            count = length
+        }
+    }
+}
+
 /// Two moving test patterns instead of cameras: what the app runs on in the simulator and in tests. The store
 /// screenshots give it photos to show. Like a camera it delivers landscape buffers, turned upright by a quarter turn
 /// while the phone is upright.
 final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     weak var sink: FrameSink?
     let isMultiCamSupported = true
-    let hasAudio = false
+    /// Sound only when asked for: tones stand in for the microphone.
+    let hasAudio: Bool
 
     private let queue: DispatchQueue
     private var timer: DispatchSourceTimer?
@@ -118,6 +143,25 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private(set) var exposures: [CameraPosition: CameraExposure] = [:]
     private var torchControl = TorchControl()
     private var isTorchAvailable = true
+    private(set) var zoom: [CameraPosition: Double] = [:]
+    /// The back lens of the last request.
+    var lens: Lens {
+        request?.lens ?? .wide
+    }
+
+    /// Stabilization as a phone can have it, for tests to set before the cameras start: whose formats support it,
+    /// what it costs on top, and how many frames a stabilized camera holds back.
+    var stabilizationSupport: Set<CameraPosition> = [.back, .front]
+    var stabilizationSurcharge = 0.0
+    var stabilizationDelay = 3
+    /// How many pictures a second the cameras deliver at most, whatever their format says: a simulator composes and
+    /// encodes them in software. For tests to set before the cameras start.
+    var mostPictures: Int
+    private(set) var stabilized: Set<CameraPosition> = []
+    private var held: [CameraPosition: [CameraFrame]] = [:]
+    private var silent: Set<CameraPosition> = []
+    /// When the last frame of each camera that was handed out was captured; tests read it through the queue.
+    private(set) var delivered: [CameraPosition: CMTime] = [:]
     var isRunning: Bool {
         timer != nil
     }
@@ -132,13 +176,23 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     private var frame = 0
+    /// Queue only: the sound that is asked for and where it continues. Tests read it through the queue.
+    private(set) var sound: SoundSource?
+    private var soundPosition = 0
+    private var sidesAreSilent = false
     private let demo: DemoPictures?
     private let longSide: Int
     private let shortSide: Int
 
-    init(queue: DispatchQueue, demo: DemoPictures? = nil) {
+    var hasSideSounds: Bool {
+        hasAudio
+    }
+
+    init(queue: DispatchQueue, demo: DemoPictures? = nil, audio: Bool = false, mostPictures: Int = .max) {
         self.queue = queue
         self.demo = demo
+        hasAudio = audio
+        self.mostPictures = demo == nil ? mostPictures : min(mostPictures, DemoPictures.frameRate)
         longSide = demo == nil ? 640 : DemoPictures.longSide
         shortSide = demo == nil ? 360 : DemoPictures.shortSide
     }
@@ -171,6 +225,23 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func availability(of _: SecondSource) -> SecondAvailability {
         .available
+    }
+
+    /// The lenses of a phone with three on the back.
+    private static let lensFactors: [Lens: Double] = [.ultraWide: 0.5, .wide: 1, .telephoto: 5]
+
+    func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        let second = mode == .dual ? second : .front
+        func option(_ lens: Lens, zoom: ClosedRange<Double> = 1 ... 20) -> LensOption {
+            LensOption(lens: lens, factor: Self.lensFactors[lens] ?? 1, zoom: zoom)
+        }
+        if slot == .front {
+            return [second.lens.map { option($0) } ?? option(.wide, zoom: 1 ... 8)]
+        }
+        if second == .same {
+            return [option(.wide)]
+        }
+        return Lens.allCases.filter { $0 != second.lens }.map { option($0) }
     }
 
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
@@ -206,17 +277,40 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
-            func usable(_ candidates: [Candidate]) -> Candidate? {
-                candidates.first { request.mode == .single || self.cost(of: $0.rung) <= 1 }
+            self.held = [:]
+            func supports(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
+                self.stabilizationSupport.contains(camera)
             }
-            func entry(_ candidate: Candidate) -> CapabilityEntry {
+            func cost(_ candidate: Candidate, _ stabilized: Set<CameraPosition>) -> Double {
+                self.cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : self.stabilizationSurcharge)
+            }
+            /// The order of the tries is that of the real cameras.
+            func usable(
+                _ candidates: [Candidate],
+                like: Set<CameraPosition>? = nil
+            ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
+                for candidate in candidates {
+                    let asked = like ?? StabilizationPolicy.cameras(
+                        wanted: request.stabilizes(candidate),
+                        pair: candidate.pair,
+                        supports: supports
+                    )
+                    for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
+                        if request.mode == .single || cost(candidate, stabilized) <= 1 {
+                            return (candidate, stabilized)
+                        }
+                    }
+                }
+                return nil
+            }
+            func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
                 CapabilityEntry(
                     mode: request.mode,
-                    range: candidate.pair.range,
-                    rung: candidate.rung,
+                    range: choice.candidate.pair.range,
+                    rung: choice.candidate.rung,
                     supported: true,
-                    pair: candidate.pair,
-                    hardwareCost: request.mode == .dual ? self.cost(of: candidate.rung) : nil,
+                    pair: choice.candidate.pair,
+                    hardwareCost: request.mode == .dual ? cost(choice.candidate, choice.stabilized) : nil,
                     second: request.second
                 )
             }
@@ -226,21 +320,26 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 return
             }
             var running = target
-            if let previewPlan = request.previewPlan, let lighter = usable(previewPlan(target)) {
-                running = lighter
+            if let previewPlan = request.previewPlan {
+                let candidates = StabilizationPolicy.previews(
+                    previewPlan(target.candidate),
+                    stabilizing: target.stabilized,
+                    supports: supports
+                )
+                running = usable(candidates, like: target.stabilized) ?? target
             }
             self.request = request
-            self.active = running
-            self.baseRate = running.pair.frameRate
-            self.currentFrameRate = running.pair.frameRate
+            self.active = running.candidate
+            self.stabilized = running.stabilized
+            self.baseRate = running.candidate.pair.frameRate
+            self.currentFrameRate = running.candidate.pair.frameRate
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            let rate = self.demo == nil ? running.pair.frameRate : DemoPictures.frameRate
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(rate))
+            timer.schedule(deadline: .now(), repeating: self.period(at: running.candidate.pair.frameRate))
             timer.setEventHandler { [weak self] in self?.tick() }
             timer.resume()
             self.timer = timer
             self.reportTorch()
-            completion(AppliedFormat(target: entry(target), running: entry(running)))
+            completion(AppliedFormat(target: entry(target), running: entry(running), stabilized: running.stabilized))
         }
     }
 
@@ -249,12 +348,27 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             guard let timer = self.timer else { return }
             let target = rate.map { min($0, self.baseRate) } ?? self.baseRate
             self.currentFrameRate = target
-            timer.schedule(deadline: .now(), repeating: 1.0 / Double(max(target, 1)))
+            timer.schedule(deadline: .now(), repeating: self.period(at: target))
         }
+    }
+
+    /// From one picture to the next at a rate of the format.
+    private func period(at rate: Int) -> Double {
+        1.0 / Double(max(min(rate, mostPictures), 1))
     }
 
     func setExposures(_ exposures: [CameraPosition: CameraExposure]) {
         queue.async { self.exposures = exposures }
+    }
+
+    func setZoom(_ factors: [CameraPosition: Double], ramps _: Bool) {
+        queue.async { self.zoom = factors }
+    }
+
+    /// What the pattern of a camera is magnified by: its lens and the device zoom on top.
+    private func magnification(of camera: CameraPosition, request: SourceRequest) -> Double {
+        let lens: Lens? = camera == .back ? request.lens : request.second.lens
+        return (lens.flatMap { Self.lensFactors[$0] } ?? 1) * (zoom[camera] ?? 1)
     }
 
     func setTorch(_ isOn: Bool) {
@@ -283,6 +397,25 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         sink?.receive(.torch(state))
     }
 
+    /// Like a microphone it delivers from the moment it is asked, however late the next picture comes.
+    func setAudio(_ sound: SoundSource?) {
+        let asked = SoundBlock.position(at: now.seconds)
+        queue.async {
+            self.sound = self.hasAudio ? sound : nil
+            self.soundPosition = asked
+        }
+    }
+
+    /// The front and back microphones stop delivering; the sound from all around still works.
+    func silenceSides() {
+        queue.async { self.sidesAreSilent = true }
+    }
+
+    /// As when AirPods connect: the route gets another microphone.
+    func connectMicrophone() {
+        queue.async { self.sink?.receive(.externalMicrophone) }
+    }
+
     func setPortrait(_ portrait: Bool) {
         queue.async {
             self.portrait = portrait
@@ -290,10 +423,16 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         }
     }
 
+    /// Stops or restarts the frames of cameras as a stalled one does; what it holds back stays held.
+    func setSilent(_ cameras: Set<CameraPosition>) {
+        queue.async { self.silent = cameras }
+    }
+
     func stop(completion: (@Sendable () -> Void)?) {
         queue.async {
             self.timer?.cancel()
             self.timer = nil
+            self.held = [:]
             self.reportTorch()
             completion?()
         }
@@ -303,8 +442,9 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         guard let request, let active, let sink else { return }
         frame += 1
         let time = CMClockGetTime(CMClockGetHostTimeClock())
+        playSound(until: time, into: sink)
         let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
-        for camera in cameras {
+        for camera in cameras where !silent.contains(camera) {
             let width = longSide
             let height = shortSide
             let range = active.pair.range
@@ -319,13 +459,55 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                     bias: bias
                 )
                 guard let picture else { continue }
-                sink.receive(CameraFrame(camera: camera, buffer: picture, time: time))
+                deliver(CameraFrame(camera: camera, buffer: picture, time: time), to: sink)
                 continue
             }
             guard let buffer = PixelBuffers.make(width: width, height: height, range: range) else { continue }
-            let gain = pow(2, bias)
-            SyntheticPattern.fill(buffer, camera: camera, frame: frame, second: request.second, gain: gain)
-            sink.receive(CameraFrame(camera: camera, buffer: buffer, time: time))
+            SyntheticPattern.fill(
+                buffer,
+                camera: camera,
+                frame: frame,
+                second: request.second,
+                gain: pow(2, bias),
+                zoom: magnification(of: camera, request: request)
+            )
+            deliver(CameraFrame(camera: camera, buffer: buffer, time: time), to: sink)
+        }
+    }
+
+    /// A stabilized camera hands its frames out late, with the time they were captured at.
+    private func deliver(_ frame: CameraFrame, to sink: FrameSink) {
+        var next = frame
+        if stabilized.contains(frame.camera) {
+            held[frame.camera, default: []].append(frame)
+            guard held[frame.camera, default: []].count > stabilizationDelay,
+                  let oldest = held[frame.camera]?.removeFirst()
+            else { return }
+            next = oldest
+        }
+        delivered[next.camera] = next.time
+        sink.receive(next)
+    }
+
+    /// In the small blocks a microphone delivers, front and back in turn.
+    private func playSound(until time: CMTime, into sink: FrameSink) {
+        guard let sound else { return }
+        let now = SoundBlock.position(at: time.seconds)
+        var from = soundPosition
+        soundPosition = now
+        var sides: [CameraPosition?] = [nil]
+        if sound == .frontAndBack {
+            sides = sidesAreSilent ? [] : [.back, .front]
+        }
+        while from < now {
+            let range = from ..< min(from + 1024, now)
+            for side in sides {
+                let block = SoundBlock(start: from, samples: SyntheticSound.tone(of: side, range))
+                if let buffer = SoundBuffers.make(block) {
+                    sink.receive(AudioSample(buffer: buffer, side: side))
+                }
+            }
+            from = range.upperBound
         }
     }
 }

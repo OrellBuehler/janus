@@ -25,6 +25,8 @@ public struct Pane: Codable, Hashable, Sendable {
     public var roundness: Double?
     /// The part of half the shorter side over which the edge fades out, 0 to 1.
     public var feather: Double?
+    /// The section of the small picture comes from the face in it, not from `cropCenter` (see `following`).
+    public var followsFace: Bool?
 
     public init(
         camera: CameraPosition,
@@ -34,7 +36,8 @@ public struct Pane: Codable, Hashable, Sendable {
         cropZoom: Double = 1,
         cropCenter: LayoutPoint = .center,
         roundness: Double? = nil,
-        feather: Double? = nil
+        feather: Double? = nil,
+        followsFace: Bool? = nil
     ) {
         self.camera = camera
         self.frame = frame
@@ -44,6 +47,7 @@ public struct Pane: Codable, Hashable, Sendable {
         self.cropCenter = cropCenter
         self.roundness = roundness
         self.feather = feather
+        self.followsFace = followsFace
     }
 
     /// The corner radius in the unit of `width` and `height`.
@@ -118,6 +122,8 @@ public enum LayoutLimits {
     public static let dividerMin = 0.3
     public static let dividerMax = 0.7
     public static let maxCropZoom = 4.0
+    /// How far beside the small picture a pinch still counts for it.
+    public static let pipPinchMargin = 0.08
     public static let pipMinAspect = 0.5
     public static let pipMaxAspect = 2.0
     public static let pipVerticalAspect = 9.0 / 16.0
@@ -428,7 +434,10 @@ public extension LayoutState {
 
     mutating func zoomCrop(paneAt index: Int, scale: Double) {
         guard panes.indices.contains(index), scale > 0 else { return }
-        panes[index].cropZoom = (panes[index].cropZoom * scale).clamped(1, LayoutLimits.maxCropZoom)
+        let pane = panes[index]
+        // While a face is followed the zoom on the screen is at least its minimum: the pinch starts from there.
+        let zoom = pane.followsFace == true ? max(pane.cropZoom, FaceFollow.minZoom) : pane.cropZoom
+        panes[index].cropZoom = (zoom * scale).clamped(1, LayoutLimits.maxCropZoom)
     }
 
     /// Drags the picture inside a pane by a distance on the canvas; what it shows moves the other way.
@@ -450,6 +459,7 @@ public extension LayoutState {
             x: x.clamped(0, 1 - shown.width) + shown.width / 2,
             y: y.clamped(0, 1 - shown.height) + shown.height / 2
         )
+        panes[index].followsFace = nil
     }
 
     /// Shows one part of the source along the axis with the most room: 0 is its top or left end as seen in the
@@ -474,6 +484,7 @@ public extension LayoutState {
             center.y = share * (1 - shown.height) + shown.height / 2
         }
         panes[index].cropCenter = center
+        panes[index].followsFace = nil
     }
 
     mutating func resetCrops() {
@@ -481,6 +492,26 @@ public extension LayoutState {
             panes[index].cropZoom = 1
             panes[index].cropCenter = .center
         }
+    }
+
+    /// The large pictures are zoomed by their cameras, so a crop zoom belongs to the small one alone: what a picture
+    /// had while it was small waits in `parked` until it is small again.
+    mutating func parkCropZooms(_ parked: inout [CameraPosition: Double]) {
+        for index in panes.indices {
+            let camera = panes[index].camera
+            if index == pipIndex {
+                panes[index].cropZoom = parked.removeValue(forKey: camera) ?? panes[index].cropZoom
+            } else if panes[index].cropZoom != 1 {
+                parked[camera] = panes[index].cropZoom
+                panes[index].cropZoom = 1
+            }
+        }
+    }
+
+    /// Layouts stored before the cameras zoomed can carry a crop zoom of a large picture.
+    mutating func resetLargeCropZooms() {
+        var dropped: [CameraPosition: Double] = [:]
+        parkCropZooms(&dropped)
     }
 }
 

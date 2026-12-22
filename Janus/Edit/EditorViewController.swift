@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AVKit
+import CoreImage
 import JanusKit
 import UIKit
 
@@ -9,6 +10,15 @@ final class EditorViewController: UIViewController {
     private let item: LibraryItem
     private var sidecar: Sidecar?
     private var timeline = LayoutTimeline(.preset(.pip))
+    private var soundMix = SoundMix.follow
+    /// The faces stored in the sidecar, for the pictures that follow them.
+    private var facePaths = FacePaths()
+    private var analysis: Task<Void, Never>?
+    /// Tells the reports of a cancelled search for faces from those of the running one.
+    private var analysisRun = 0
+    private var analysedCamera: CameraPosition?
+    /// Cameras already looked through, so that one that cannot be is not tried over and over.
+    private var searched: Set<CameraPosition> = []
     private var video: EditorVideo?
     private var photo: EditorPhoto?
 
@@ -26,6 +36,7 @@ final class EditorViewController: UIViewController {
     private let swapButton = UIButton(type: .system)
     private let everywhereButton = UIButton(type: .system)
     private let resetButton = UIButton(type: .system)
+    private let soundButton = UIButton(type: .system)
     private let hintLabel = UILabel()
     private let exportButton = UIButton(configuration: .filled())
     private let progressView = UIProgressView(progressViewStyle: .default)
@@ -59,6 +70,8 @@ final class EditorViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         if let sidecar {
             timeline = sidecar.timeline
+            soundMix = sidecar.soundMix ?? .follow
+            facePaths = FacePaths(sidecar)
         }
     }
 
@@ -69,6 +82,11 @@ final class EditorViewController: UIViewController {
 
     private var isVideo: Bool {
         item.kind == .video
+    }
+
+    /// A video with front and back sound, which the editor can choose between.
+    private var hasSideSounds: Bool {
+        isVideo && sidecar?.hasSideSounds == true
     }
 
     private var canvas: Canvas {
@@ -90,6 +108,7 @@ final class EditorViewController: UIViewController {
         buildLayout()
         buildGestures()
         buildOverlays()
+        observeApp()
         loadMedia()
         refresh()
     }
@@ -97,18 +116,20 @@ final class EditorViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         video?.start()
+        // Leaving stopped a search for faces; coming back takes it up again.
+        analyseFaces()
+        updateCanvasValue()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         video?.stop()
         updatePlayButton()
+        exportTask?.cancel()
+        exportTask = nil
+        stopAnalysis()
+        keepAwake()
         save()
-        if let task = exportTask {
-            task.cancel()
-            exportTask = nil
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
         if isMovingFromParent || navigationController?.isBeingDismissed == true {
             video?.close()
         }
@@ -127,6 +148,39 @@ final class EditorViewController: UIViewController {
         }
     }
 
+    private func observeApp() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(appEnteredBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(appBecameActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    /// The search for faces needs the GPU, which an app in the background does not get: it starts over afterwards.
+    @objc private func appEnteredBackground() {
+        stopAnalysis()
+        updateCanvasValue()
+    }
+
+    @objc private func appBecameActive() {
+        guard view.window != nil else { return }
+        analyseFaces()
+        updateCanvasValue()
+    }
+
+    /// A locked screen would cut off the export and the search for faces.
+    private func keepAwake() {
+        UIApplication.shared.isIdleTimerDisabled = exportTask != nil || analysis != nil
+    }
+
     // MARK: Media
 
     private func loadMedia() {
@@ -136,7 +190,8 @@ final class EditorViewController: UIViewController {
             return
         }
         let layoutAt: (Double) -> LayoutState = { [weak self] time in
-            self?.layoutToDraw(at: time) ?? .preset(.pip)
+            guard let self else { return .preset(.pip) }
+            return resolved(layoutToDraw(at: time), at: time)
         }
         let display: UIView
         if isVideo {
@@ -161,7 +216,7 @@ final class EditorViewController: UIViewController {
             let maxPixels = Int(max(screen.width, screen.height) * max(traitCollection.displayScale, 2))
             Task { [weak self] in
                 await photo.load(maxPixels: maxPixels)
-                self?.layoutOverlays()
+                self?.refresh()
             }
         }
         display.translatesAutoresizingMaskIntoConstraints = false
@@ -205,6 +260,15 @@ final class EditorViewController: UIViewController {
         layoutToDraw(at: time)
     }
 
+    /// `layout` as it is drawn: with the section of the picture that follows a face.
+    private func resolved(_ layout: LayoutState, at time: Double) -> LayoutState {
+        facePaths.resolve(layout, at: time, canvasAspect: canvas.aspect, sourceAspect: sourceAspect(for:))
+    }
+
+    private var shownLayout: LayoutState {
+        resolved(currentLayout, at: time)
+    }
+
     private func sourceAspect(for camera: CameraPosition) -> Double? {
         video?.sourceAspect(for: camera) ?? photo?.sourceAspect(for: camera)
     }
@@ -244,12 +308,17 @@ final class EditorViewController: UIViewController {
     }
 
     private func refresh() {
+        analyseFaces()
         video?.setNeedsDisplay()
         photo?.setNeedsDisplay()
         marks.marks = video.map { video in
             timeline.changeTimes.map { video.duration > 0 ? $0 / video.duration : 0 }
         } ?? []
         everywhereButton.isEnabled = !timeline.isSingle
+        if hasSideSounds {
+            video?.setSound(SoundCurve(timeline: timeline, mix: soundMix, sharedFrom: sidecar?.soundSharedFrom))
+            soundButton.accessibilityValue = L10n.tr("editor.sound.\(soundMix.rawValue)")
+        }
         resetButton.isEnabled = sidecar.map { timeline != $0.recordedTimeline } ?? false
         clearStatus()
         updateHint()
@@ -267,14 +336,121 @@ final class EditorViewController: UIViewController {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(save), object: nil)
         guard var sidecar, let url = item.sidecar else { return }
         let edited: [LayoutEvent]? = timeline == sidecar.recordedTimeline ? nil : timeline.events
-        guard edited != sidecar.editedEvents else { return }
+        let mix: SoundMix? = hasSideSounds && soundMix != .follow ? soundMix : nil
+        guard edited != sidecar.editedEvents || mix != sidecar.soundMix else { return }
         sidecar.editedEvents = edited
+        sidecar.soundMix = mix
+        write(sidecar, to: url)
+    }
+
+    private func write(_ changed: Sidecar, to url: URL) {
         do {
-            try sidecar.encoded().write(to: url, options: .atomic)
-            self.sidecar = sidecar
+            try changed.encoded().write(to: url, options: .atomic)
+            sidecar = changed
             Library.shared.notify()
         } catch {
             Diagnostics.shared.log("editor", "save failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Faces
+
+    /// Looks through the files whose faces the layouts follow and the sidecar does not have, one at a time.
+    private func analyseFaces() {
+        guard let sidecar, isViewLoaded, UIApplication.shared.applicationState != .background else { return }
+        // Before the video is loaded its length is unknown.
+        let duration = video?.duration ?? 0
+        guard video == nil || duration > 0 else { return }
+        let missing = sidecar.missingFaces(in: timeline, duration: duration)
+        searched.formIntersection(missing)
+        if let analysedCamera, !missing.contains(analysedCamera) {
+            stopAnalysis()
+        }
+        guard analysis == nil, let camera = missing.first(where: { !searched.contains($0) }) else { return }
+        let picture = photo?.picture(of: camera)
+        guard isVideo || picture != nil else { return }
+        startAnalysis(of: camera, picture: picture)
+    }
+
+    private func startAnalysis(of camera: CameraPosition, picture: CIImage?) {
+        guard let sidecar else { return }
+        analysisRun += 1
+        let run = analysisRun
+        analysedCamera = camera
+        let url = item.directory.appendingPathComponent(camera == .front ? sidecar.files.front : sidecar.files.back)
+        let detector = AppEnvironment.makeFaceDetector()
+        let still = picture.map { Unchecked($0) }
+        let report: @Sendable (Double) -> Void = { [weak self] value in
+            Task { @MainActor [weak self] in
+                self?.analysisProgressed(value, run: run)
+            }
+        }
+        analysis = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let track: FaceTrack = if let still {
+                    try FaceAnalysis.still(still.value, detector: detector)
+                } else {
+                    try await FaceAnalysis.video(url, detector: detector, progress: report)
+                }
+                await self?.analysisFinished(track, camera: camera, run: run)
+            } catch {
+                await self?.analysisFailed(error, camera: camera, run: run)
+            }
+        }
+        exportButton.isEnabled = false
+        keepAwake()
+        analysisProgressed(0, run: run)
+        UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
+    }
+
+    private func analysisProgressed(_ value: Double, run: Int) {
+        guard run == analysisRun, analysis != nil else { return }
+        showStatus(L10n.format("editor.face.analysing", Int(value * 100)))
+    }
+
+    private func endAnalysis() {
+        analysisRun += 1
+        analysis = nil
+        analysedCamera = nil
+        keepAwake()
+        exportButton.isEnabled = exportTask == nil && !isUnreadable
+        clearStatus()
+    }
+
+    private func stopAnalysis() {
+        guard let analysis else { return }
+        analysis.cancel()
+        endAnalysis()
+    }
+
+    private func analysisFinished(_ track: FaceTrack, camera: CameraPosition, run: Int) {
+        guard run == analysisRun, var changed = sidecar, let url = item.sidecar else { return }
+        endAnalysis()
+        searched.insert(camera)
+        var tracks = changed.faceTracks ?? FaceTracks()
+        // What the camera followed while it recorded stays; the search only fills what it has not.
+        let merged = tracks[camera]?.filled(with: track) ?? track
+        tracks[camera] = merged
+        changed.faceTracks = tracks
+        sidecar = changed
+        facePaths = FacePaths(changed)
+        write(changed, to: url)
+        refresh()
+        if !merged.hasFaces, analysis == nil {
+            showStatus(L10n.tr("editor.face.none"))
+            UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
+        }
+    }
+
+    private func analysisFailed(_ error: Error, camera: CameraPosition, run: Int) {
+        guard run == analysisRun else { return }
+        endAnalysis()
+        searched.insert(camera)
+        Diagnostics.shared.log("editor", "face search failed: \(error)")
+        refresh()
+        if analysis == nil {
+            showStatus(L10n.tr("editor.face.failed"))
+            UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
         }
     }
 
@@ -288,6 +464,7 @@ final class EditorViewController: UIViewController {
     private func layoutMenuItems() -> [UIMenuElement] {
         let aspect = canvas.aspect
         let style = SettingsStore.shared.settings.pipStyle
+        let followsFace = SettingsStore.shared.settings.followFace
         let current = currentLayout
         let presets: [(LayoutPreset, String, String)] = [
             (.pip, "capture.layout.pip", "rectangle.inset.bottomright.filled"),
@@ -296,7 +473,7 @@ final class EditorViewController: UIViewController {
         ]
         let presetActions = presets.map { preset, key, symbol in
             let action = UIAction(title: L10n.tr(key), image: UIImage(systemName: symbol)) { [weak self] _ in
-                self?.update { $0.choose(preset, style: style, canvasAspect: aspect) }
+                self?.update { $0.choose(preset, style: style, followsFace: followsFace, canvasAspect: aspect) }
             }
             action.accessibilityIdentifier = "editor.layout.\(preset.rawValue)"
             action.state = current.preset == preset ? .on : .off
@@ -309,7 +486,9 @@ final class EditorViewController: UIViewController {
         ]
         let shapeActions = shapes.map { key, identifier, shape in
             let action = UIAction(title: L10n.tr(key)) { [weak self] _ in
-                self?.update { $0.choosePiPShape(shape, style: style, canvasAspect: aspect) }
+                self?.update {
+                    $0.choosePiPShape(shape, style: style, followsFace: followsFace, canvasAspect: aspect)
+                }
             }
             action.accessibilityIdentifier = "editor.layout.\(identifier)"
             return action
@@ -346,6 +525,26 @@ final class EditorViewController: UIViewController {
         return UIMenu(title: L10n.tr("editor.reset.message"), children: [reset])
     }
 
+    private func soundMenu() -> UIMenu {
+        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.soundMenuItems() ?? [])
+        }])
+    }
+
+    private func soundMenuItems() -> [UIMenuElement] {
+        SoundMix.allCases.map { mix -> UIMenuElement in
+            let action = UIAction(title: L10n.tr("editor.sound.\(mix.rawValue)")) { [weak self] _ in
+                guard let self else { return }
+                soundMix = mix
+                refresh()
+                scheduleSave()
+            }
+            action.accessibilityIdentifier = "editor.sound.\(mix.rawValue)"
+            action.state = soundMix == mix ? .on : .off
+            return action
+        }
+    }
+
     private func setChoosingSection(_ choosing: Bool) {
         isChoosingSection = choosing && currentLayout.pipIndex != nil
         clearStatus()
@@ -360,7 +559,9 @@ final class EditorViewController: UIViewController {
         guard let aspect = sourceAspect(for: camera) else { return }
         let canvasAspect = canvas.aspect
         let mirrored = isMirrored(camera)
+        let shown = shownLayout
         update {
+            $0.takeSection(paneAt: index, from: shown)
             $0.setCropSection(
                 position,
                 paneAt: index,
@@ -425,7 +626,12 @@ final class EditorViewController: UIViewController {
             guard let drag, let delta = canvasDelta(translation) else { return }
             let point = canvasPoint(recognizer)
             let canvasAspect = canvas.aspect
+            let shown = shownLayout
             update { layout in
+                // A section dragged by hand starts from where the face had it.
+                if case let .crop(index) = drag {
+                    layout.takeSection(paneAt: index, from: shown)
+                }
                 layout.apply(
                     drag,
                     delta: delta,
@@ -591,7 +797,6 @@ final class EditorViewController: UIViewController {
         }
         clearStatus()
         setExporting(true)
-        UIApplication.shared.isIdleTimerDisabled = true
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 if kind == .video {
@@ -610,7 +815,7 @@ final class EditorViewController: UIViewController {
                         output: output
                     )
                 }
-                Library.saveToPhotos([output], kind: kind, directory: directory) { _ in }
+                Library.saveToPhotos([output], kind: kind, directory: directory, location: sidecar.location) { _ in }
                 await self?.exportFinished()
             } catch {
                 let cancelled = error is CancellationError || Task.isCancelled
@@ -621,6 +826,7 @@ final class EditorViewController: UIViewController {
                 await self?.exportFailed(cancelled: cancelled)
             }
         }
+        keepAwake()
     }
 
     /// The photo at full size, composed as the preview shows it.
@@ -635,9 +841,14 @@ final class EditorViewController: UIViewController {
             let name = camera == .front ? sidecar.files.front : sidecar.files.back
             photos[camera] = try Data(contentsOf: directory.appendingPathComponent(name))
         }
+        let aspects = photos.compactMapValues { data in
+            CIImage(data: data, options: [.applyOrientationProperty: true])
+                .map { Double($0.extent.width / $0.extent.height) }
+        }
+        let drawn = FacePaths(sidecar).resolve(layout, at: 0, canvasAspect: sidecar.canvas.aspect) { aspects[$0] }
         guard let data = PhotoComposer.compose(
             photos: photos,
-            layout: layout,
+            layout: drawn,
             canvas: sidecar.canvas,
             mirrorFront: sidecar.mirrorFront,
             mirrorBack: sidecar.mirrorBack ?? false
@@ -654,7 +865,7 @@ final class EditorViewController: UIViewController {
     }
 
     private func setExporting(_ exporting: Bool) {
-        exportButton.isEnabled = !exporting
+        exportButton.isEnabled = !exporting && analysis == nil
         exportButton.configuration?.title = exporting ? L10n.tr("editor.exporting") : exportTitle
         progressView.progress = 0
         progressView.isHidden = !exporting || !isVideo
@@ -665,7 +876,7 @@ final class EditorViewController: UIViewController {
 
     private func exportFinished() {
         exportTask = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        keepAwake()
         setExporting(false)
         showStatus(L10n.tr("editor.exported"))
         UIAccessibility.post(notification: .announcement, argument: statusLabel.text)
@@ -675,7 +886,7 @@ final class EditorViewController: UIViewController {
 
     private func exportFailed(cancelled: Bool) {
         exportTask = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        keepAwake()
         setExporting(false)
         if !cancelled {
             showStatus(L10n.tr("editor.failed"))
@@ -703,7 +914,7 @@ final class EditorViewController: UIViewController {
     }
 
     private func clearStatus() {
-        guard !isUnreadable, !statusLabel.isHidden else { return }
+        guard !isUnreadable, analysis == nil, !statusLabel.isHidden else { return }
         statusLabel.isHidden = true
         hintLabel.isHidden = false
     }
@@ -765,6 +976,9 @@ final class EditorViewController: UIViewController {
             return attributes
         }
         configuration.cornerStyle = .large
+        // Five tools in a row leave each little room.
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 2)
+        configuration.titleLineBreakMode = .byTruncatingTail
         button.configuration = configuration
         button.accessibilityIdentifier = identifier
     }
@@ -854,6 +1068,16 @@ final class EditorViewController: UIViewController {
         )
         resetButton.showsMenuAsPrimaryAction = true
         resetButton.menu = resetMenu()
+        configureTool(
+            soundButton,
+            symbol: "speaker.wave.2",
+            title: L10n.tr("editor.sound"),
+            identifier: "editor.sound"
+        )
+        soundButton.accessibilityLabel = L10n.tr("editor.sound")
+        soundButton.showsMenuAsPrimaryAction = true
+        soundButton.menu = soundMenu()
+        soundButton.isHidden = !hasSideSounds
 
         hintLabel.font = .preferredFont(forTextStyle: .footnote)
         hintLabel.adjustsFontForContentSizeCategory = true
@@ -893,7 +1117,9 @@ final class EditorViewController: UIViewController {
     }
 
     private func buildLayout() {
-        let tools = UIStackView(arrangedSubviews: [layoutButton, swapButton, everywhereButton, resetButton])
+        let tools = UIStackView(arrangedSubviews: [
+            layoutButton, swapButton, everywhereButton, soundButton, resetButton,
+        ])
         tools.axis = .horizontal
         tools.distribution = .fillEqually
         tools.spacing = 8
@@ -949,6 +1175,7 @@ final class EditorViewController: UIViewController {
         view.insertSubview(sectionOutline, belowSubview: pipHandle)
         sectionBar.isHidden = true
         sectionBar.onSelect = { [weak self] position in self?.showSection(position) }
+        sectionBar.onFollow = { [weak self] in self?.update { $0.setFollowsFace(!$0.followsFace) } }
         sectionBar.onDone = { [weak self] in self?.setChoosingSection(false) }
         view.addSubview(sectionBar)
     }
@@ -957,7 +1184,7 @@ final class EditorViewController: UIViewController {
     /// while its section is chosen.
     private func layoutOverlays() {
         guard isViewLoaded, stage.bounds.width > 0 else { return }
-        let layout = currentLayout
+        let layout = shownLayout
         guard let index = layout.pipIndex else {
             isChoosingSection = false
             pipHandle.isHidden = true
@@ -986,7 +1213,7 @@ final class EditorViewController: UIViewController {
             let axis = sourceAspect(for: pane.camera).flatMap { aspect in
                 pane.cropAxis(canvasAspect: canvas.aspect, sourceAspect: aspect)
             }
-            sectionBar.show(axis: axis, quarterTurns: 0)
+            sectionBar.show(axis: axis, quarterTurns: 0, follows: layout.followsFace)
             let half = SectionBar.size.height / 2
             let wanted = frame.midY > stageFrame.midY ? frame.minY - 12 - half : frame.maxY + 12 + half
             let top = stageFrame.minY + 8 + half
@@ -1024,7 +1251,17 @@ final class EditorViewController: UIViewController {
     /// UI tests read the layout on the screen here.
     private func updateCanvasValue() {
         let layout = currentLayout
-        stage.accessibilityValue = "\(layout.preset.rawValue),\(layout.primary.rawValue),\(timeline.events.count)"
+        var value = "\(layout.preset.rawValue),\(layout.primary.rawValue),\(timeline.events.count)"
+        if let index = layout.followingPane {
+            value += ",face"
+            if facePaths.hasFaces(of: layout.panes[index].camera) {
+                value += ",tracked"
+            }
+        }
+        if analysis != nil {
+            value += ",analysing"
+        }
+        stage.accessibilityValue = value
     }
 }
 

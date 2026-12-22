@@ -59,13 +59,21 @@ enum Recompositor {
         ]
         var tracks: [CameraPosition: AVAssetTrack] = [:]
         var turns: [CameraPosition: Int] = [:]
+        // The aspects of the upright pictures.
+        var aspects: [CameraPosition: Double] = [:]
         for (camera, asset) in assets {
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                 throw RecompositorError.missingTrack
             }
             tracks[camera] = track
             turns[camera] = try await Recompositor.turns(from: track.load(.preferredTransform))
+            let size = try await track.load(.naturalSize)
+            if size.width > 0, size.height > 0 {
+                let isTurned = turns[camera, default: 0] % 2 != 0
+                aspects[camera] = Double(isTurned ? size.height / size.width : size.width / size.height)
+            }
         }
+        let faces = FacePaths(sidecar)
         guard
             let backAsset = assets[.back], let frontAsset = assets[.front],
             let backTrack = tracks[.back], let frontTrack = tracks[.front]
@@ -73,7 +81,7 @@ enum Recompositor {
             throw RecompositorError.missingTrack
         }
         let duration = try await backAsset.load(.duration).seconds
-        let audioTrack = try await backAsset.loadTracks(withMediaType: .audio).first
+        var sounds = try await ExportSound(assets: assets, hasSideSounds: sidecar.hasSideSounds)
         let frameRate = sidecar.frameRate ?? 30
 
         let pixelSettings: [String: Any] = [
@@ -92,18 +100,7 @@ enum Recompositor {
         let frontReader = try sidecar.files.isOneFile ? nil : AVAssetReader(asset: frontAsset)
         let backOutput = try videoOutput(backTrack, reader: backReader)
         let frontOutput = try frontReader.map { try videoOutput(frontTrack, reader: $0) }
-        // The sound has a reader of its own: the writer takes it seconds ahead of the pictures.
-        let audioReader = try audioTrack.map { _ in try AVAssetReader(asset: backAsset) }
-        var audioOutput: AVAssetReaderTrackOutput?
-        if let audioTrack, let audioReader {
-            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM]
-            let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
-            if audioReader.canAdd(output) {
-                audioReader.add(output)
-                audioOutput = output
-            }
-        }
-        let readers = [backReader, frontReader, audioOutput == nil ? nil : audioReader].compactMap(\.self)
+        let readers = [backReader, frontReader].compactMap(\.self) + sounds.readers
         for reader in readers where !reader.startReading() {
             throw RecompositorError.cannotRead(reader.error?.localizedDescription ?? "start")
         }
@@ -129,7 +126,13 @@ enum Recompositor {
         #else
         let realTime = false
         #endif
-        let writer = try VideoWriter(url: output, format: format, audio: audioOutput != nil, realTime: realTime)
+        let writer = try VideoWriter(
+            url: output,
+            format: format,
+            audio: !sounds.isEmpty,
+            realTime: realTime,
+            position: sidecar.location
+        )
         let began = Date()
 
         let timeline: LayoutTimeline = switch choice {
@@ -166,11 +169,20 @@ enum Recompositor {
             var picture = nextPicture(backOutput)
             var front = nextPicture(frontOutput)
             var nextFront = nextPicture(frontOutput)
-            var sound = audioOutput?.copyNextSampleBuffer()
             guard let first = picture else {
                 throw RecompositorError.cannotRead(backReader.error?.localizedDescription ?? "no pictures")
             }
-            try writer.start(at: CMSampleBufferGetPresentationTimeStamp(first))
+            let start = CMSampleBufferGetPresentationTimeStamp(first)
+            try writer.start(at: start)
+            if sidecar.hasSideSounds {
+                let curve = SoundCurve(
+                    timeline: timeline,
+                    mix: sidecar.soundMix ?? .follow,
+                    sharedFrom: sidecar.soundSharedFrom
+                )
+                sounds.mix(curve, from: start)
+            }
+            var sound = sounds.next()
             var waitingSince: Date?
 
             feed: while true {
@@ -201,7 +213,7 @@ enum Recompositor {
                     if let sound {
                         writer.append(audio: sound)
                     }
-                    sound = audioOutput?.copyNextSampleBuffer()
+                    sound = sounds.next()
                 case .picture:
                     guard let back = picture else { continue }
                     picture = nextPicture(backOutput)
@@ -221,7 +233,11 @@ enum Recompositor {
                         buffers[.front] = frontBuffer
                     }
                     var request = RenderRequest(
-                        layout: timeline.layout(at: time.seconds),
+                        layout: faces.resolve(
+                            timeline.layout(at: time.seconds),
+                            at: time.seconds,
+                            canvasAspect: sidecar.canvas.aspect
+                        ) { aspects[$0] },
                         buffers: buffers,
                         sidecar: sidecar,
                         turns: turns
@@ -258,5 +274,71 @@ enum Recompositor {
         progress(1)
         Diagnostics.shared.log("export", "recomposed \(frames) frames to \(output.lastPathComponent)")
         return try result.get()
+    }
+}
+
+/// The sound of an export: the track of the back file as it is, or front and back sound mixed as the editor plays
+/// them. Each track has a reader of its own: the writer takes the sound seconds ahead of the pictures.
+private struct ExportSound {
+    private(set) var readers: [AVAssetReader] = []
+    private var outputs: [CameraPosition: AVAssetReaderTrackOutput] = [:]
+    private var pending: [CameraPosition: CMSampleBuffer] = [:]
+    private var mixdown: SoundMixdown?
+
+    var isEmpty: Bool {
+        outputs.isEmpty
+    }
+
+    init(assets: [CameraPosition: AVURLAsset], hasSideSounds: Bool) async throws {
+        var settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM]
+        if hasSideSounds {
+            // The mixer reads the samples itself, so their layout is not left to the reader.
+            settings[AVLinearPCMBitDepthKey] = 32
+            settings[AVLinearPCMIsFloatKey] = true
+            settings[AVLinearPCMIsBigEndianKey] = false
+            settings[AVLinearPCMIsNonInterleaved] = false
+        }
+        for side in hasSideSounds ? CameraPosition.allCases : [.back] {
+            guard let asset = assets[side], let track = try await asset.loadTracks(withMediaType: .audio).first
+            else { continue }
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+            guard reader.canAdd(output) else { continue }
+            reader.add(output)
+            readers.append(reader)
+            outputs[side] = output
+        }
+    }
+
+    /// Both sides become one, with nothing before `start`.
+    mutating func mix(_ curve: SoundCurve, from start: CMTime) {
+        // Offline there is no hurry: a side is never left out because its reader hands out longer pieces.
+        mixdown = SoundMixdown(curve: curve, start: start, wait: 2)
+        for side in CameraPosition.allCases {
+            read(side)
+        }
+    }
+
+    mutating func next() -> CMSampleBuffer? {
+        guard mixdown != nil else { return outputs[.back]?.copyNextSampleBuffer() }
+        while true {
+            if let sound = mixdown?.drain() {
+                return sound
+            }
+            // The side that is behind goes on: neither runs far ahead of the other.
+            let behind = pending.min {
+                CMSampleBufferGetPresentationTimeStamp($0.value) < CMSampleBufferGetPresentationTimeStamp($1.value)
+            }
+            guard let behind else { return mixdown?.finish() }
+            mixdown?.add(behind.value, side: behind.key)
+            read(behind.key)
+        }
+    }
+
+    private mutating func read(_ side: CameraPosition) {
+        pending[side] = outputs[side]?.copyNextSampleBuffer()
+        if pending[side] == nil {
+            mixdown?.close(side)
+        }
     }
 }

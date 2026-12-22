@@ -154,6 +154,15 @@ final class DiagnosticsViewController: UIViewController {
         return parts.joined(separator: " · ")
     }
 
+    private func stabilizationText(_ report: DiagnosticsReport) -> String {
+        guard let cameras = report.stabilized else { return L10n.tr("diagnostics.stabilization.off") }
+        guard !cameras.isEmpty else { return L10n.tr("diagnostics.stabilization.none") }
+        let second = report.active?.second ?? .front
+        return cameras
+            .map { L10n.tr($0 == .back ? "diagnostics.back" : secondKey(second)) }
+            .joined(separator: " · ")
+    }
+
     private func secondKey(_ second: SecondSource) -> String {
         switch second {
         case .front: "diagnostics.front"
@@ -193,6 +202,7 @@ final class DiagnosticsViewController: UIViewController {
         lines.append(field("diagnostics.app", "\(report.appVersion) (\(report.build))"))
         lines.append(field("diagnostics.multiCam", yesNo(report.multiCamSupported)))
         lines.append(field("diagnostics.active", activeText(report.active)))
+        lines.append(field("diagnostics.stabilization", stabilizationText(report)))
         for mode in CaptureMode.allCases {
             let seconds: [SecondSource] = mode == .dual ? SecondSource.allCases : [.front]
             for second in seconds {

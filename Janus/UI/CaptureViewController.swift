@@ -27,6 +27,14 @@ final class CaptureViewController: UIViewController {
     private let reticle = FocusReticle()
     private let lockButton = LockButton()
     private var shownBias: Double?
+    private let zoomPill = ZoomPill()
+    private var zoomPillCentre: NSLayoutConstraint?
+    /// Keeps the pill off the place where the small picture starts out.
+    private var zoomPillLimit: NSLayoutConstraint?
+    /// The camera of the large picture the running pinch began on; nil while it resizes or crops the small one.
+    private var pinchedCamera: CameraPosition?
+    /// Crop zooms of pictures that are large for now: they apply again once their picture is small.
+    private var parkedCrops: [CameraPosition: Double] = [:]
     /// The running drag moves the sun beside the tapped place, not a picture.
     private var setsExposure = false
     private var deniedView: UIView?
@@ -90,6 +98,7 @@ final class CaptureViewController: UIViewController {
         buildBadge()
         buildControls()
         buildSideControls()
+        buildZoomPill()
         buildTopButtons()
         buildViewfinder()
         buildCaptureButtons()
@@ -104,6 +113,13 @@ final class CaptureViewController: UIViewController {
             self,
             selector: #selector(recheckAccess),
             name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        // iOS shows a permission dialog only to an active app: location is asked for again then.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateViewfinder),
+            name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -209,7 +225,9 @@ final class CaptureViewController: UIViewController {
         previewView.translatesAutoresizingMaskIntoConstraints = false
         previewView.isAccessibilityElement = true
         previewView.accessibilityIdentifier = "capture.preview"
-        if !AppEnvironment.isUITest {
+        if AppEnvironment.isUITest {
+            previewView.valueProvider = { [weak self] in self?.layoutValue ?? "" }
+        } else {
             // VoiceOver cannot double-tap or hold the preview: the same actions by name.
             previewView.accessibilityLabel = L10n.tr("capture.preview")
             previewView.accessibilityCustomActions = [
@@ -255,6 +273,7 @@ final class CaptureViewController: UIViewController {
         view.insertSubview(sectionOutline, aboveSubview: previewView)
         sectionBar.isHidden = true
         sectionBar.onSelect = { [weak self] position in self?.showSection(position) }
+        sectionBar.onFollow = { [weak self] in self?.update { $0.setFollowsFace(!$0.followsFace) } }
         sectionBar.onDone = { [weak self] in self?.setChoosingSection(false) }
         view.insertSubview(sectionBar, aboveSubview: sectionOutline)
     }
@@ -275,7 +294,9 @@ final class CaptureViewController: UIViewController {
         guard let aspect = sourceAspect(for: camera) else { return }
         let canvasAspect = snapshot.canvas.aspect
         let mirrored = isMirrored(camera)
+        let shown = shownLayout
         update {
+            $0.takeSection(paneAt: index, from: shown)
             $0.setCropSection(
                 position,
                 paneAt: index,
@@ -286,9 +307,17 @@ final class CaptureViewController: UIViewController {
         }
     }
 
+    /// The layout as the preview draws it: with the section of a picture that follows a face.
+    private var shownLayout: LayoutState {
+        let layout = engine.layout
+        guard let index = layout.followingPane, let aspect = sourceAspect(for: layout.panes[index].camera)
+        else { return layout }
+        return layout.following(engine.faceAim, canvasAspect: snapshot.canvas.aspect, sourceAspect: aspect)
+    }
+
     /// The outline lies on the small picture, the buttons beside it on the side with more room.
     private func layoutSectionControls() {
-        let layout = engine.layout
+        let layout = shownLayout
         guard isChoosingSection, snapshot.mode == .dual, let index = layout.pipIndex else {
             isChoosingSection = false
             sectionOutline.isHidden = true
@@ -313,7 +342,7 @@ final class CaptureViewController: UIViewController {
             pane.cropAxis(canvasAspect: snapshot.canvas.aspect, sourceAspect: aspect)
         }
         sectionBar.isHidden = false
-        sectionBar.show(axis: axis, quarterTurns: mapping.quarterTurns)
+        sectionBar.show(axis: axis, quarterTurns: mapping.quarterTurns, follows: layout.followsFace)
         let half = SectionBar.size.height / 2
         let above = frame.minY - 12 - half
         let below = frame.maxY + 12 + half
@@ -684,10 +713,97 @@ final class CaptureViewController: UIViewController {
         exposurePanel.isHidden = !shows
         sideControls.isHidden = shows
         layoutSectionControls()
+        updateZoom()
         UIAccessibility.post(
             notification: .layoutChanged,
             argument: shows ? exposurePanel.focusElement : exposureButton
         )
+    }
+
+    // MARK: Zoom
+
+    private func buildZoomPill() {
+        zoomPill.translatesAutoresizingMaskIntoConstraints = false
+        zoomPill.isHidden = true
+        zoomPill.onSelect = { [weak self] factor in
+            guard let self else { return }
+            setZoom(factor, of: engine.layout.primary, settles: true, ramps: true)
+        }
+        zoomPill.onScale = { [weak self] scale, settles in
+            guard let self else { return }
+            let slot = engine.layout.primary
+            guard let factor = zoom(of: slot)?.factor else { return }
+            setZoom(factor * scale, of: slot, settles: settles)
+        }
+        view.addSubview(zoomPill)
+        // Above the shutter, clear of the buttons beside it; its items narrow where there is not enough room.
+        let center = zoomPill.centerXAnchor.constraint(equalTo: shutter.centerXAnchor)
+        center.priority = .defaultLow
+        zoomPillCentre = center
+        let beforeSmallPicture = NSLayoutConstraint(
+            item: zoomPill,
+            attribute: .trailing,
+            relatedBy: .lessThanOrEqual,
+            toItem: view,
+            attribute: .trailing,
+            multiplier: 1 - LayoutLimits.pipMargin - LayoutLimits.pipDefaultSize,
+            constant: -8
+        )
+        // The gap gives way on a screen too narrow for the smallest items.
+        beforeSmallPicture.priority = UILayoutPriority(999)
+        zoomPillLimit = beforeSmallPicture
+        NSLayoutConstraint.activate([
+            center,
+            zoomPill.leadingAnchor.constraint(greaterThanOrEqualTo: sideControls.trailingAnchor, constant: 4),
+            zoomPill.centerYAnchor.constraint(equalTo: sideControls.centerYAnchor),
+        ])
+    }
+
+    /// A video keeps the lens it runs on, from the start of its countdown. A photo waits for a lens change.
+    private var maySwitchLens: Bool {
+        !snapshot.isRecording && !snapshot.isStarting && countdown.shot != .video
+    }
+
+    /// The zoom of the picture in a slot. One camera shown twice zooms by the crop of the picture.
+    private func zoom(of slot: CameraPosition) -> Zoom? {
+        guard let info = snapshot.zoom[slot] else { return nil }
+        guard info.isShownTwice else { return engine.zoomControl.zoom(for: info, maySwitch: maySwitchLens) }
+        let layout = engine.layout
+        return layout.paneIndex(for: slot).map { index in
+            ZoomPolicy.zoom(layout.panes[index].cropZoom, info: info, maySwitch: true)
+        }
+    }
+
+    private func setZoom(_ factor: Double, of slot: CameraPosition, settles: Bool, ramps: Bool = false) {
+        guard snapshot.shownTwice == nil else {
+            guard let index = engine.layout.paneIndex(for: slot) else { return }
+            update { layout in
+                layout.zoomCrop(paneAt: index, scale: factor / layout.panes[index].cropZoom)
+            }
+            return
+        }
+        engine.setZoom(factor, of: slot, settles: settles, ramps: ramps)
+        updateZoom()
+        layoutReticle()
+    }
+
+    /// The pill is about the large picture, the first one where both are that large; during a pinch about the one
+    /// under the fingers.
+    private func updateZoom() {
+        // With a small picture the pill moves aside for it; without one the middle counts for more than the width
+        // of the items.
+        let hasSmallPicture = engine.layout.pipIndex != nil
+        zoomPillLimit?.isActive = hasSmallPicture
+        zoomPillCentre?.priority = hasSmallPicture ? .defaultLow : UILayoutPriority(751)
+        guard snapshot.isReady, exposurePanel.isHidden,
+              let shown = zoom(of: pinchedCamera ?? engine.layout.primary),
+              shown.items.count > 1
+        else {
+            zoomPill.isHidden = true
+            return
+        }
+        zoomPill.isHidden = false
+        zoomPill.show(shown)
     }
 
     // MARK: Torch and self-timer
@@ -853,6 +969,7 @@ final class CaptureViewController: UIViewController {
         let cancels = countdown.isRunning ? L10n.tr("capture.selfTimer.cancel") : nil
         shutter.accessibilityLabel = cancels ?? L10n.tr(snapshot.isRecording ? "capture.stop" : "capture.record")
         photoButton.accessibilityLabel = cancels ?? L10n.tr("capture.photo")
+        updateZoom()
     }
 
     // MARK: Viewfinder
@@ -920,8 +1037,8 @@ final class CaptureViewController: UIViewController {
         snapshot.isReady && sleepView == nil && deniedView == nil && !isCovered && !isInBackground
     }
 
-    /// Grid, level, hardware buttons and a running self-timer all depend on the picture being there.
-    private func updateViewfinder() {
+    /// Grid, level, location, hardware buttons and a running self-timer all depend on the picture being there.
+    @objc private func updateViewfinder() {
         let settings = SettingsStore.shared.settings
         captureButtons?.isEnabled = takesCaptureButtons
         if AppEnvironment.isUITest {
@@ -931,6 +1048,10 @@ final class CaptureViewController: UIViewController {
         gridOverlay.isHidden = !settings.grid || !snapshot.isReady
         layoutGrid()
         showLevel(settings.level && camerasRun)
+        // The place is only looked up while a capture is possible.
+        engine.location?.setRunning(
+            settings.location && sleepView == nil && deniedView == nil && !isCovered && !isInBackground
+        )
         if !camerasRun {
             cancelCountdown()
         }
@@ -987,8 +1108,10 @@ final class CaptureViewController: UIViewController {
         guard !levelOverlay.isHidden else { return }
         if levelMeter.update(x: x, y: y, z: z) {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            // Said, since the lines are no element that would lie over the picture. Not into a recording.
-            if !snapshot.isRecording {
+            // Said, since the lines are no element that would lie over the picture. Not into a recording, over the
+            // numbers of the self-timer or under the sheet.
+            let isBusy = snapshot.isRecording || snapshot.isStarting || countdown.isRunning || isChoosingLayout
+            if !isBusy, levelMeter.say(at: CACurrentMediaTime()) {
                 UIAccessibility.post(notification: .announcement, argument: L10n.tr("capture.level.level"))
             }
         }
@@ -1036,6 +1159,10 @@ final class CaptureViewController: UIViewController {
 
     private func apply(_ snapshot: EngineSnapshot) {
         let wasRecording = self.snapshot.isRecording
+        if snapshot.second != self.snapshot.second {
+            // Other cameras: their pictures start over.
+            parkedCrops = [:]
+        }
         self.snapshot = snapshot
         allowHaptics(!snapshot.isRecording && !snapshot.isStarting)
         // A wait that was begun before the recording showed must not outlive it.
@@ -1111,15 +1238,18 @@ final class CaptureViewController: UIViewController {
         layoutPiPHandle()
         layoutReticle()
         layoutGrid()
-        guard AppEnvironment.isUITest else {
-            previewView.accessibilityValue = switch engine.layout.preset {
-            case .pip: L10n.tr("capture.layout.pip")
-            case .sideBySide: L10n.tr("capture.layout.sideBySide")
-            case .topBottom: L10n.tr("capture.layout.topBottom")
-            }
-            return
+        updateZoom()
+        guard !AppEnvironment.isUITest else { return }
+        previewView.accessibilityValue = switch engine.layout.preset {
+        case .pip: L10n.tr("capture.layout.pip")
+        case .sideBySide: L10n.tr("capture.layout.sideBySide")
+        case .topBottom: L10n.tr("capture.layout.topBottom")
         }
-        let layout = engine.layout
+    }
+
+    /// What UI tests read from the preview: every picture as it is drawn.
+    private var layoutValue: String {
+        let layout = shownLayout
         let frames = layout.panes.map { pane in
             String(
                 format: "%@:%.3f,%.3f,%.3f,%.3f,%.2f,%.3f,%.3f",
@@ -1133,8 +1263,7 @@ final class CaptureViewController: UIViewController {
                 pane.cropCenter.y
             )
         }
-        previewView.accessibilityValue = ([layout.preset.rawValue, layout.primary.rawValue] + frames)
-            .joined(separator: "|")
+        return ([layout.preset.rawValue, layout.primary.rawValue] + frames).joined(separator: "|")
     }
 
     private func show(_ notice: EngineNotice) {
@@ -1572,7 +1701,12 @@ final class CaptureViewController: UIViewController {
             ))
             let point = canvasPoint(recognizer)
             let canvasAspect = snapshot.canvas.aspect
+            let shown = shownLayout
             update { layout in
+                // A section dragged by hand starts from where the face had it.
+                if case let .crop(index) = drag {
+                    layout.takeSection(paneAt: index, from: shown)
+                }
                 layout.apply(
                     drag,
                     delta: delta,
@@ -1603,35 +1737,29 @@ final class CaptureViewController: UIViewController {
     }
 
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        guard snapshot.mode == .dual else { return }
         switch recognizer.state {
         case .began:
             pinchAxis = axis(of: recognizer)
             pinchedPiP = false
+            pinchedCamera = largePicture(at: canvasPoint(recognizer))
         case .changed:
             let scale = Double(recognizer.scale)
             recognizer.scale = 1
-            let point = canvasPoint(recognizer)
-            let aspect = snapshot.canvas.aspect
-            // The canvas is turned against the view by an odd number of quarter turns: its axes swap.
-            let turned = mapping.quarterTurns % 2 == 1
-            let viewAxis = pinchAxis
-            let zoomsPiP = isChoosingSection
-            var resizedPiP = false
-            update { layout in
-                resizedPiP = layout.pinch(
-                    scale: scale,
-                    at: point,
-                    axis: viewAxis,
-                    turned: turned,
-                    choosingSection: zoomsPiP,
-                    canvasAspect: aspect
-                )
-            }
-            if resizedPiP {
-                pinchedPiP = true
+            // One camera shown twice has no zoom of its own for each picture: the pinched one is cropped.
+            if let camera = pinchedCamera, snapshot.shownTwice == nil {
+                if let factor = zoom(of: camera)?.factor {
+                    setZoom(factor * scale, of: camera, settles: false)
+                }
+            } else {
+                pinchPicture(recognizer, scale: scale)
             }
         case .ended, .cancelled, .failed:
+            // The back camera changes its lens only now, never in the middle of a pinch.
+            if let camera = pinchedCamera, snapshot.shownTwice == nil, let factor = zoom(of: camera)?.factor {
+                setZoom(factor, of: camera, settles: true)
+            }
+            pinchedCamera = nil
+            updateZoom()
             if pinchedPiP {
                 let insets = snapInsets
                 let aspect = snapshot.canvas.aspect
@@ -1640,6 +1768,44 @@ final class CaptureViewController: UIViewController {
             pinchedPiP = false
         default:
             break
+        }
+    }
+
+    /// The camera of the large picture at this place; nil on the small one, which a pinch resizes or crops.
+    private func largePicture(at point: LayoutPoint) -> CameraPosition? {
+        let layout = engine.layout
+        if let pip = layout.pipIndex, layout.panes[pip].frame.contains(point, margin: LayoutLimits.pipPinchMargin) {
+            return nil
+        }
+        return layout.paneIndex(at: point).map { layout.panes[$0].camera }
+    }
+
+    private func pinchPicture(_ recognizer: UIPinchGestureRecognizer, scale: Double) {
+        guard snapshot.mode == .dual else { return }
+        var point = canvasPoint(recognizer)
+        // A pinch that began on the small picture stays with it: the large one must not be cropped on the way out.
+        let layout = engine.layout
+        if snapshot.shownTwice == nil, let pip = layout.pipIndex {
+            point = layout.panes[pip].frame.center
+        }
+        let aspect = snapshot.canvas.aspect
+        // The canvas is turned against the view by an odd number of quarter turns: its axes swap.
+        let turned = mapping.quarterTurns % 2 == 1
+        let viewAxis = pinchAxis
+        let zoomsPiP = isChoosingSection
+        var resizedPiP = false
+        update { layout in
+            resizedPiP = layout.pinch(
+                scale: scale,
+                at: point,
+                axis: viewAxis,
+                turned: turned,
+                choosingSection: zoomsPiP,
+                canvasAspect: aspect
+            )
+        }
+        if resizedPiP {
+            pinchedPiP = true
         }
     }
 
@@ -1670,7 +1836,11 @@ final class CaptureViewController: UIViewController {
 
     @objc private func handleDoubleTap() {
         if snapshot.mode == .dual, snapshot.shownTwice == nil {
-            update { $0.swap() }
+            update { layout in
+                layout.swap()
+                // Each camera keeps its zoom; the crop zoom belongs to the small picture.
+                layout.parkCropZooms(&parkedCrops)
+            }
         } else if snapshot.mode == .dual {
             guard !snapshot.isRecording, !snapshot.isStarting else { return }
             SettingsStore.shared.update { $0.sameCamera = $0.sameCamera.other }
@@ -1700,10 +1870,12 @@ final class CaptureViewController: UIViewController {
         ]
         let aspect = snapshot.canvas.aspect
         let style = SettingsStore.shared.settings.pipStyle
+        let followsFace = SettingsStore.shared.settings.followFace
         for (preset, key) in presets {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
                 self?.setChoosingLayout(false)
-                self?.update { $0.choose(preset, style: style, canvasAspect: aspect) }
+                self?.parkedCrops = [:]
+                self?.update { $0.choose(preset, style: style, followsFace: followsFace, canvasAspect: aspect) }
             }
             action.accessibilityIdentifier = "layout.\(preset.rawValue)"
             sheet.addAction(action)
@@ -1717,7 +1889,15 @@ final class CaptureViewController: UIViewController {
         for (key, identifier, shape) in shapes {
             let action = UIAlertAction(title: L10n.tr(key), style: .default) { [weak self] _ in
                 self?.setChoosingLayout(false)
-                self?.update { $0.choosePiPShape(shape, style: style, canvasAspect: aspect, insets: insets) }
+                self?.update {
+                    $0.choosePiPShape(
+                        shape,
+                        style: style,
+                        followsFace: followsFace,
+                        canvasAspect: aspect,
+                        insets: insets
+                    )
+                }
             }
             action.accessibilityIdentifier = identifier
             sheet.addAction(action)

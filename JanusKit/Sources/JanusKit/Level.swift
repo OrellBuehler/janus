@@ -13,6 +13,9 @@ public struct LevelMeter: Equatable, Sendable {
     public static let upright = 0.85
     /// How far past the middle between two sides the phone turns before the other side counts.
     static let sideRelease = 50.0
+    /// The seconds in which "level" is not said again: held at the edge of the tolerance, the phone becomes level
+    /// over and over.
+    public static let quietSeconds = 4.0
 
     /// Degrees the phone is turned clockwise from upright.
     public private(set) var roll = 0.0
@@ -20,8 +23,18 @@ public struct LevelMeter: Equatable, Sendable {
     public private(set) var quarter = 0
     public private(set) var isLevel = false
     public private(set) var isShown = false
+    private var saidAt: Double?
 
     public init() {}
+
+    /// Whether to say "level" at `time` (seconds on any steady clock); a yes counts as said.
+    public mutating func say(at time: Double) -> Bool {
+        if let saidAt, time - saidAt < Self.quietSeconds {
+            return false
+        }
+        saidAt = time
+        return true
+    }
 
     /// Degrees from the horizon of the side the phone is held on.
     public var deviation: Double {

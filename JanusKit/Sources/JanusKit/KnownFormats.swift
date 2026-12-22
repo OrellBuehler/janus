@@ -5,20 +5,29 @@ public struct FormatKey: Codable, Hashable, Sendable {
     public var second: SecondSource
     public var photoPixelLimit: Int?
     public var candidate: Candidate
+    /// The back lens in the main picture; nil for the wide one, as in caches from before there was a choice.
+    public var lens: Lens?
+    /// The cameras asked to run stabilized; nil for none, as in formats stored without it.
+    public var stabilizing: Set<CameraPosition>?
 
     public init(
         mode: CaptureMode,
         singleCamera: CameraPosition,
         second: SecondSource,
         photoPixelLimit: Int?,
-        candidate: Candidate
+        candidate: Candidate,
+        lens: Lens = .wide,
+        stabilizing: Set<CameraPosition> = []
     ) {
         self.mode = mode
-        // The camera only matters in single mode, the second picture only in dual mode.
+        // The camera only matters in single mode, the second picture only in dual mode, the lens only where the back
+        // camera runs.
         self.singleCamera = mode == .single ? singleCamera : .back
         self.second = mode == .dual ? second : .front
+        self.lens = lens == .wide || (mode == .single && singleCamera == .front) ? nil : lens
         self.photoPixelLimit = photoPixelLimit
         self.candidate = candidate
+        self.stabilizing = stabilizing.isEmpty ? nil : stabilizing
     }
 }
 
@@ -28,12 +37,22 @@ public struct FormatVerdict: Codable, Hashable, Sendable {
     public var photoOutputs: Bool
     /// The photo limit that fitted the budget; can be lower than the one asked for.
     public var photoPixelLimit: Int?
+    /// The cameras that took the stabilization that was asked for; none when it did not fit, nil when none was
+    /// asked for.
+    public var stabilized: Set<CameraPosition>?
 
-    public init(usable: Bool, hardwareCost: Double? = nil, photoOutputs: Bool = false, photoPixelLimit: Int? = nil) {
+    public init(
+        usable: Bool,
+        hardwareCost: Double? = nil,
+        photoOutputs: Bool = false,
+        photoPixelLimit: Int? = nil,
+        stabilized: Set<CameraPosition>? = nil
+    ) {
         self.usable = usable
         self.hardwareCost = hardwareCost
         self.photoOutputs = photoOutputs
         self.photoPixelLimit = photoPixelLimit
+        self.stabilized = stabilized
     }
 
     public static let rejected = FormatVerdict(usable: false)
@@ -58,13 +77,28 @@ public struct KnownFormats: Codable, Hashable, Sendable {
         set { verdicts[key] = newValue }
     }
 
-    public func pick(from plan: [Candidate], key: (Candidate) -> FormatKey) -> Pick {
+    /// `fits` passes over verdicts that are usable, but not for what is wanted now.
+    public func pick(
+        from plan: [Candidate],
+        key: (Candidate) -> FormatKey,
+        where fits: (FormatVerdict) -> Bool = { _ in true }
+    ) -> Pick {
         for candidate in plan {
             guard let verdict = verdicts[key(candidate)] else { return .unknown }
-            if verdict.usable {
+            if verdict.usable, fits(verdict) {
                 return .known(candidate, verdict)
             }
         }
         return .none
+    }
+
+    /// The preview of a format whose cameras `taken` are stabilized. It is tried like a measured one, which asks
+    /// for exactly those and takes nothing less.
+    public func preview(
+        from plan: [Candidate],
+        stabilizing taken: Set<CameraPosition>,
+        key: (Candidate, Set<CameraPosition>) -> FormatKey
+    ) -> Pick {
+        pick(from: plan, key: { key($0, taken) }, where: { ($0.stabilized ?? []) == taken })
     }
 }

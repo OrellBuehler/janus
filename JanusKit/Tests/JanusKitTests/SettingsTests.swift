@@ -89,6 +89,8 @@ struct AppSettingsTests {
         #expect(!settings.level)
         #expect(settings.volumeButtons == .video)
         #expect(settings.selfTimer == .off)
+        #expect(settings.sound == .everything)
+        #expect(!settings.followFace)
     }
 
     @Test func captureSettingsAreKeptPerMode() {
@@ -169,6 +171,20 @@ struct ViewfinderSettingsTests {
     }
 }
 
+struct StabilizationSettingTests {
+    @Test func isOffUnlessSwitchedOn() throws {
+        #expect(!AppSettings().stabilization)
+        let settings = AppSettings(stabilization: true)
+        var data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data) == settings)
+
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["stabilization"] = nil
+        data = try JSONSerialization.data(withJSONObject: object)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data) == AppSettings())
+    }
+}
+
 struct VideoQualityTests {
     @Test func sliderPositionsRoundTrip() {
         #expect(VideoQuality.allCases.map(\.position) == [0, 0.25, 0.5, 0.75, 1])
@@ -193,6 +209,29 @@ struct VideoQualityTests {
         #expect(try decode() == .standard)
         object["videoQuality"] = nil
         #expect(try decode() == .standard)
+    }
+}
+
+struct SoundSourceTests {
+    @Test func rawValuesAreStable() {
+        #expect(SoundSource.allCases.map(\.rawValue) == ["everything", "frontAndBack"])
+        #expect(SoundMix.allCases.map(\.rawValue) == ["follow", "front", "back", "both"])
+    }
+
+    @Test func missingOrUnknownStoredValuesMeanEverything() throws {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings(sound: .frontAndBack)))
+                as? [String: Any]
+        )
+        func decode() throws -> SoundSource {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            return try JSONDecoder().decode(AppSettings.self, from: data).sound
+        }
+        #expect(try decode() == .frontAndBack)
+        object["sound"] = "surround"
+        #expect(try decode() == .everything)
+        object["sound"] = nil
+        #expect(try decode() == .everything)
     }
 }
 
@@ -249,6 +288,15 @@ struct SecondSourceTests {
         #expect(decoded.singleCamera == .front)
         #expect(decoded.dual.resolution == .hd1080)
         #expect(!decoded.mirrorFront)
+    }
+
+    @Test func followingTheFaceIsOffUntilItIsChosen() throws {
+        let data = try JSONEncoder().encode(AppSettings(followFace: true))
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).followFace)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["followFace"] = nil
+        let old = try JSONSerialization.data(withJSONObject: object)
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: old).followFace)
     }
 
     @Test func anUnknownStoredSecondSourceFallsBackToFront() throws {

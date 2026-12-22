@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import ImageIO
 import JanusKit
 import QuartzCore
 
@@ -47,6 +48,10 @@ struct EngineSnapshot {
     var recordingStart: Date?
     var thermal = ThermalLevel.nominal
     var torch = TorchState.absent
+    /// What the picture of each slot can zoom with the cameras that run.
+    var zoom: [CameraPosition: ZoomInfo] = [:]
+    /// Stabilization was wanted and the cameras run without it.
+    var stabilizationUnavailable = false
     var droppedFrames = 0
     var notice: EngineNotice?
     var noticeID = 0
@@ -58,13 +63,19 @@ private struct CameraSet: Equatable {
     var second: SecondSource
     var shownTwice: CameraPosition?
     var single: CameraPosition?
+    var lens: Lens
 }
 
 /// Owns the pipeline: frames in, composited preview out, recorders in between. Everything except the few
 /// lock-protected values (layout, exposure, preview layer, snapshot) is confined to `queue`.
 final class CaptureEngine: FrameSink, @unchecked Sendable {
+    /// Posted on the main thread when `stabilizationUnavailable` changes: the settings screen says so.
+    static let stabilizationDidChange = Notification.Name("ch.orellbuehler.janus.stabilizationDidChange")
+
     let queue: DispatchQueue
     let source: FrameSource
+    /// Where captures were made; the camera screen runs it.
+    let location: LocationProvider?
     private let compositor: Compositor?
     private let library: Library
     private let store: SettingsStore
@@ -72,7 +83,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private static let imageContext = CIContext()
 
     private var sharedLayout: LayoutState
+    /// Where the face followed by the small picture was in the frame drawn last.
+    private var sharedFaceAim: FaceAim?
     private var sharedExposure = ExposureControl()
+    private var sharedZoom = ZoomControl()
     private var previewLayer: CAMetalLayer?
     private var sharedSnapshot = EngineSnapshot()
     private var listener: (@MainActor @Sendable (EngineSnapshot) -> Void)?
@@ -85,8 +99,32 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var shownTwice: CameraPosition?
     private var canvas = Canvas(width: 1080, height: 1920)
     private var orientation = SourceOrientation()
-    private var latest: [CameraPosition: CameraFrame] = [:]
+    /// Tests read it through the queue.
+    private(set) var latest: [CameraPosition: CameraFrame] = [:]
     private var recorder: Recorder?
+    /// Entered while a recording that has ended or a photo is written and saved.
+    private let writing = DispatchGroup()
+    /// Set while a recording with front and back sound can still lose them.
+    private var soundWatch: SoundWatch?
+    /// The cameras whose frames arrive stabilized, and with that later than they were captured.
+    private var stabilized: Set<CameraPosition> = []
+    /// Brings the two cameras together by the time of capture while one of them is stabilized.
+    private var pairing = FramePairing<CameraFrame>(tolerance: 1.0 / 60)
+    /// How late the frames of each camera arrive while one of two cameras is stabilized. Tests read it through the
+    /// queue.
+    private(set) var delays = ArrivalDelays()
+    /// Second cameras that are too many frames apart from the back camera to run stabilized with it.
+    private var unpairable = UnpairableCameras()
+    /// The frame rate of the format the session runs, without the cap of a hot phone.
+    private var runningRate = 30
+    /// Pictures of the running recording whose two halves are not of the same instant.
+    private var picturesApart = 0
+    private var reportsArrival = false
+    /// A recording that was stopped and waits for the frames from before the stop.
+    private var stopping: PendingStop?
+    private var stopTicket = 0
+    /// The longest a stop waits for its last frames.
+    private let drainTimeout: TimeInterval
     private var thermal = ThermalLevel.nominal
     private var ceiling = ThermalCeiling.none
     private var appliedCeiling = ThermalCeiling.none
@@ -102,9 +140,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var photoTicket = 0
     /// The photo was asked of the photo outputs and has not come back yet.
     private var photoViaOutputs = false
+    /// The photo was asked for while the cameras were being set up: it is taken once they run.
+    private var photoWaits = false
+    /// Where the pending photo was asked for.
+    private var photoPosition: Position?
     /// The rate a hot recording was capped at; nil while the format's own rate runs.
     private var cappedRate: Int?
     private var cameraSet: CameraSet?
+    /// The back lens the zoom asks for in the main picture, and the one of the last request: the wide one where the
+    /// other cannot be had.
+    private var wantedLens = Lens.wide
+    private var runningLens = Lens.wide
+    /// Lenses without a usable format: not asked for again while the app runs.
+    private var refusedLenses: Set<Lens> = []
+    private var zoomInfos: [CameraPosition: ZoomInfo] = [:]
     /// A change of the exposure or of the format looks like a new scene to the camera: until then it is none.
     private var sceneHoldsUntil: CFTimeInterval = 0
     private var isSuspended = false
@@ -117,24 +166,40 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var freeBytes: Int64?
     private var startAsked: CFTimeInterval?
     private var settingsObserver: NSObjectProtocol?
+    private let faces: FaceTracking
+    private var isFollowingFace = false
 
     init(
         source: FrameSource,
         queue: DispatchQueue,
         compositor: Compositor? = try? Compositor(),
         library: Library = .shared,
-        store: SettingsStore = .shared
+        store: SettingsStore = .shared,
+        faceDetector: FaceDetecting = VisionFaceDetector(),
+        location: LocationProvider? = nil,
+        drainTimeout: TimeInterval = 1.5
     ) {
         self.source = source
+        self.location = location
+        self.drainTimeout = drainTimeout
         self.queue = queue
         self.compositor = compositor
         self.library = library
         self.store = store
+        faces = FaceTracking(detector: faceDetector, queue: queue)
         settings = store.settings
         var initial = store.layout ?? .preset(store.settings.defaultLayout)
+        if store.layout == nil {
+            initial.setFollowsFace(store.settings.followFace)
+        }
         initial.setPiPStyle(store.settings.pipStyle)
         sharedLayout = initial
         source.sink = self
+        faces.onSample = { [weak self] sample, camera in
+            // While a stop waits for its last frames the preview is still searched: that is no part of the files.
+            guard let self, stopping?.drain.includes(sample.time) != false else { return }
+            recorder?.record(sample, of: camera)
+        }
         settingsObserver = NotificationCenter.default.addObserver(
             forName: SettingsStore.didChange,
             object: store,
@@ -158,6 +223,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     var layout: LayoutState {
         get { lock.withLock { sharedLayout } }
         set { lock.withLock { sharedLayout = newValue } }
+    }
+
+    /// With `LayoutState.following` it gives the section of a picture that follows a face as it is on the screen.
+    var faceAim: FaceAim? {
+        lock.withLock { sharedFaceAim }
     }
 
     var exposure: ExposureControl {
@@ -210,11 +280,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.isSuspended = false
             let multiCam = self.source.isMultiCamSupported
             self.publish { $0.multiCamSupported = multiCam }
+            self.unpairable = CapabilityCache.loadUnpairable()
             if let cached = CapabilityCache.load() {
                 self.table = cached
             } else {
                 guard self.recorder == nil else { return }
                 self.table = CapabilityTable()
+                // A lens that had no format is asked again.
+                self.refusedLenses = []
                 self.source.forgetFormats()
             }
             self.refreshLocalRows()
@@ -269,6 +342,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.startPrepared = false
             self.photoPending = false
             self.photoViaOutputs = false
+            self.photoWaits = false
             self.publish { $0.isStarting = false }
             self.finishRecording(reason: .interrupted, then: completion)
             self.source.stop(completion: nil)
@@ -284,6 +358,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         isSuspended = false
         updateExposure { $0.clearSpot() }
         restarts = RestartBudget()
+        if let info = zoomInfos[.back], !info.isShownTwice {
+            // A recording that the pause ended left its lens behind: the zoom picks one again.
+            wantedLens = zoomControl.zoom(for: info, maySwitch: true).lens
+        }
         configure()
     }
 
@@ -322,10 +400,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.settings = self.store.settings
             let new = self.settings
             let layoutChanged = new.defaultLayout != old.defaultLayout || new.secondSource != old.secondSource
-            if layoutChanged || new.pipStyle != old.pipStyle, self.mode == .dual {
+            let followChanged = new.followFace != old.followFace
+            if layoutChanged || followChanged || new.pipStyle != old.pipStyle, self.mode == .dual {
                 var layout = self.layout
                 if new.defaultLayout != old.defaultLayout {
                     layout.apply(new.defaultLayout, canvasAspect: self.canvas.aspect)
+                }
+                if followChanged || new.defaultLayout != old.defaultLayout {
+                    layout.setFollowsFace(new.followFace)
                 }
                 if new.secondSource != old.secondSource {
                     // A section chosen for one camera means nothing on another one.
@@ -337,7 +419,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let captureChanged = new.mode != old.mode || new.dual != old.dual || new.single != old.single
                 || new.singleCamera != old.singleCamera || new.lowPowerPreview != old.lowPowerPreview
-                || new.photoResolution != old.photoResolution
+                || new.photoResolution != old.photoResolution || new.sound != old.sound
+                || new.stabilization != old.stabilization
                 || (new.showsOneCameraTwice && new.sameCamera != old.sameCamera)
                 || (self.mode == .dual && (new.saveMode != old.saveMode || layoutChanged))
             if new.singleCamera != old.singleCamera || new.sameCamera != old.sameCamera {
@@ -361,6 +444,101 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
+    // MARK: Zoom
+
+    var zoomControl: ZoomControl {
+        lock.withLock { sharedZoom }
+    }
+
+    /// Zooms the picture of a slot as far as its camera goes. `settles` lets the back camera change its lens for it:
+    /// with a tap and when a pinch ends, never with each movement of the fingers.
+    func setZoom(_ factor: Double, of slot: CameraPosition, settles: Bool, ramps: Bool = false) {
+        let snapshot = snapshot
+        guard let info = snapshot.zoom[slot], !info.isShownTwice else { return }
+        let maySwitch = !snapshot.isRecording && !snapshot.isStarting
+        let ratio = lock.withLock {
+            let before = sharedZoom.zoom(for: info, maySwitch: false).deviceFactor
+            sharedZoom.set(factor, info: info, maySwitch: maySwitch)
+            return sharedZoom.zoom(for: info, maySwitch: false).deviceFactor / before
+        }
+        // A tapped place moves with the picture around it.
+        updateExposure { $0.zoomed(slot, by: ratio) }
+        queue.async {
+            if settles, slot == .back, self.settleLens() { return }
+            self.applyZoom(ramps: ramps)
+        }
+    }
+
+    /// Changes to the lens the zoom of the back camera belongs to, unless a recording runs or is about to. True when
+    /// the session changes for it.
+    private func settleLens() -> Bool {
+        guard let info = zoomInfos[.back], !info.isShownTwice else { return false }
+        let lens = zoomControl.zoom(for: info, maySwitch: true).lens
+        guard lens != info.running else { return false }
+        guard recorder == nil, !startPending, !startPrepared, !isSuspended else {
+            normalizeZoom()
+            publish()
+            return false
+        }
+        if photoViaOutputs {
+            // The outputs that take the photo must not be torn down under it.
+            queue.asyncAfter(deadline: .now() + 0.3) {
+                if !self.settleLens() {
+                    self.applyZoom()
+                    self.leaveFullFormat()
+                }
+            }
+            return true
+        }
+        wantedLens = lens
+        configure()
+        return true
+    }
+
+    /// What a camera is set to never says more than what it can show on the lens that runs.
+    private func normalizeZoom() {
+        lock.withLock {
+            for info in zoomInfos.values where !info.isShownTwice {
+                sharedZoom.set(sharedZoom.zoom(for: info, maySwitch: false).factor, info: info, maySwitch: false)
+            }
+        }
+    }
+
+    private func applyZoom(ramps: Bool = false) {
+        let control = zoomControl
+        let factors = zoomInfos.mapValues { control.zoom(for: $0, maySwitch: false).deviceFactor }
+        source.setZoom(factors, ramps: ramps)
+    }
+
+    private func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
+        let options = source.lensOptions(for: slot, mode: mode, second: second)
+        return slot == .back ? options.filter { !refusedLenses.contains($0.lens) } : options
+    }
+
+    private func zoomInfo(
+        for slot: CameraPosition,
+        mode: CaptureMode,
+        second: SecondSource,
+        shownTwice: CameraPosition?,
+        lens: Lens
+    ) -> ZoomInfo {
+        if let shownTwice {
+            // A zoom of the one camera would change both pictures: the large one is cropped instead.
+            return ZoomInfo(
+                camera: ZoomedCamera(slot: shownTwice, second: .same),
+                lenses: [LensOption(lens: .wide, zoom: 1 ... LayoutLimits.maxCropZoom)],
+                isShownTwice: true
+            )
+        }
+        let other = mode == .dual ? second : .front
+        return ZoomInfo(
+            camera: ZoomedCamera(slot: slot, second: other),
+            lenses: lensOptions(for: slot, mode: mode, second: second),
+            running: slot == .back ? lens : other.lens ?? .wide,
+            isFront: slot == .front && other == .front
+        )
+    }
+
     // MARK: Exposure
 
     private func applyExposure() {
@@ -381,6 +559,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private var driver: CameraPosition {
         shownTwice ?? (mode == .dual ? .back : settings.singleCamera)
+    }
+
+    private var hasTwoCameras: Bool {
+        mode == .dual && shownTwice == nil
     }
 
     /// The front camera is mirrored when the settings ask for it: as the second picture, or as both.
@@ -415,7 +597,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let shownTwice: CameraPosition? = second == .same ? settings.sameCamera : nil
         let captureMode: CaptureMode = shownTwice == nil ? mode : .single
         let camera: CameraPosition = shownTwice ?? settings.singleCamera
-        let back = source.formats(for: .back)
+        let hasMainBack = shownTwice == nil && (mode == .dual || camera == .back)
+        let canRunWanted = hasMainBack
+            && lensOptions(for: .back, mode: mode, second: second).contains { $0.lens == wantedLens }
+        let lens = canRunWanted ? wantedLens : .wide
+        if hasMainBack {
+            wantedLens = lens
+        }
+        let back = source.formats(lens: lens)
         let front = shownTwice == nil ? source.secondFormats(second) : source.formats(for: .front)
         let ceiling = ceiling
         let frontLayout: LayoutPreset? = settings.saveMode == .composited ? settings.defaultLayout : nil
@@ -451,23 +640,61 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             second: second,
             plan: candidates,
             previewPlan: previewPlan,
-            photoPixelLimit: settings.photoResolution.pixelLimit
+            photoPixelLimit: settings.photoResolution.pixelLimit,
+            sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source,
+            lens: lens,
+            stabilization: settings.stabilization,
+            unpairable: unpairable
         )
         let cameras = CameraSet(
             mode: mode,
             second: second,
             shownTwice: shownTwice,
-            single: mode == .single ? camera : nil
+            single: mode == .single ? camera : nil,
+            lens: lens
         )
+        let slots: [CameraPosition] = mode == .dual ? [.back, .front] : [camera]
+        zoomInfos = Dictionary(uniqueKeysWithValues: slots.map { slot in
+            (slot, zoomInfo(for: slot, mode: mode, second: second, shownTwice: shownTwice, lens: lens))
+        })
         if cameras != cameraSet {
-            // The tapped place belongs to the cameras before: the new ones must not start with it.
+            // The tapped place and the faces belong to the cameras before: the new ones must not start with them.
+            // Another back lens leaves the front camera as it was.
+            var withThisLens = cameraSet
+            withThisLens?.lens = cameras.lens
+            let onlyLens = withThisLens == cameras
             cameraSet = cameras
-            updateExposure { $0.clearSpot() }
+            if onlyLens {
+                faces.reset(.back)
+            } else {
+                faces.reset()
+            }
+            if !onlyLens || faceCamera(of: layout) == .back {
+                lock.withLock { sharedFaceAim = nil }
+            }
+            updateExposure { control in
+                if !onlyLens || control.spot?.camera == .back {
+                    control.clearSpot()
+                }
+            }
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
+            normalizeZoom()
         }
+        applyZoom()
+        let previousLens = runningLens
+        runningLens = lens
         latest = [:]
         let began = CACurrentMediaTime()
         source.apply(request) { applied in
+            if applied == nil, lens != .wide {
+                // The lens has no format for these settings: the wide one instead.
+                Diagnostics.shared.log("zoom", "no usable format for \(lens.rawValue)")
+                self.refusedLenses.insert(lens)
+                self.wantedLens = .wide
+                self.isConfiguring = false
+                self.configure(then: completion)
+                return
+            }
             let entry: CapabilityEntry? = applied.map { value in
                 var copy = value.target
                 copy.mode = mode
@@ -483,7 +710,27 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.runningPreview = running.map { $0.rung != entry?.rung } ?? false
             self.cappedRate = nil
             self.appliedCeiling = ceiling
+            self.stabilized = applied?.stabilized ?? []
+            self.runningRate = running?.rung.frameRate ?? 30
+            self.pairing = FramePairing(tolerance: 0.5 / Double(self.runningRate))
+            self.delays = ArrivalDelays()
+            Diagnostics.shared.set(stabilized: self.settings.stabilization ? self.stabilized : nil)
             self.applyExposure()
+            for (slot, limits) in applied?.zoomLimits ?? [:] {
+                guard let info = self.zoomInfos[slot], !info.isShownTwice,
+                      let index = info.lenses.firstIndex(where: { $0.lens == info.running })
+                else { continue }
+                self.zoomInfos[slot]?.lenses[index].zoom = limits
+            }
+            self.applyZoom()
+            if lens != previousLens {
+                let cost = entry?.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
+                let took = CaptureEngine.seconds(since: began)
+                Diagnostics.shared.log(
+                    "zoom",
+                    "lens \(previousLens.rawValue) to \(lens.rawValue) in \(took), cost \(cost)"
+                )
+            }
             self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)
             if let entry {
@@ -508,12 +755,24 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     self.settings.defaultLayout,
                     canvasAspect: self.canvas.aspect
                 )
+                if self.store.layout == nil {
+                    restored.setFollowsFace(self.settings.followFace)
+                }
                 restored.setPiPStyle(self.settings.pipStyle)
                 self.layout = restored
             }
+            if mode == .dual, shownTwice == nil {
+                // The cameras zoom the large pictures: a crop zoom stored for one must not stay on top.
+                var cleared = self.layout
+                cleared.resetLargeCropZooms()
+                if cleared != self.layout {
+                    self.layout = cleared
+                    self.store.layout = cleared.upright(self.canvas)
+                }
+            }
             let offLadder = entry.map { !wanted.rungs().contains($0.rung) } ?? false
             let fellBack = offLadder || entry.map { $0.range != wanted.dynamicRange } ?? false
-            if offLadder, ceiling == .none {
+            if offLadder, ceiling == .none, lens == .wide {
                 // The stored combination does not work on this device any more: back to Auto.
                 var reset = wanted
                 reset.resolution = .auto
@@ -525,8 +784,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let snapshotCanvas = self.canvas
             let orientation = self.orientation
             let previewRung = self.runningPreview ? running?.rung : nil
+            let zoomInfos = self.zoomInfos
+            let unavailable = self.settings.stabilization && entry != nil && self.stabilized.isEmpty
+            let availabilityChanged = unavailable != self.snapshot.stabilizationUnavailable
             self.publish(notice: entry == nil ? .noFormat : nil) {
                 $0.isReady = entry != nil
+                $0.zoom = zoomInfos
                 $0.mode = mode
                 $0.second = second
                 $0.shownTwice = shownTwice
@@ -535,6 +798,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 $0.fellBack = fellBack
                 $0.canvas = snapshotCanvas
                 $0.orientation = orientation
+                $0.stabilizationUnavailable = unavailable
+            }
+            if availabilityChanged {
+                self.announceStabilization()
             }
             completion?()
             if self.deferredStart {
@@ -545,12 +812,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if self.needsConfigure || wantsFull, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
+            self.takeWaitingPhoto()
         }
     }
 
     /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
     private var holdsFullFormat: Bool {
-        startPending || startPrepared || (photoPending && !photoViaOutputs)
+        startPending || startPrepared || (photoPending && !photoViaOutputs && !photoWaits)
     }
 
     private static func lighterPlan(
@@ -618,20 +886,92 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     func receive(_ frame: CameraFrame) {
         guard !isConfiguring, active != nil else { return }
-        latest[frame.camera] = frame
-        if shownTwice == frame.camera {
-            let other = frame.camera.other
-            latest[other] = CameraFrame(camera: other, buffer: frame.buffer, time: frame.time)
+        let time = frame.time.seconds
+        if reportsArrival {
+            reportsArrival = false
+            // Far off zero or negative: the frames are stamped by another clock than `source.now`.
+            let age = String(format: "%.3f", source.now.seconds - time)
+            Diagnostics.shared.log("record", "first frame arrived \(age) s after its capture")
+        }
+        if let recorder, !(recorder is CompositedRecorder), stopping?.drain.includes(time) != false {
+            recorder.append(frame)
+        }
+        if frame.camera == driver, let loss = soundWatch?.see(at: time) {
+            shareSound(loss)
+        }
+        // A stabilized camera delivers later than the other one: a picture shows both at the same instant.
+        if hasTwoCameras, !stabilized.isEmpty {
+            delays.add(frame.camera, captured: time, arrived: source.now.seconds)
+            for pair in pairing.add(frame, isMain: frame.camera == driver, at: time) {
+                if recorder != nil, pair.isApart, stopping?.drain.includes(pair.main.time.seconds) != false {
+                    picturesApart += 1
+                }
+                show([pair.main, pair.other].compactMap(\.self))
+            }
+        } else {
+            show([frame])
+        }
+        if stopping?.drain.add(frame.camera, at: time) == true {
+            finishRecording(reason: stopping?.reason)
+        }
+        dropUnpairedStabilization()
+    }
+
+    /// The pairing bridges a few frames only. Cameras further apart run without stabilization, which is remembered
+    /// like the formats. A recording keeps what it has: the session changes once nothing records.
+    private func dropUnpairedStabilization() {
+        guard hasTwoCameras, !stabilized.isEmpty, !isConfiguring, let active else { return }
+        // The preview is judged for the format a recording uses, which can have twice the frames in the same time.
+        let running = cappedRate ?? runningRate
+        let recording = cappedRate ?? active.rung.frameRate
+        guard let frames = delays.framesApart(running: running, recording: recording), !pairing.bridges(frames)
+        else { return }
+        if unpairable.insert(second, lens: runningLens, at: recording) {
+            CapabilityCache.save(unpairable: unpairable)
+            publish { $0.stabilizationUnavailable = true }
+            announceStabilization()
+            Diagnostics.shared.log(
+                "stabilization",
+                "off with \(runningLens.rawValue) and \(second.rawValue) from \(recording) fps, "
+                    + "\(frames) frames apart, arrival delay \(arrivalDelays)"
+            )
+        }
+        // Not while the last recording is still being written: the session changes once after it, together with a
+        // lens the zoom asks for by then.
+        if recorder == nil, !photoPending, !snapshot.isRecording {
+            configure()
+        }
+    }
+
+    private func announceStabilization() {
+        Task { @MainActor in
+            NotificationCenter.default.post(name: CaptureEngine.stabilizationDidChange, object: nil)
+        }
+    }
+
+    private var arrivalDelays: String {
+        CameraPosition.allCases.map { camera in
+            let delay = delays.delay(of: camera).map { String(format: "%.0f ms", $0 * 1000) } ?? "-"
+            return "\(camera.rawValue) \(delay)"
+        }.joined(separator: ", ")
+    }
+
+    /// The frames of one instant. The preview and the composited file follow the driver.
+    private func show(_ frames: [CameraFrame]) {
+        guard !isConfiguring, active != nil else { return }
+        for frame in frames {
+            latest[frame.camera] = frame
+            if shownTwice == frame.camera {
+                let other = frame.camera.other
+                latest[other] = CameraFrame(camera: other, buffer: frame.buffer, time: frame.time)
+            }
         }
         if photoPending {
             takePhotoWhenReady()
             guard !isConfiguring else { return }
         }
-        if let recorder, !(recorder is CompositedRecorder) {
-            recorder.append(frame)
-        }
-        guard frame.camera == driver else { return }
-        render(at: frame.time)
+        guard let main = frames.first(where: { $0.camera == driver }) else { return }
+        render(at: main.time)
         if let failure = recorder?.failure {
             Diagnostics.shared.log("record", "writer failed: \(failure)")
             finishRecording(reason: .failed(failure))
@@ -640,7 +980,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     func receive(_ audio: AudioSample) {
+        if audio.side != nil {
+            soundWatch?.hear()
+        }
+        let time = CMSampleBufferGetPresentationTimeStamp(audio.buffer).seconds
+        guard stopping?.drain.includes(time) != false else { return }
         recorder?.append(audio)
+    }
+
+    /// The rest of the recording gets the sound from all around: both files the same, a composited one once.
+    private func shareSound(_ loss: SoundWatch.Loss) {
+        Diagnostics.shared.log("sound", "front and back lost, \(loss.rawValue): all around from here on")
+        source.setAudio(.everything)
     }
 
     func receive(_ event: SourceEvent) {
@@ -687,6 +1038,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             sceneChanged()
         case let .torch(state):
             publish { $0.torch = state }
+        case .externalMicrophone:
+            if let loss = soundWatch?.meetExternalMicrophone() {
+                shareSound(loss)
+            }
         }
     }
 
@@ -743,17 +1098,22 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     formats.allSatisfy { $0.supports(frameRate: candidate) }
                 }
             guard let rate else { return false }
-            cappedRate = rate
-            source.capFrameRate(rate)
+            capFrameRate(rate)
             Diagnostics.shared.log("thermal", "recording frame rate lowered to \(rate) at \(level)")
             return true
         }
         if cappedRate != nil, ThermalGovernor.mayRestoreFrameRate(isRecording: false, level: level) {
-            cappedRate = nil
-            source.capFrameRate(nil)
+            capFrameRate(nil)
             Diagnostics.shared.log("thermal", "frame rate back to \(pair.frameRate)")
         }
         return false
+    }
+
+    private func capFrameRate(_ rate: Int?) {
+        cappedRate = rate
+        source.capFrameRate(rate)
+        // Delays measured at one rate say nothing about another.
+        delays = ArrivalDelays()
     }
 
     // MARK: Rendering
@@ -761,15 +1121,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func render(at time: CMTime) {
         guard let compositor else { return }
         let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
-        var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
+        follow(layout, at: time.seconds)
+        var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
         request.mirrorFront = mirrorFront
         request.mirrorBack = mirrorBack
         request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
         if let layer {
             request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
         }
-        recorder?.record(layout, at: time)
-        if let composited = recorder as? CompositedRecorder, let output = composited.outputBuffer(at: time) {
+        // After a stop only the preview goes on.
+        let recording = stopping?.drain.includes(time.seconds) == false ? nil : recorder
+        recording?.record(layout, at: time)
+        if let composited = recording as? CompositedRecorder, let output = composited.outputBuffer(at: time) {
             request.output = output
             let box = Unchecked(output)
             let queue = queue
@@ -787,6 +1150,81 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         } else {
             compositor.render(request)
+        }
+    }
+
+    // MARK: Face
+
+    /// Searches the picture the small one follows and moves its aim on. The layout itself only keeps the flag, so
+    /// that following a face writes no layouts. What was found is kept while the flag is off: switched on again, the
+    /// picture moves on as the replay of the recording will.
+    private func follow(_ layout: LayoutState, at time: Double) {
+        faces.advance(to: time)
+        var aim: FaceAim?
+        if let index = layout.followingPane, let key = faceCamera(of: layout) {
+            let camera = layout.panes[index].camera
+            // Right after a format switch the other camera can be first: the aim holds until this one's frame.
+            if let frame = latest[camera] {
+                faces.look(at: frame, as: key, turns: orientation.turns(for: camera), thermal: thermal)
+            }
+            aim = faces.aim(of: key, at: time)
+        } else if isFollowingFace, !layout.followsFace {
+            reportFaces()
+        }
+        isFollowingFace = layout.followsFace
+        lock.withLock { sharedFaceAim = aim }
+    }
+
+    /// The camera whose faces the small picture follows; one camera shown twice counts as the first.
+    private func faceCamera(of layout: LayoutState) -> CameraPosition? {
+        layout.followingPane.map { shownTwice == nil ? layout.panes[$0].camera : .back }
+    }
+
+    /// The followed face as the only sample of a photo kept as two files, so that the editor takes the same one.
+    private func faceTracks(forPhotoWith layout: LayoutState) -> FaceTracks? {
+        guard let camera = faceCamera(of: layout), let face = faces.face(of: camera) else { return nil }
+        return FaceTracks([camera: [FaceSample(time: 0, face: face)]], since: 0)
+    }
+
+    /// The same for photos from the photo outputs, which can show more than the video the face was found in. The
+    /// place only counts for a photo of the same shape; otherwise the editor looks through the photo itself.
+    private func faceTracks(forPhotoWith layout: LayoutState, from photos: [CameraPosition: Data]) -> FaceTracks? {
+        guard let camera = faceCamera(of: layout), let tracks = faceTracks(forPhotoWith: layout) else { return nil }
+        let photo = photos[camera].flatMap(PhotoComposer.uprightSize(of:))
+        let video = uprightSize(of: camera)
+        guard let photo, let video, FaceFollow.isSameShape(photo, video) else {
+            let text = { (size: Canvas) -> String in "\(size.width)x\(size.height)" }
+            let sizes = (photo.map(text) ?? "?", video.map(text) ?? "?")
+            Diagnostics.shared.log("faces", "not stored with the photo: it is \(sizes.0), the video \(sizes.1)")
+            return nil
+        }
+        return tracks
+    }
+
+    /// The size of the upright picture of `camera`, as its last frame has it.
+    private func uprightSize(of camera: CameraPosition) -> Canvas? {
+        guard let frame = latest[camera] else { return nil }
+        let size = Canvas(width: CVPixelBufferGetWidth(frame.buffer), height: CVPixelBufferGetHeight(frame.buffer))
+        return orientation.turns(for: camera) % 2 == 0 ? size : size.rotated
+    }
+
+    /// For tests that drive the frames by hand: returns once what the last search found counts.
+    func waitForFaceSearch() {
+        faces.waitForSearch()
+        queue.sync {}
+    }
+
+    /// `layout` as it is drawn: with the section of the picture that follows a face.
+    private func resolved(_ layout: LayoutState) -> LayoutState {
+        guard let index = layout.followingPane, let size = uprightSize(of: layout.panes[index].camera) else {
+            return layout
+        }
+        return layout.following(faceAim, canvasAspect: canvas.aspect, sourceAspect: size.aspect)
+    }
+
+    private func reportFaces() {
+        if let report = faces.report() {
+            Diagnostics.shared.log("faces", report)
         }
     }
 
@@ -859,7 +1297,29 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     func stopRecording() {
-        queue.async { self.finishRecording(reason: nil) }
+        queue.async { self.stopWhenComplete(reason: nil) }
+    }
+
+    /// Stabilized frames arrive late: the recording goes on until those from before the stop are in, or it is
+    /// clear that they will not come.
+    private func stopWhenComplete(reason: StopReason?) {
+        guard recorder != nil, !stabilized.isEmpty else {
+            finishRecording(reason: reason)
+            return
+        }
+        guard stopping == nil else { return }
+        let cameras: Set<CameraPosition> = hasTwoCameras ? [.back, .front] : [driver]
+        stopTicket += 1
+        let ticket = stopTicket
+        let drain = StopDrain(stop: source.now.seconds, cameras: cameras)
+        stopping = PendingStop(drain: drain, reason: reason, ticket: ticket)
+        // Sound from after the stop is dropped: that none counts must not rewire the session under the last frames.
+        soundWatch = nil
+        queue.asyncAfter(deadline: .now() + drainTimeout) {
+            guard self.stopping?.ticket == ticket else { return }
+            Diagnostics.shared.log("record", "the last frames did not come")
+            self.finishRecording(reason: reason)
+        }
     }
 
     private func rawFormat(for camera: CameraPosition, pair: FormatPair) -> VideoFormat? {
@@ -877,6 +1337,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func beginRecording() {
         guard recorder == nil, let active, let pair = active.pair else { return }
+        // The recording runs on this lens: a switch that was asked for and not done yet is off.
+        if zoomInfos[.back]?.isShownTwice == false {
+            wantedLens = runningLens
+        }
+        normalizeZoom()
         let composited = mode == .dual && settings.saveMode == .composited
         var formats: [CameraPosition: VideoFormat] = [:]
         if !composited {
@@ -900,9 +1365,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             publish(notice: .lowStorage)
             return
         }
+        let sound = SoundPlan(
+            setting: settings.sound,
+            mode: mode,
+            second: second,
+            hasSidePorts: settings.sound == .frontAndBack && source.hasSideSounds
+        )
         do {
             let folder = try library.newDirectory(kind: .video)
-            let setup = RecordingSetup(
+            var setup = RecordingSetup(
                 name: folder.name,
                 directory: folder.url,
                 canvas: canvas,
@@ -913,16 +1384,38 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorBack: mirrorBack,
                 driver: driver,
                 second: second,
-                quality: settings.videoQuality
+                quality: settings.videoQuality,
+                sound: sound.source
             )
+            setup.picturesAreLate = !stabilized.isEmpty
+            setup.position = currentPosition(for: "recording")
             if setup.audio {
-                source.setAudioEnabled(true)
+                source.setAudio(setup.sound)
+                let reason = sound.fallback.map { ", front and back not possible: \($0)" } ?? ""
+                Diagnostics.shared.log("sound", "records \(sound.source.rawValue)\(reason)")
             }
             if composited {
                 recorder = try CompositedRecorder(setup: setup)
             } else {
                 recorder = try TwoFileRecorder(setup: setup, formats: formats, layout: layout)
             }
+            soundWatch = setup.audio && setup.sound == .frontAndBack ? SoundWatch() : nil
+            // The searches from before belong to no recording; what they found leads up to this one.
+            _ = faces.report()
+            let followed = faceCamera(of: layout)
+            let earlier = faces.startRecording(following: followed)
+            if let followed {
+                earlier.forEach { recorder?.record($0, of: followed) }
+            }
+            if !stabilized.isEmpty {
+                // What arrives first was captured before now, and there is no sound from then. The sound mix
+                // starts with the levels of this layout.
+                let now = source.now
+                recorder?.record(layout, at: now)
+                recorder?.start(at: now)
+            }
+            picturesApart = 0
+            reportsArrival = true
             let megabits = bitrates.map { String($0 / 1_000_000) }.joined(separator: "+")
             let delay = startAsked.map { CaptureEngine.seconds(since: $0) } ?? "-"
             Diagnostics.shared.log(
@@ -939,20 +1432,37 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 publish(notice: .thermalFrameRateLowered)
             }
         } catch {
-            source.setAudioEnabled(false)
+            source.setAudio(nil)
             Diagnostics.shared.log("record", "cannot start: \(error)")
             publish(notice: .failed(String(describing: error)))
         }
     }
 
     private func finishRecording(reason: StopReason?, then completion: (@Sendable () -> Void)? = nil) {
-        guard let recorder else {
-            completion?()
-            return
+        // Also for what was stopped or taken just before: the app must not be suspended while it is being written.
+        defer {
+            if let completion {
+                writing.notify(queue: queue, execute: completion)
+            }
         }
+        guard let recorder else { return }
+        // An interruption while a stop waits for its last frames does not undo that the user stopped.
+        let cause: StopReason? = if reason == .interrupted, let stopping { stopping.reason } else { reason }
+        if hasTwoCameras, !stabilized.isEmpty {
+            Diagnostics.shared.log(
+                "record",
+                "\(picturesApart) pictures out of step, arrival delay \(arrivalDelays)"
+            )
+        }
+        reportsArrival = false
+        stopping = nil
         self.recorder = nil
-        source.setAudioEnabled(false)
+        soundWatch = nil
+        source.setAudio(nil)
+        reportFaces()
         let library = library
+        let position = recorder.setup.position
+        writing.enter()
         recorder.finish(queue: queue) { result in
             Diagnostics.shared.count("droppedFrames", by: result.droppedFrames)
             Diagnostics.shared.log(
@@ -965,7 +1475,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             let canvas = self.canvas
             let orientation = self.orientation
             // One notice per recording: why it stopped if the user did not stop it, else where it went.
-            let stopped = reason ?? result.errors.first.map { StopReason.failed($0) }
+            let stopped = cause ?? result.errors.first.map { StopReason.failed($0) }
             let nothing = result.videos.isEmpty
             let early: EngineNotice? = nothing
                 ? .failed(result.errors.first ?? "nothing recorded")
@@ -979,26 +1489,38 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             if nothing {
                 library.removeIfEmpty(result.directory)
-                completion?()
+                self.writing.leave()
                 self.afterRecording()
                 return
             }
             library.notify()
-            Library.saveToPhotos(result.videos, kind: .video, directory: result.directory) { saved in
+            Library.saveToPhotos(
+                result.videos,
+                kind: .video,
+                directory: result.directory,
+                location: position
+            ) { saved in
                 if stopped == nil {
                     self.publish(notice: .saved(inPhotos: saved))
                 }
-                completion?()
+                self.writing.leave()
             }
             self.afterRecording()
         }
     }
 
-    /// Back to the preview format, or to a new format if the heat asked for one.
+    /// To the lens the zoom asks for by now, else back to the preview format.
     private func afterRecording() {
         guard !isSuspended else { return }
         adjustFrameRate(for: thermal)
-        if ceiling != appliedCeiling {
+        if !settleLens() {
+            leaveFullFormat()
+        }
+    }
+
+    /// Back to the preview format, or to a new format if the heat asked for one.
+    private func leaveFullFormat() {
+        if ceiling != appliedCeiling, recorder == nil {
             configure()
         } else {
             restorePreview()
@@ -1028,7 +1550,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.freeBytes = free
                 guard self.recorder != nil, StoragePolicy.mustStop(freeBytes: free) else { return }
                 Diagnostics.shared.log("storage", "low storage, stopping")
-                self.finishRecording(reason: .lowStorage)
+                self.stopWhenComplete(reason: .lowStorage)
             }
         }
     }
@@ -1039,17 +1561,26 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         queue.async {
             guard !self.photoPending else { return }
             self.photoPending = true
+            self.photoWaits = true
+            self.photoPosition = self.currentPosition(for: "photo")
             self.photoTicket += 1
             let ticket = self.photoTicket
-            // The photo outputs take the photo from the running format: no switch away from the preview.
-            let viaOutputs = self.source.hasPhotoOutputs && !self.isConfiguring && self.active != nil
-            self.queue.asyncAfter(deadline: .now() + (viaOutputs ? 12 : 6)) { self.photoTimedOut(ticket) }
-            if viaOutputs {
-                self.photoViaOutputs = true
-                self.requestPhotoOutputs(ticket)
-            } else {
-                self.startFrameGrab()
-            }
+            self.takeWaitingPhoto()
+            // The photo outputs take longer than a video frame, and so does a wait for the cameras.
+            let patience: Double = self.photoWaits || self.photoViaOutputs ? 12 : 6
+            self.queue.asyncAfter(deadline: .now() + patience) { self.photoTimedOut(ticket) }
+        }
+    }
+
+    private func takeWaitingPhoto() {
+        guard photoPending, photoWaits, !isConfiguring else { return }
+        photoWaits = false
+        // The photo outputs take the photo from the running format: no switch away from the preview.
+        if source.hasPhotoOutputs, active != nil {
+            photoViaOutputs = true
+            requestPhotoOutputs(photoTicket)
+        } else {
+            startFrameGrab()
         }
     }
 
@@ -1066,7 +1597,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         for camera in CameraPosition.allCases {
             turns[camera] = orientation.turns(for: camera)
         }
-        source.capturePhotos(of: cameras, turns: turns) { outcome in
+        source.capturePhotos(of: cameras, turns: turns, position: photoPosition) { outcome in
             self.queue.async { self.photosArrived(outcome, ticket: ticket) }
         }
     }
@@ -1089,7 +1620,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// The photo is taken from the first frame at the full format; the lighter preview format comes back after.
     private func takePhotoWhenReady() {
-        guard photoPending, !photoViaOutputs, !isConfiguring, active != nil else { return }
+        guard photoPending, !photoViaOutputs, !photoWaits, !isConfiguring, active != nil else { return }
         if recorder == nil, runningPreview { return }
         let ready = mode == .dual ? latest[.back] != nil && latest[.front] != nil : latest[driver] != nil
         guard ready else { return }
@@ -1102,17 +1633,28 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         guard photoPending, ticket == photoTicket else { return }
         photoPending = false
         photoViaOutputs = false
+        photoWaits = false
         publish(notice: .photoFailed)
         restorePreview()
     }
 
     private func imageOrientation(for camera: CameraPosition) -> CGImagePropertyOrientation {
-        switch orientation.turns(for: camera) {
-        case 1: .right
-        case 2: .down
-        case 3: .left
-        default: .up
+        CGImagePropertyOrientation(quarterTurns: orientation.turns(for: camera))
+    }
+
+    /// The position a capture made now carries: the last one, if the setting asks for it and it is recent enough.
+    /// A capture never waits for a better one.
+    private func currentPosition(for capture: String) -> Position? {
+        guard settings.location, let location else { return nil }
+        let now = Date()
+        guard let position = location.lastPosition, PositionPolicy.isUsable(position, at: now) else {
+            Diagnostics.shared.log("location", "\(capture) without location")
+            return nil
         }
+        let age = now.timeIntervalSince(position.time)
+        let details = String(format: "age %.0f s, accuracy %.0f m", age, position.accuracy)
+        Diagnostics.shared.log("location", "\(capture) with location, \(details)")
+        return position
     }
 
     private func heic(_ image: CIImage) -> Data? {
@@ -1127,10 +1669,19 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// The queue only picks what to save; encoding and writing happen on a background queue, and the notice comes
     /// once the files exist. Callable from any queue.
-    private func savePhoto(_ images: [PhotoImage], folder: (name: String, url: URL), sidecar: Data?) {
-        writePhotos(folder: folder, sidecar: sidecar) {
+    private func savePhoto(
+        _ images: [PhotoImage],
+        folder: (name: String, url: URL),
+        sidecar: Data?,
+        position: Position?
+    ) {
+        writePhotos(folder: folder, sidecar: sidecar, position: position) {
             images.compactMap { image in
-                let ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+                var ciImage = CIImage(cvPixelBuffer: image.buffer).oriented(image.orientation)
+                if let position {
+                    let gps = [kCGImagePropertyGPSDictionary as String: position.gpsProperties]
+                    ciImage = ciImage.settingProperties(gps)
+                }
                 return self.heic(ciImage).map { EncodedPhoto(suffix: image.suffix, data: $0) }
             }
         }
@@ -1140,9 +1691,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func writePhotos(
         folder: (name: String, url: URL),
         sidecar: Data?,
+        position: Position?,
         encode: @escaping @Sendable () -> [EncodedPhoto]
     ) {
         let library = library
+        writing.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             var written: [URL] = []
             for file in encode() {
@@ -1159,12 +1712,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             guard !written.isEmpty else {
                 library.removeIfEmpty(folder.url)
                 self.publish(notice: .photoFailed)
+                self.writing.leave()
                 return
             }
             Diagnostics.shared.log("photo", "saved \(folder.name): \(written.count) file(s)")
             library.notify()
-            Library.saveToPhotos(written, kind: .photo, directory: folder.url) { saved in
+            Library.saveToPhotos(written, kind: .photo, directory: folder.url, location: position) { saved in
                 self.publish(notice: .photoSaved(inPhotos: saved))
+                self.writing.leave()
             }
         }
     }
@@ -1182,6 +1737,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let layout = layout
         let mirrorFront = mirrorFront
         let mirrorBack = mirrorBack
+        let position = photoPosition
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = data[.back], let front = data[.front] else {
                 library.removeIfEmpty(folder.url)
@@ -1195,11 +1751,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorFront: mirrorFront,
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
-                layoutEvents: [LayoutEvent(time: 0, layout: layout)]
+                layoutEvents: [LayoutEvent(time: 0, layout: layout)],
+                faceTracks: faceTracks(forPhotoWith: layout, from: data),
+                location: position
             )
             let files = [EncodedPhoto(suffix: "_back", data: back), EncodedPhoto(suffix: "_front", data: front)]
-            writePhotos(folder: folder, sidecar: try? sidecar.encoded()) { files }
+            writePhotos(folder: folder, sidecar: try? sidecar.encoded(), position: position) { files }
         } else if mode == .dual {
+            let shown = resolved(layout)
             guard let main = data[driver] else {
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
@@ -1208,10 +1767,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             // One camera shown twice has one photo; its second picture is the crop of the same one.
             let both: [CameraPosition: Data] = [.back: data[.back] ?? main, .front: data[.front] ?? main]
             let canvas = canvas
-            writePhotos(folder: folder, sidecar: nil) {
+            writePhotos(folder: folder, sidecar: nil, position: position) {
                 let composed = PhotoComposer.compose(
                     photos: both,
-                    layout: layout,
+                    layout: shown,
                     canvas: canvas,
                     mirrorFront: mirrorFront,
                     mirrorBack: mirrorBack
@@ -1220,7 +1779,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         } else if let only = data[driver] {
             let files = [EncodedPhoto(suffix: "", data: only)]
-            writePhotos(folder: folder, sidecar: nil) { files }
+            writePhotos(folder: folder, sidecar: nil, position: position) { files }
         } else {
             library.removeIfEmpty(folder.url)
             publish(notice: .photoFailed)
@@ -1233,6 +1792,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return
         }
         let layout = layout
+        let position = photoPosition
         if mode == .dual, settings.effectivePhotoSaveMode == .twoFiles {
             guard let back = latest[.back], let front = latest[.front] else {
                 library.removeIfEmpty(folder.url)
@@ -1246,44 +1806,56 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 mirrorFront: mirrorFront,
                 secondSource: second,
                 files: SidecarFiles(back: "\(folder.name)_back.heic", front: "\(folder.name)_front.heic"),
-                layoutEvents: [LayoutEvent(time: 0, layout: layout)]
+                layoutEvents: [LayoutEvent(time: 0, layout: layout)],
+                faceTracks: faceTracks(forPhotoWith: layout),
+                location: position
             )
             let images = [
                 PhotoImage(buffer: back.buffer, orientation: imageOrientation(for: .back), suffix: "_back"),
                 PhotoImage(buffer: front.buffer, orientation: imageOrientation(for: .front), suffix: "_front"),
             ]
-            savePhoto(images, folder: folder, sidecar: try? sidecar.encoded())
+            savePhoto(images, folder: folder, sidecar: try? sidecar.encoded(), position: position)
         } else if mode == .dual, let compositor, let output = PixelBuffers.make(
             width: canvas.width,
             height: canvas.height,
             range: active.range
         ) {
-            var request = RenderRequest(layout: layout, buffers: latest.mapValues(\.buffer))
+            var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
             request.mirrorFront = mirrorFront
             request.mirrorBack = mirrorBack
             request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
             request.output = output
             let image = PhotoImage(buffer: output, orientation: .up, suffix: "")
+            writing.enter()
             let rendered = compositor.render(request) { succeeded in
+                // After `savePhoto` has entered for the files.
+                defer { self.writing.leave() }
                 guard succeeded else {
                     self.library.removeIfEmpty(folder.url)
                     self.publish(notice: .photoFailed)
                     return
                 }
-                self.savePhoto([image], folder: folder, sidecar: nil)
+                self.savePhoto([image], folder: folder, sidecar: nil, position: position)
             }
             if !rendered {
+                writing.leave()
                 library.removeIfEmpty(folder.url)
                 publish(notice: .photoFailed)
             }
         } else if let frame = latest[driver] {
             let image = PhotoImage(buffer: frame.buffer, orientation: imageOrientation(for: frame.camera), suffix: "")
-            savePhoto([image], folder: folder, sidecar: nil)
+            savePhoto([image], folder: folder, sidecar: nil, position: position)
         } else {
             library.removeIfEmpty(folder.url)
             publish(notice: .photoFailed)
         }
     }
+}
+
+private struct PendingStop {
+    var drain: StopDrain
+    let reason: StopReason?
+    let ticket: Int
 }
 
 private struct PhotoImage: @unchecked Sendable {
@@ -1329,8 +1901,21 @@ enum CapabilityCache {
         }
     }
 
+    /// The second cameras that arrive too far apart from the back camera to run stabilized with it.
+    static func loadUnpairable() -> UnpairableCameras {
+        guard let data = UserDefaults.standard.data(forKey: key("unpairable")) else { return UnpairableCameras() }
+        return (try? JSONDecoder().decode(UnpairableCameras.self, from: data)) ?? UnpairableCameras()
+    }
+
+    static func save(unpairable: UnpairableCameras) {
+        if let data = try? JSONEncoder().encode(unpairable) {
+            UserDefaults.standard.set(data, forKey: key("unpairable"))
+        }
+    }
+
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key("capabilities"))
         UserDefaults.standard.removeObject(forKey: key("formats"))
+        UserDefaults.standard.removeObject(forKey: key("unpairable"))
     }
 }

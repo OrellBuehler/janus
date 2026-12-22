@@ -40,6 +40,17 @@ public struct Sidecar: Codable, Hashable, Sendable {
     public var layoutEvents: [LayoutEvent]
     /// The layouts as changed in the editor; the recorded ones stay in `layoutEvents`.
     public var editedEvents: [LayoutEvent]?
+    /// `frontAndBack` when each file has the sound of its own direction: the back file the back-facing one, the front
+    /// file the front-facing one. Otherwise, and in older recordings, the sound of the back file is the recording's.
+    public var sound: SoundSource?
+    /// What the editor was told to play of the two; nil follows the large picture.
+    public var soundMix: SoundMix?
+    /// Set when front and back were lost while recording: from here on, in seconds, both files hold the same sound.
+    public var soundSharedFrom: Double?
+    /// Where the faces were, for pictures that follow them: from the recording or found by the editor.
+    public var faceTracks: FaceTracks?
+    /// Where the recording was made, when the settings ask for it: an export writes it into its file.
+    public var location: Position?
 
     public init(
         canvas: Canvas,
@@ -50,7 +61,12 @@ public struct Sidecar: Codable, Hashable, Sendable {
         secondSource: SecondSource? = nil,
         files: SidecarFiles,
         layoutEvents: [LayoutEvent],
-        editedEvents: [LayoutEvent]? = nil
+        editedEvents: [LayoutEvent]? = nil,
+        sound: SoundSource? = nil,
+        soundMix: SoundMix? = nil,
+        soundSharedFrom: Double? = nil,
+        faceTracks: FaceTracks? = nil,
+        location: Position? = nil
     ) {
         version = Sidecar.currentVersion
         self.canvas = canvas
@@ -62,11 +78,26 @@ public struct Sidecar: Codable, Hashable, Sendable {
         self.files = files
         self.layoutEvents = layoutEvents
         self.editedEvents = editedEvents
+        self.sound = sound
+        self.soundMix = soundMix
+        self.soundSharedFrom = soundSharedFrom
+        self.faceTracks = faceTracks
+        self.location = location
+    }
+
+    /// True when front and back sound are kept apart, one in each file.
+    public var hasSideSounds: Bool {
+        sound == .frontAndBack && !files.isOneFile
+    }
+
+    /// The file with the sound that faces the same way as `side`, for a recording with side sounds.
+    public func soundFile(of side: CameraPosition) -> String {
+        side == .back ? files.back : files.front
     }
 
     enum CodingKeys: String, CodingKey {
         case version, canvas, dynamicRange, frameRate, mirrorFront, mirrorBack, secondSource, files, layoutEvents
-        case editedEvents
+        case editedEvents, sound, soundMix, soundSharedFrom, faceTracks, location
     }
 
     public init(from decoder: Decoder) throws {
@@ -88,6 +119,11 @@ public struct Sidecar: Codable, Hashable, Sendable {
         files = try container.decode(SidecarFiles.self, forKey: .files)
         layoutEvents = try container.decode([LayoutEvent].self, forKey: .layoutEvents)
         editedEvents = try? container.decodeIfPresent([LayoutEvent].self, forKey: .editedEvents)
+        sound = try? container.decodeIfPresent(SoundSource.self, forKey: .sound)
+        soundMix = try? container.decodeIfPresent(SoundMix.self, forKey: .soundMix)
+        soundSharedFrom = try? container.decodeIfPresent(Double.self, forKey: .soundSharedFrom)
+        faceTracks = try? container.decodeIfPresent(FaceTracks.self, forKey: .faceTracks)
+        location = try? container.decodeIfPresent(Position.self, forKey: .location)
     }
 
     public func encoded() throws -> Data {
