@@ -28,6 +28,9 @@ final class CaptureViewController: UIViewController {
     private let lockButton = LockButton()
     private var shownBias: Double?
     private let zoomPill = ZoomPill()
+    private var zoomPillCentre: NSLayoutConstraint?
+    /// Keeps the pill off the place where the small picture starts out.
+    private var zoomPillLimit: NSLayoutConstraint?
     /// The camera of the large picture the running pinch began on; nil while it resizes or crops the small one.
     private var pinchedCamera: CameraPosition?
     /// Crop zooms of pictures that are large for now: they apply again once their picture is small.
@@ -726,10 +729,10 @@ final class CaptureViewController: UIViewController {
             setZoom(factor * scale, of: slot, settles: settles)
         }
         view.addSubview(zoomPill)
-        // Above the shutter, between the buttons beside it and the place where the small picture starts out; its
-        // items narrow where that is not enough.
+        // Above the shutter, clear of the buttons beside it; its items narrow where there is not enough room.
         let center = zoomPill.centerXAnchor.constraint(equalTo: shutter.centerXAnchor)
         center.priority = .defaultLow
+        zoomPillCentre = center
         let beforeSmallPicture = NSLayoutConstraint(
             item: zoomPill,
             attribute: .trailing,
@@ -741,9 +744,9 @@ final class CaptureViewController: UIViewController {
         )
         // Gives way on a screen too narrow for the smallest items.
         beforeSmallPicture.priority = UILayoutPriority(999)
+        zoomPillLimit = beforeSmallPicture
         NSLayoutConstraint.activate([
             center,
-            beforeSmallPicture,
             zoomPill.leadingAnchor.constraint(greaterThanOrEqualTo: sideControls.trailingAnchor, constant: 4),
             zoomPill.centerYAnchor.constraint(equalTo: sideControls.centerYAnchor),
         ])
@@ -780,6 +783,11 @@ final class CaptureViewController: UIViewController {
     /// The pill is about the large picture, the first one where both are that large; during a pinch about the one
     /// under the fingers.
     private func updateZoom() {
+        // With a small picture the pill moves aside for it; without one the middle counts for more than the width
+        // of the items.
+        let hasSmallPicture = engine.layout.pipIndex != nil
+        zoomPillLimit?.isActive = hasSmallPicture
+        zoomPillCentre?.priority = hasSmallPicture ? .defaultLow : UILayoutPriority(751)
         guard snapshot.isReady, exposurePanel.isHidden,
               let shown = zoom(of: pinchedCamera ?? engine.layout.primary),
               shown.items.count > 1
