@@ -146,6 +146,11 @@ struct SoundMixdown {
         mixer.change(to: levels, at: time.seconds)
     }
 
+    /// Keeps what follows `time` back until a later picture is in, or the end.
+    mutating func hold(after time: CMTime) {
+        mixer.limit = SoundBlock.position(at: time.seconds)
+    }
+
     /// False when the buffer cannot be read.
     @discardableResult
     mutating func add(_ buffer: CMSampleBuffer, side: CameraPosition) -> Bool {
@@ -172,6 +177,20 @@ struct SoundMixdown {
     /// The next piece of what is left.
     mutating func finish() -> CMSampleBuffer? {
         mixer.finish().flatMap(SoundBuffers.make)
+    }
+
+    /// Something waits to be mixed or to be taken.
+    var isWaiting: Bool {
+        mixer.isWaiting
+    }
+
+    var isOverfull: Bool {
+        mixer.isOverfull
+    }
+
+    /// The file is closed: what still waits is lost.
+    mutating func giveUp() {
+        mixer.giveUp()
     }
 
     /// Offers `write` what can be mixed now. A piece it refuses comes again.
@@ -206,7 +225,7 @@ struct SideSounds {
     private var log = SoundSideLog()
 
     /// Offers `write` what belongs into the file of a side: without holes, or the captured buffer itself when it
-    /// cannot be read. What is refused does not count, so that the rest keeps its place.
+    /// cannot be read. What it refuses is kept and comes again.
     mutating func add(_ captured: CMSampleBuffer, side: CameraPosition, write: (CMSampleBuffer) -> Bool) {
         guard CMSampleBufferGetNumSamples(captured) > 0 else { return }
         guard let content = SoundBuffers.read(captured) else {
@@ -217,6 +236,26 @@ struct SideSounds {
         streams[side, default: SoundStream()].add(content.samples, at: content.position) { block in
             guard let buffer = SoundBuffers.make(block) else { return false }
             return write(buffer)
+        }
+    }
+
+    /// Something waits for one of the writers.
+    var isWaiting: Bool {
+        streams.values.contains(where: \.isWaiting)
+    }
+
+    /// Offers `write` what waits for the file of a side.
+    mutating func flush(_ side: CameraPosition, write: (CMSampleBuffer) -> Bool) {
+        streams[side]?.flush { block in
+            guard let buffer = SoundBuffers.make(block) else { return false }
+            return write(buffer)
+        }
+    }
+
+    /// The files are closed: what still waits is lost.
+    mutating func giveUp() {
+        for side in streams.keys {
+            streams[side]?.giveUp()
         }
     }
 

@@ -333,9 +333,77 @@ struct SoundMixerTests {
             taken.append(block)
             return true
         }
-        // Five seconds wait behind the piece that is offered; what is older is gone.
-        #expect(taken.first?.start == rate * 14)
+        // Five seconds wait; what is older is gone.
+        #expect(taken.first?.start == rate * 15)
         #expect(taken.last?.end == rate * 20)
+    }
+
+    @Test func noPieceIsMixedOnlyToBeThrownAway() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        for side in CameraPosition.allCases {
+            mixer.add(constant(0.5, rate * 11 / 2), at: 0, side: side)
+        }
+        #expect(mixer.isOverfull)
+        var offered = 0
+        mixer.drain { _ in
+            offered += 1
+            return false
+        }
+        #expect(offered == 1)
+        #expect(!mixer.isOverfull)
+        #expect(mixer.stats(of: .back).lostSamples == rate)
+    }
+
+    @Test func whatIsRefusedBeforeTheTakeoverKeepsBothSides() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        mixer.add(constant(0.4, 4800), at: 0, side: .back)
+        mixer.add(constant(0.2, 4800), at: 0, side: .front)
+        mixer.drain { _ in false }
+        mixer.takeOver()
+        mixer.add(constant(0.6, 4800), at: 9600, side: .back)
+        var mixed: [Float] = []
+        mixer.drain { block in
+            #expect(block.start == mixed.count)
+            mixed += block.samples
+            return true
+        }
+        #expect(mixed.count == 14400)
+        #expect(mixed[..<4800].allSatisfy { isClose($0, 0.45) })
+        #expect(mixed[4800 ..< 9600].allSatisfy { $0 == 0 })
+        #expect(mixed[9600...].allSatisfy { isClose($0, 0.6) })
+        #expect(!mixer.isWaiting)
+    }
+
+    @Test func whatTheMixerStillHoldsWhenTheFileIsClosedIsLost() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        for side in CameraPosition.allCases {
+            mixer.add(constant(0.5, rate), at: 0, side: side)
+        }
+        mixer.finish { _ in false }
+        #expect(mixer.isWaiting)
+        mixer.giveUp()
+        #expect(!mixer.isWaiting)
+        #expect(mixer.finish() == nil)
+        #expect(mixer.stats(of: .back).lostSamples == rate)
+    }
+
+    /// A hole before the sound from all around is not sound that waits: nothing of it may go.
+    @Test func aLongHoleDoesNotCountAsWaiting() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        mixer.takeOver()
+        mixer.add(constant(0.6, 1024), at: 0, side: .back)
+        mixer.drain { _ in true }
+        mixer.add(constant(0.6, 1024), at: rate * 20, side: .back)
+        #expect(!mixer.isOverfull)
+        mixer.drain { _ in false }
+        var end = 1024
+        mixer.drain { block in
+            #expect(block.start == end)
+            end = block.end
+            return true
+        }
+        #expect(end == rate * 20 + 1024)
+        #expect(mixer.stats(of: .back).lostSamples == 0)
     }
 
     @Test func theSoundFromAllAroundCanTakeOverBeforeASideWasHeard() {
@@ -346,6 +414,51 @@ struct SoundMixerTests {
         #expect(recording.start == rate * 2)
         #expect(recording.mixed.count == 4800)
         #expect(recording.mixed.allSatisfy { isClose($0, 0.6) })
+    }
+
+    /// Stabilized pictures come after their sound, here by half a second, and the swap shows in the one of 0.5 s.
+    @Test func aSwapIsHeardWhereItsLatePictureShowsIt() {
+        var recording = Recording()
+        recording.mixer.limit = 0
+        recording.run(0 ..< rate)
+        #expect(recording.mixed.isEmpty)
+        recording.mixer.change(to: swapped, at: 0.5)
+        recording.mixer.limit = rate / 2
+        recording.run(rate ..< rate + 1024)
+        #expect(recording.mixed.count == rate / 2)
+        recording.finish()
+        #expect(recording.mixed.count == rate + 1024)
+        #expect(recording.mixed[..<(rate / 2)].allSatisfy { isClose($0, 0.45) })
+        #expect(isClose(recording.mixed[rate * 65 / 100], 0.375, tolerance: 1e-3))
+        #expect(recording.mixed[(rate * 8 / 10)...].allSatisfy { isClose($0, 0.3) })
+    }
+
+    @Test func picturesThatStopComingHoldTheSoundBackForTwoSecondsOnly() {
+        var recording = Recording()
+        recording.mixer.limit = 0
+        recording.run(0 ..< 5 * rate)
+        #expect(recording.mixed.count == 3 * rate)
+        recording.finish()
+        #expect(recording.mixed.count == 5 * rate)
+        #expect(recording.mixer.stats(of: .back).gaps == 0)
+    }
+
+    @Test func soundThatIsHeldBackForPicturesStillGivesWayToTheBacklog() {
+        var mixer = SoundMixer(curve: SoundCurve(loud), origin: 0)
+        mixer.limit = 0
+        for second in 0 ..< 20 {
+            for side in CameraPosition.allCases {
+                mixer.add(constant(0.5, rate), at: second * rate, side: side)
+            }
+            mixer.drain { _ in false }
+        }
+        var taken: [SoundBlock] = []
+        mixer.drain { block in
+            taken.append(block)
+            return true
+        }
+        #expect(taken.first?.start == rate * 15)
+        #expect(taken.last?.end == rate * 18)
     }
 
     /// Two minutes of a microphone at 44.1 kHz: no sample of the mix is silence and none is thrown away.
@@ -431,11 +544,82 @@ struct SoundStreamTests {
     @Test func whatTheWriterRefusesKeepsItsPlace() {
         var stream = SoundStream()
         _ = add(constant(0.5, 1000), at: 0, to: &stream)
-        stream.add(constant(0.5, 1000), at: 1000) { _ in false }
+        stream.add(constant(0.4, 1000), at: 1000) { _ in false }
         #expect(stream.end == 1000)
+        #expect(stream.isWaiting)
         let next = add(constant(0.5, 1000), at: 2000, to: &stream)
         #expect(next.map(\.start) == [1000, 2000])
-        #expect(next.first?.samples == constant(0, 1000))
+        // The sound itself, not silence in its place.
+        #expect(next.first?.samples == constant(0.4, 1000))
+        #expect(!stream.isWaiting)
+        #expect(stream.stats.gaps == 0)
+    }
+
+    @Test func whatWaitsIsOfferedAgainWithoutANewBlock() {
+        var stream = SoundStream()
+        _ = add(constant(0.5, 1000), at: 0, to: &stream)
+        stream.add(constant(0.4, 1000), at: 3000) { _ in false }
+        var taken: [SoundBlock] = []
+        stream.flush { block in
+            taken.append(block)
+            return true
+        }
+        #expect(taken.map(\.start) == [1000, 3000])
+        #expect(taken.first?.samples == constant(0, 2000))
+        #expect(taken.last?.samples == constant(0.4, 1000))
+        #expect(stream.end == 4000)
+    }
+
+    /// A writer that is busy takes one piece and then no more until later.
+    @Test func aWriterThatTakesOnePieceAtATimeLosesNoSound() {
+        var stream = SoundStream()
+        var file: [Float] = []
+        var isFree = false
+        func take(_ block: SoundBlock) -> Bool {
+            guard isFree else { return false }
+            isFree = false
+            file += block.samples
+            return true
+        }
+        for index in 0 ..< 100 {
+            isFree = true
+            // Three blocks in a burst for every time the writer is free.
+            stream.add(constant(0.5, 1024), at: index * 1024, take: take)
+        }
+        while stream.isWaiting {
+            isFree = true
+            stream.flush(take: take)
+        }
+        #expect(file == constant(0.5, 100 * 1024))
+        #expect(stream.stats.lostSamples == 0)
+    }
+
+    @Test func aStreamThatIsRefusedForLongGivesUpTheOldest() {
+        var stream = SoundStream()
+        _ = add(constant(0.5, rate), at: 0, to: &stream)
+        for second in 1 ..< 9 {
+            stream.add(constant(0.5, rate), at: second * rate) { _ in false }
+        }
+        #expect(stream.stats.lostSamples == 3 * rate)
+        var taken: [SoundBlock] = []
+        stream.flush { block in
+            taken.append(block)
+            return true
+        }
+        // Silence stands where the three seconds were, so that the rest keeps its place.
+        #expect(taken.first?.start == rate)
+        #expect(taken.first?.samples.allSatisfy { $0 == 0 } == true)
+        #expect(taken.last?.end == 9 * rate)
+        #expect(stream.stats.summary.hasSuffix(", 3.00 s not written"))
+    }
+
+    @Test func whatStillWaitsWhenTheFileIsClosedIsLost() {
+        var stream = SoundStream()
+        stream.add(constant(0.5, rate), at: 0) { _ in false }
+        stream.giveUp()
+        #expect(!stream.isWaiting)
+        #expect(stream.stats.lostSamples == rate)
+        #expect(stream.stats.summary.hasSuffix(", 1.00 s not written"))
     }
 
     @Test func aLongHoleIsFilledInPiecesOfASecond() {

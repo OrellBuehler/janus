@@ -150,7 +150,7 @@ final class EngineTests: XCTestCase {
         XCTAssertNotNil(photo.sidecar)
     }
 
-    private func readSound(_ url: URL) throws -> [Float] {
+    private func readSound(_ url: URL, _ context: String = "") throws -> [Float] {
         let box = SoundBox()
         let done = expectation(description: "read")
         Task.detached {
@@ -158,7 +158,7 @@ final class EngineTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 60)
-        return try XCTUnwrap(box.sound)
+        return try XCTUnwrap(box.sound, context)
     }
 
     private func makeSoundEngine(_ change: (inout AppSettings) -> Void) throws -> (CaptureEngine, Library) {
@@ -169,13 +169,37 @@ final class EngineTests: XCTestCase {
         }
     }
 
-    /// Records with front and back sound, loses the two after a second, or has none of them from the start, and goes
-    /// on long enough to hear what follows.
+    /// The "sound" and "record" lines of the diagnostics since `start`, with when each was written.
+    private func soundLog(since start: Date) -> String {
+        let categories: Set = ["sound", "record"]
+        let events = Diagnostics.shared.events.filter { $0.time >= start && categories.contains($0.category) }
+        let lines = events.map { event -> String in
+            let seconds = String(format: "+%.2f s", event.time.timeIntervalSince(start))
+            return "\(seconds) [\(event.category)] \(event.message)"
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Waits for the engine to log all of `parts`. A slow simulator gets to each step late, but it gets there.
+    private func waitForLog(since start: Date, _ parts: String...) -> Bool {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            let log = soundLog(since: start)
+            if parts.allSatisfy({ log.contains($0) }) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return false
+    }
+
+    /// Records with front and back sound, loses the two once both arrive, or has neither from the start, and goes
+    /// on for a moment after the engine has told it. The log of the recording belongs into every failure message.
     private func recordLosingSides(
         _ saveMode: SaveMode,
         fromTheStart: Bool = false,
         lose: (SyntheticFrameSource) -> Void
-    ) throws -> Janus.LibraryItem {
+    ) throws -> (video: Janus.LibraryItem, log: String) {
         var made: SyntheticFrameSource?
         let (engine, library) = try makeEngine(source: { queue in
             let source = SyntheticFrameSource(queue: queue, audio: true)
@@ -192,50 +216,90 @@ final class EngineTests: XCTestCase {
         if fromTheStart {
             try lose(XCTUnwrap(made))
         }
+        let start = Date()
         engine.startRecording()
-        XCTAssertTrue(wait(engine) { $0.isRecording })
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        XCTAssertTrue(wait(engine, timeout: 30) { $0.isRecording }, soundLog(since: start))
         if !fromTheStart {
+            XCTAssertTrue(waitForLog(since: start, "back buffers", "front buffers"), soundLog(since: start))
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
             try lose(XCTUnwrap(made))
         }
-        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        XCTAssertTrue(waitForLog(since: start, "front and back lost"), soundLog(since: start))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
         engine.stopRecording()
-        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
-        return try XCTUnwrap(library.items().first)
+        XCTAssertTrue(
+            wait(engine, timeout: 30) { !$0.isRecording && $0.notice == .saved(inPhotos: false) },
+            soundLog(since: start)
+        )
+        let log = soundLog(since: start)
+        return try (XCTUnwrap(library.items().first, log), log)
     }
 
     /// The tone from all around at the end of a file, and no more of the two sides.
-    private func assertEndsAllAround(_ url: URL, file: StaticString = #filePath, line: UInt = #line) throws {
-        let sound = try readSound(url)
+    private func assertEndsAllAround(
+        _ url: URL,
+        _ log: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let sound = try readSound(url, log)
         let end = Double(sound.count) / SoundBlock.sampleRate
+        guard end > 1 else {
+            XCTFail("only \(end) s of sound in \(url.lastPathComponent)\n\(log)", file: file, line: line)
+            return
+        }
+        let message = "\(url.lastPathComponent): \(end) s of sound\n\(log)"
         let around = try TestSound.amplitude(of: nil, in: sound, from: end - 0.8, to: end - 0.3)
-        XCTAssertEqual(around, 0.3, accuracy: 0.05, file: file, line: line)
+        XCTAssertEqual(around, 0.3, accuracy: 0.05, message, file: file, line: line)
         for side in CameraPosition.allCases {
             let left = try TestSound.amplitude(of: side, in: sound, from: end - 0.8, to: end - 0.3)
-            XCTAssertLessThan(left, 0.02, file: file, line: line)
+            XCTAssertLessThan(left, 0.02, message, file: file, line: line)
         }
+    }
+
+    private func assertBothFilesEndAllAround(
+        _ video: Janus.LibraryItem,
+        _ log: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        XCTAssertEqual(video.files.count, 2, log, file: file, line: line)
+        for url in video.files {
+            try assertEndsAllAround(url, log, file: file, line: line)
+        }
+        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar, log)))
+        XCTAssertTrue(sidecar.hasSideSounds, log, file: file, line: line)
+        XCTAssertNotNil(sidecar.soundSharedFrom, log, file: file, line: line)
     }
 
     func testSidesThatFallSilentAreReplacedByTheSoundFromAllAround() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let video = try recordLosingSides(.composited) { $0.silenceSides() }
-        try assertEndsAllAround(video.files[0])
+        let (video, log) = try recordLosingSides(.composited) { $0.silenceSides() }
+        try assertEndsAllAround(XCTUnwrap(video.files.first, log), log)
+    }
+
+    func testSidesThatFallSilentAreReplacedInBothFiles() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.twoFiles) { $0.silenceSides() }
+        try assertBothFilesEndAllAround(video, log)
     }
 
     func testSidesThatNeverDeliverAreReplacedByTheSoundFromAllAround() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let video = try recordLosingSides(.composited, fromTheStart: true) { $0.silenceSides() }
-        try assertEndsAllAround(video.files[0])
+        let (video, log) = try recordLosingSides(.composited, fromTheStart: true) { $0.silenceSides() }
+        try assertEndsAllAround(XCTUnwrap(video.files.first, log), log)
+    }
+
+    func testAnotherMicrophoneDuringARecordingEndsTheMixWithTheSoundFromAllAround() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (video, log) = try recordLosingSides(.composited) { $0.connectMicrophone() }
+        try assertEndsAllAround(XCTUnwrap(video.files.first, log), log)
     }
 
     func testAnotherMicrophoneDuringARecordingPutsTheSameSoundIntoBothFiles() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
-        let video = try recordLosingSides(.twoFiles) { $0.connectMicrophone() }
-        try assertEndsAllAround(video.files[0])
-        try assertEndsAllAround(video.files[1])
-        let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
-        XCTAssertTrue(sidecar.hasSideSounds)
-        XCTAssertNotNil(sidecar.soundSharedFrom)
+        let (video, log) = try recordLosingSides(.twoFiles) { $0.connectMicrophone() }
+        try assertBothFilesEndAllAround(video, log)
     }
 
     func testFrontAndBackSoundGoIntoTheirOwnFiles() throws {
@@ -990,6 +1054,27 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(library.items().count, 1)
     }
 
+    func testLeavingTheAppWaitsForARecordingThatWasJustStopped() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        let saved = expectation(description: "saved")
+        engine.stopRecording()
+        engine.suspend {
+            XCTAssertFalse(engine.snapshot.isRecording)
+            XCTAssertEqual(engine.snapshot.notice, .saved(inPhotos: false))
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 20)
+    }
+
     func testAnInterruptionEndsAStopThatStillWaits() throws {
         let (engine, library, _) = try stalledStop()
         engine.queue.async { engine.receive(.interrupted("a call")) }
@@ -1093,6 +1178,68 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThan(try TestSound.level(of: .back, in: front), 0.02)
         let sidecar = try Sidecar.decode(Data(contentsOf: XCTUnwrap(video.sidecar)))
         XCTAssertTrue(sidecar.hasSideSounds)
+    }
+
+    /// Front and back sound with a swap in the middle, from pictures that arrive a third of a second late.
+    private func recordASwapWithLatePictures() throws -> URL {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, library) = try makeSoundEngine {
+            $0.sound = .frontAndBack
+            $0.stabilization = true
+        }
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        source.stabilizationDelay = 20
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source, after: 1)
+        var layout = engine.layout
+        layout.swap()
+        engine.layout = layout
+        waitForPictures(engine, source, after: 1)
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        try XCTSkipIf(engine.snapshot.droppedFrames > 5, "the simulator's encoder is too slow to tell")
+        return try XCTUnwrap(library.items().first?.files.first)
+    }
+
+    func testASwapIsHeardWhereItIsSeenAlthoughThePicturesComeLate() async throws {
+        let url = try recordASwapWithLatePictures()
+        let picture = try await firstFrontPicture(in: url)
+        let seen = try XCTUnwrap(picture)
+        let sound = try await TestSound.read(url)
+        func level(_ side: CameraPosition, at time: Double) throws -> Double {
+            try TestSound.amplitude(of: side, in: sound, from: time, to: time + 0.02)
+        }
+        let times = stride(from: 0.1, to: Double(sound.count) / SoundBlock.sampleRate - 0.02, by: 0.01)
+        let heard = try times.first {
+            let front = try level(.front, at: $0)
+            let back = try level(.back, at: $0)
+            return front > 0.1 && front > back
+        }
+        // Half way through the fade both are as loud.
+        XCTAssertEqual(try XCTUnwrap(heard) - seen, SoundCurve.fade / 2, accuracy: 0.15)
+    }
+
+    /// When the middle of the picture first shows the front camera, whose pattern is the reddish one.
+    private func firstFrontPicture(in url: URL) async throws -> Double? {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let reader = try AVAssetReader(asset: asset)
+        let output = try AVAssetReaderTrackOutput(track: XCTUnwrap(tracks.first), outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: PixelBuffers.pixelFormat(for: .sdr),
+        ])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let color = try TestBuffers.color(in: buffer, x: 0.5, y: 0.5)
+            if color.red > color.blue {
+                return CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            }
+        }
+        return nil
     }
 
     private func exposures(_ engine: CaptureEngine) throws -> [CameraPosition: CameraExposure] {
@@ -1526,6 +1673,11 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.wide, .telephoto])
         engine.stopRecording()
         XCTAssertTrue(wait(engine) { !$0.isRecording })
+        // Measuring anew, as the diagnostics offer it, asks for the lens again.
+        engine.queue.sync { source.refusedLens = nil }
+        CapabilityCache.clear()
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.zoom[.back]?.lenses.map(\.lens) == [.ultraWide, .wide, .telephoto] })
     }
 
     func testAfterARecordingTheLensFollowsTheZoom() throws {

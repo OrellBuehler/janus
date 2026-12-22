@@ -36,6 +36,8 @@ public struct SoundStats: Sendable {
     public private(set) var missingSamples = 0
     /// Delivered too late or twice, and not heard.
     public private(set) var skippedSamples = 0
+    /// Given up because the writer did not take it.
+    public private(set) var lostSamples = 0
 
     public init() {}
 
@@ -48,12 +50,22 @@ public struct SoundStats: Sendable {
         let level = decibels.map { String(format: "%.1f dBFS", $0) } ?? "silent"
         let missing = Double(missingSamples) / SoundBlock.sampleRate
         let skipped = skippedSamples > 0 ? ", skipped \(skippedSamples) samples" : ""
-        return "\(level), missing \(gaps) times (\(String(format: "%.2f", missing)) s)\(skipped)"
+        let seconds = Double(lostSamples) / SoundBlock.sampleRate
+        let lost = lostSamples > 0 ? ", \(String(format: "%.2f", seconds)) s not written" : ""
+        return "\(level), missing \(gaps) times (\(String(format: "%.2f", missing)) s)\(skipped)\(lost)"
     }
 
     mutating func measure(_ samples: [Float]) {
-        for sample in samples {
-            squares += Double(sample) * Double(sample)
+        // Pointer and `while`, here and in the mix: a build without optimisation has to keep up with the sound too.
+        samples.withUnsafeBufferPointer { buffer in
+            guard let values = buffer.baseAddress else { return }
+            var sum = 0.0
+            var index = 0
+            while index < buffer.count {
+                sum += Double(values[index]) * Double(values[index])
+                index += 1
+            }
+            squares += sum
         }
         count += samples.count
     }
@@ -68,6 +80,10 @@ public struct SoundStats: Sendable {
 
     mutating func skip(_ samples: Int) {
         skippedSamples += samples
+    }
+
+    mutating func lose(_ samples: Int) {
+        lostSamples += samples
     }
 }
 
@@ -107,37 +123,62 @@ struct SoundTrack {
 }
 
 /// One side as its own file gets it: a hole in the timestamps is filled with silence. The writer would close it and
-/// move what follows forward, away from the other side.
+/// move what follows forward, away from the other side. What the writer cannot take waits and is offered again, so that
+/// silence never takes the place of sound.
 public struct SoundStream: Sendable {
     private var track = SoundTrack()
+    private var pending: [SoundBlock] = []
     public private(set) var stats = SoundStats()
+    /// Where the file ends so far.
+    public private(set) var end: Int?
 
     public init() {}
 
-    /// Where the file ends so far.
-    public var end: Int? {
-        track.end
+    /// Something waits for the writer.
+    public var isWaiting: Bool {
+        !pending.isEmpty
     }
 
-    /// Offers `take` what belongs into the file up to the end of this block, a long hole in pieces. The stream goes on
-    /// only behind what was taken, so that a refused piece does not move what follows.
+    /// Takes in a captured block and offers `take` what the file is due, a long hole in pieces. Only what waits beyond
+    /// `SoundMixer.backlog` is given up.
     public mutating func add(_ samples: [Float], at position: Int, take: (SoundBlock) -> Bool) {
-        var placed = track
-        guard let block = placed.place(samples, at: position, notBefore: nil, stats: &stats) else { return }
-        while let end = track.end, end < block.start {
-            let count = min(block.start - end, SoundBlock.longest)
-            guard take(SoundBlock(start: end, samples: [Float](repeating: 0, count: count))) else { return }
-            stats.miss(from: end, to: end + count)
-            track.end = end + count
+        if let block = track.place(samples, at: position, notBefore: nil, stats: &stats) {
+            pending.append(block)
         }
-        guard take(block) else { return }
-        stats.measure(block.samples)
-        track = placed
+        flush(take: take)
+        var waiting = pending.reduce(0) { $0 + $1.samples.count }
+        while waiting > SoundMixer.backlog {
+            let count = pending.removeFirst().samples.count
+            stats.lose(count)
+            waiting -= count
+        }
+    }
+
+    /// Offers what waits, in its order, until the writer refuses.
+    public mutating func flush(take: (SoundBlock) -> Bool) {
+        while let block = pending.first {
+            while let last = end, last < block.start {
+                let count = min(block.start - last, SoundBlock.longest)
+                guard take(SoundBlock(start: last, samples: [Float](repeating: 0, count: count))) else { return }
+                stats.miss(from: last, to: last + count)
+                end = last + count
+            }
+            guard take(block) else { return }
+            stats.measure(block.samples)
+            end = block.end
+            pending.removeFirst()
+        }
+    }
+
+    /// The file is closed: what still waits is lost.
+    public mutating func giveUp() {
+        stats.lose(pending.reduce(0) { $0 + $1.samples.count })
+        pending = []
     }
 
     /// A side that stopped for good is missed until `end`, where the recording ended.
     public mutating func miss(until end: Int) {
-        guard let last = track.end, end - last > SoundStats.slack else { return }
+        guard let last = self.end, end - last > SoundStats.slack else { return }
         stats.miss(from: last, to: end)
     }
 }
@@ -147,6 +188,8 @@ public struct SoundStream: Sendable {
 public struct SoundMixer: Sendable {
     /// The most that waits for a writer that refuses, in samples.
     static let backlog = 5 * SoundBlock.longest
+    /// The most the latest sound waits for a picture, in samples.
+    static let longestHold = 2 * SoundBlock.longest
 
     private struct Side {
         var track = SoundTrack()
@@ -155,12 +198,17 @@ public struct SoundMixer: Sendable {
         var isClosed = false
     }
 
+    /// `drain` mixes no further than this, for pictures that come after their sound: what such a picture says about
+    /// the levels still finds its sound unmixed. Pictures that stop coming hold it back for `longestHold` at most.
+    public var limit: Int?
     public private(set) var curve: SoundCurve
     /// Where the mix continues; nil until it has started.
     public private(set) var position: Int?
     private let origin: Int
     private let wait: Int
     private var sides: [CameraPosition: Side] = [.back: Side(), .front: Side()]
+    /// Mixed before the sound from all around took over, and not taken yet.
+    private var held: [SoundBlock] = []
     private var isTakenOver = false
 
     /// Nothing before `origin` is heard. `wait` is in seconds.
@@ -203,8 +251,11 @@ public struct SoundMixer: Sendable {
     }
 
     /// The sound from all around takes over from both sides: from here on it comes in as the back one and plays as it
-    /// is. Call `finish` until it is empty first.
+    /// is. What both still hold is mixed first and comes out before it.
     public mutating func takeOver() {
+        while let from = next, let block = mix(from: from, to: latest(from)) {
+            held.append(block)
+        }
         isTakenOver = true
         curve = SoundCurve(SoundLevels(back: 1, front: 0))
         sides[.front]?.isClosed = true
@@ -213,35 +264,83 @@ public struct SoundMixer: Sendable {
 
     /// The next piece of what can be mixed now.
     public mutating func drain() -> SoundBlock? {
+        guard held.isEmpty else { return held.removeFirst() }
         guard let from = next else { return nil }
-        let ends = sides.values.map { $0.track.end ?? from }
-        let latest = ends.max() ?? from
+        let latest = latest(from)
         let waited = sides.values.filter { !$0.isClosed }.map { $0.track.end ?? from }.min() ?? latest
-        return mix(from: from, to: max(waited, latest - wait))
+        var end = max(waited, latest - wait)
+        if let limit {
+            end = min(end, max(limit, latest - Self.longestHold))
+        }
+        return mix(from: from, to: end)
     }
 
     /// The next piece of everything that is left, at the end of a recording.
     public mutating func finish() -> SoundBlock? {
+        guard held.isEmpty else { return held.removeFirst() }
         guard let from = next else { return nil }
-        return mix(from: from, to: sides.values.compactMap(\.track.end).max() ?? from)
+        return mix(from: from, to: latest(from))
+    }
+
+    private func latest(_ from: Int) -> Int {
+        sides.values.compactMap(\.track.end).max() ?? from
+    }
+
+    /// What has arrived and no writer has taken yet, in samples. The holes in it do not count.
+    private var waiting: Int {
+        let unmixed = heard.map { side in sides[side]?.blocks.reduce(0) { $0 + $1.samples.count } ?? 0 }.max() ?? 0
+        return held.reduce(unmixed) { $0 + $1.samples.count }
+    }
+
+    /// Something waits to be mixed or to be taken.
+    public var isWaiting: Bool {
+        waiting > 0
+    }
+
+    /// So much waits that the oldest of it has to go if the writer still refuses.
+    public var isOverfull: Bool {
+        waiting > Self.backlog
     }
 
     /// Hands `take` what can be mixed now. A piece it refuses stays and comes again, so that what follows does not move
-    /// forward; only once more than `backlog` waits behind it, it is given up.
+    /// forward; only while more than `backlog` waits, the oldest is given up.
     public mutating func drain(take: (SoundBlock) -> Bool) {
         var after = self
         while let block = after.drain() {
-            guard take(block) || after.waiting > Self.backlog else { return }
-            self = after
+            if take(block) {
+                self = after
+            } else if isOverfull {
+                after.lose(block.samples.count)
+                self = after
+                // Nothing more has to go: the next piece is not mixed for a writer that refuses.
+                if !isOverfull { return }
+            } else {
+                return
+            }
         }
     }
 
-    /// The same for everything that is left: at the end, or before `takeOver`.
+    /// The same for everything that is left, at the end.
     public mutating func finish(take: (SoundBlock) -> Bool) {
         var after = self
         while let block = after.finish() {
             guard take(block) else { return }
             self = after
+        }
+    }
+
+    /// The file is closed: what still waits is lost.
+    public mutating func giveUp() {
+        lose(waiting)
+        held = []
+        for side in heard {
+            sides[side]?.blocks = []
+        }
+    }
+
+    private mutating func lose(_ samples: Int) {
+        for side in heard {
+            sides[side]?.stats.lose(samples)
         }
     }
 
@@ -256,12 +355,6 @@ public struct SoundMixer: Sendable {
 
     private var heard: [CameraPosition] {
         isTakenOver ? [.back] : CameraPosition.allCases
-    }
-
-    /// What has arrived and is not mixed yet, in samples.
-    private var waiting: Int {
-        let mixed = position ?? origin
-        return (heard.compactMap { sides[$0]?.track.end }.max() ?? mixed) - mixed
     }
 
     private var next: Int? {
@@ -283,10 +376,7 @@ public struct SoundMixer: Sendable {
                     if low > covered {
                         entry.stats.miss(from: covered, to: low)
                     }
-                    for index in low ..< high {
-                        let level = curve.levels(at: Double(index) / SoundBlock.sampleRate)[side]
-                        mixed[index - from] += block.samples[index - block.start] * Float(level)
-                    }
+                    add(block, side: side, from: low, to: high, into: &mixed, at: from)
                     covered = high
                 }
                 if block.start >= to {
@@ -302,6 +392,47 @@ public struct SoundMixer: Sendable {
             sides[side] = entry
         }
         position = to
-        return SoundBlock(start: from, samples: mixed.map(SoundLimiter.limit))
+        limit(&mixed)
+        return SoundBlock(start: from, samples: mixed)
+    }
+
+    /// The part of a block from `low` to `high`, at the level of its side, into a mix that starts at `from`.
+    private func add(
+        _ block: SoundBlock,
+        side: CameraPosition,
+        from low: Int,
+        to high: Int,
+        into mixed: inout [Float],
+        at from: Int
+    ) {
+        let rate = SoundBlock.sampleRate
+        // Most of the time no fade runs: one level for all of it.
+        let isFading = curve.isFading(from: Double(low) / rate, to: Double(high) / rate)
+        let steady = isFading ? nil : Float(curve.levels(at: Double(low) / rate)[side])
+        mixed.withUnsafeMutableBufferPointer { into in
+            block.samples.withUnsafeBufferPointer { samples in
+                guard let into = into.baseAddress, let samples = samples.baseAddress else { return }
+                var index = low
+                while index < high {
+                    let level = steady ?? Float(curve.levels(at: Double(index) / rate)[side])
+                    into[index - from] += samples[index - block.start] * level
+                    index += 1
+                }
+            }
+        }
+    }
+
+    private func limit(_ mixed: inout [Float]) {
+        let knee = SoundLimiter.knee
+        mixed.withUnsafeMutableBufferPointer { buffer in
+            guard let samples = buffer.baseAddress else { return }
+            var index = 0
+            while index < buffer.count {
+                if samples[index] > knee || samples[index] < -knee {
+                    samples[index] = SoundLimiter.limit(samples[index])
+                }
+                index += 1
+            }
+        }
     }
 }
