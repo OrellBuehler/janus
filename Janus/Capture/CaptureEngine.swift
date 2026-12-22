@@ -140,6 +140,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var pendingPhoto: UnsavedPhoto?
     /// Every photo whose files are not written yet.
     private var unsaved: [UnsavedPhoto] = []
+    /// Entered while the fallback of a photo is rendered and encoded.
+    private let makingFallbacks = DispatchGroup()
     private var photoPending: Bool {
         pendingPhoto != nil
     }
@@ -357,13 +359,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     /// The app may be left. Nothing can be rendered once it is, so every photo that is not saved yet gets a fallback
-    /// now, made of the video pictures of its press. Changes nothing else.
-    func prepareToLeave() {
+    /// now, made of the video pictures of its press. Changes nothing else. The group is empty once all are made.
+    @discardableResult
+    func prepareToLeave() -> DispatchGroup {
+        makingFallbacks.enter()
         queue.async {
             for photo in self.unsaved where !photo.hasFallback {
                 self.makeFallback(of: photo)
             }
+            self.makingFallbacks.leave()
         }
+        return makingFallbacks
     }
 
     func resume() {
@@ -1692,10 +1698,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func makeFallback(of photo: UnsavedPhoto) {
         photo.hasFallback = true
         photo.making.enter()
+        makingFallbacks.enter()
         grab(photo, from: pictures(of: photo)) { images, sidecar in
             DispatchQueue.global(qos: .userInitiated).async {
                 photo.fallback = (self.encodedPhotos(of: images, at: photo.position), sidecar)
                 photo.making.leave()
+                self.makingFallbacks.leave()
             }
         }
     }
@@ -1703,6 +1711,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// The full photo is not coming: the fallback is written instead, once it is made.
     private func writeFallback(of photo: UnsavedPhoto, why: String) {
         Diagnostics.shared.log("photo", "\(photo.folder.name): \(why)")
+        if !photo.hasFallback, !isSuspended {
+            makeFallback(of: photo)
+        }
         unsaved.removeAll { $0 === photo }
         writing.enter()
         photo.making.notify(queue: .global(qos: .userInitiated)) {

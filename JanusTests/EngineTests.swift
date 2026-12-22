@@ -1202,15 +1202,22 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(library.items().count, 1)
     }
 
-    func testAPhotoThatFailsAsTheAppIsLeftIsTakenFromTheVideo() throws {
-        let (engine, library, source) = try photoUnderWay()
+    /// The grab of the video that replaces it needs the full format first, which does not come in time either.
+    func testAPhotoThatFailsAsTheAppIsLeftIsSavedFromTheVideo() throws {
+        let (engine, library, source) = try photoUnderWay {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        XCTAssertTrue(wait(engine) { $0.previewRung != nil })
+        let canvas = engine.snapshot.canvas
         engine.prepareToLeave()
         engine.queue.sync {
             source.photoFailure = "cut off"
             source.answer()
+            source.holdsFormats = true
         }
         wait(for: [leave(engine)], timeout: 20)
-        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+        XCTAssertEqual(try photoSizes(library), [CGSize(width: canvas.width, height: canvas.height)])
     }
 
     func testAPhotoThatArrivesAsTheAppIsLeftIsSavedInFull() throws {
@@ -1229,6 +1236,26 @@ final class EngineTests: XCTestCase {
             source.answer()
         }
         wait(for: [leave(engine)], timeout: 20)
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testAPhotoThatCannotBeComposedInFrontIsSavedFromTheVideoToo() throws {
+        let (engine, library, source) = try photoUnderWay()
+        engine.queue.sync {
+            source.garblesPhotos = true
+            source.answer()
+        }
+        XCTAssertTrue(wait(engine) { $0.notice == .photoSaved(inPhotos: false) })
+        XCTAssertEqual(try photoSizes(library), [videoPhoto])
+    }
+
+    func testLeavingCanWaitForTheFallback() throws {
+        let (engine, library, _) = try photoUnderWay()
+        XCTAssertEqual(engine.prepareToLeave().wait(timeout: .now() + 20), .success)
+        // Nothing is left to render or encode: the file is there as soon as the app has left.
+        let left = expectation(description: "left")
+        engine.suspend { left.fulfill() }
+        wait(for: [left], timeout: 20)
         XCTAssertEqual(try photoSizes(library), [videoPhoto])
     }
 

@@ -38,6 +38,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             endBackgroundTask()
             return
         }
+        // Rendering is allowed until this returns, and the lock button leaves no time between the two calls.
+        _ = engine.prepareToLeave().wait(timeout: .now() + 2)
         engine.suspend { [weak self] in
             Task { @MainActor [weak self] in self?.endBackgroundTask() }
         }
