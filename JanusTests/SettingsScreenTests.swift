@@ -60,6 +60,15 @@ final class SettingsScreenTests: XCTestCase {
         ])
     }
 
+    func testALongWordIsNotBrokenForTheControlBesideIt() {
+        let font = UIFont.systemFont(ofSize: 17)
+        // The save mode in German on a 390 point screen, beside its longest value and beside a short one.
+        XCTAssertFalse(SettingsViewController.hasRoom(for: "Speichermodus", beside: 200, in: 350, font: font))
+        XCTAssertTrue(SettingsViewController.hasRoom(for: "Speichermodus", beside: 70, in: 350, font: font))
+        // Words that fit one by one wrap between them.
+        XCTAssertTrue(SettingsViewController.hasRoom(for: "Auch aus Fotos löschen", beside: 70, in: 350, font: font))
+    }
+
     func testOnePictureHasNoSmallPicture() throws {
         let stored = SettingsStore.shared.settings
         defer { SettingsStore.shared.settings = stored }

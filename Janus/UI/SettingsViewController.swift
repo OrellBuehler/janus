@@ -67,6 +67,7 @@ final class SettingsViewController: UITableViewController {
         done.accessibilityIdentifier = "settings.done"
         navigationItem.rightBarButtonItem = done
         tableView.accessibilityIdentifier = "settings.table"
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self], action: #selector(textSizeChanged))
         rebuild()
     }
 
@@ -188,6 +189,10 @@ final class SettingsViewController: UITableViewController {
         guard !isSliding else { return }
         rebuild()
         tableView.reloadData()
+    }
+
+    @objc private func textSizeChanged() {
+        reload()
     }
 
     private func item(at indexPath: IndexPath) -> Row {
@@ -691,10 +696,17 @@ final class SettingsViewController: UITableViewController {
         let text = qualityText(quality)
         sender.accessibilityValue = text
         // The table does not reload while a finger is on the slider: only the numbers of this row follow.
-        for cell in tableView.visibleCells where cell.accessoryView === sender {
-            guard var content = cell.contentConfiguration as? UIListContentConfiguration else { continue }
-            content.secondaryText = text
-            cell.contentConfiguration = content
+        for cell in tableView.visibleCells where sender.isDescendant(of: cell) {
+            let stack = cell.contentView.subviews.first as? UIStackView
+            if var content = cell.contentConfiguration as? UIListContentConfiguration {
+                content.secondaryText = text
+                cell.contentConfiguration = content
+            } else if let list = stack?.arrangedSubviews.first as? UIListContentView,
+                      var content = list.configuration as? UIListContentConfiguration
+            {
+                content.secondaryText = text
+                list.configuration = content
+            }
         }
     }
 
@@ -801,15 +813,18 @@ final class SettingsViewController: UITableViewController {
         let row = item(at: indexPath)
         let locked = isLocked(row)
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        let control = makeControl(for: row, locked: locked)
+        // No word of a title is broken for the control beside it: the value, or the control, goes below.
+        let fits = control.map { hasRoom(for: rowTitle(row), beside: $0.bounds.width) } ?? true
+        let menu = control as? UIButton
         // The numbers of the quality row sit below its title: the slider needs the room beside it.
-        var content: UIListContentConfiguration = if case .videoQuality = row {
+        var content: UIListContentConfiguration = if row == .videoQuality || (menu != nil && !fits) {
             .subtitleCell()
         } else {
             .valueCell()
         }
-        let choices = options(for: row)
         content.text = rowTitle(row)
-        content.secondaryText = choices.isEmpty ? valueText(row) : nil
+        content.secondaryText = menu != nil && fits ? nil : valueText(row)
         content.image = UIImage(systemName: symbol(row))
         if locked {
             content.imageProperties.tintColor = .tertiaryLabel
@@ -817,43 +832,85 @@ final class SettingsViewController: UITableViewController {
             content.secondaryTextProperties.color = .tertiaryLabel
             cell.accessibilityTraits.insert(.notEnabled)
         }
-        cell.contentConfiguration = content
         cell.accessibilityIdentifier = identifier(row)
         if isSelectable(row) {
             cell.selectionStyle = .default
         } else {
             cell.selectionStyle = .none
         }
-        switch row {
-        case .diagnostics:
+        if row == .diagnostics {
             cell.accessoryType = .disclosureIndicator
-        case .mirror:
-            let toggle = makeSwitch(for: row, \.mirrorFront)
-            toggle.isEnabled = !locked
-            cell.accessoryView = toggle
-        case .lowPower:
-            let toggle = makeSwitch(for: row, \.lowPowerPreview)
-            toggle.isEnabled = !locked
-            cell.accessoryView = toggle
-        case .grid:
-            cell.accessoryView = makeSwitch(for: row, \.grid)
-        case .level:
-            cell.accessoryView = makeSwitch(for: row, \.level)
-        case .deleteFromPhotos:
-            cell.accessoryView = makeDeleteFromPhotosSwitch()
-        case .videoQuality:
-            let slider = makeQualitySlider()
-            slider.isEnabled = !locked
-            cell.accessoryView = slider
-        case .pipRoundness, .pipFeather:
-            cell.accessoryView = makeSlider(for: row)
-        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
-             .photoSaveMode, .volumeButtons:
-            cell.accessoryView = makeMenuButton(for: row, list: choices, locked: locked)
-        case .version:
-            break
+        }
+        if let menu, !fits {
+            // The value stands below the title: the button keeps only its arrows.
+            menu.configuration?.title = nil
+            menu.sizeToFit()
+        }
+        if let control, menu == nil, !fits {
+            place(content, above: control, in: cell)
+        } else {
+            cell.contentConfiguration = content
+            cell.accessoryView = control
         }
         return cell
+    }
+
+    /// What sits at the end of a row; nil for one that only shows something or leads on.
+    private func makeControl(for row: Row, locked: Bool) -> UIControl? {
+        let control: UIControl
+        switch row {
+        case .mirror: control = makeSwitch(for: row, \.mirrorFront)
+        case .lowPower: control = makeSwitch(for: row, \.lowPowerPreview)
+        case .grid: control = makeSwitch(for: row, \.grid)
+        case .level: control = makeSwitch(for: row, \.level)
+        case .deleteFromPhotos: control = makeDeleteFromPhotosSwitch()
+        case .videoQuality: control = makeQualitySlider()
+        case .pipRoundness, .pipFeather: control = makeSlider(for: row)
+        case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .saveMode, .layout, .photoSize,
+             .photoSaveMode, .volumeButtons:
+            control = makeMenuButton(for: row, list: options(for: row), locked: locked)
+        case .diagnostics, .version: return nil
+        }
+        control.isEnabled = !locked
+        return control
+    }
+
+    private func hasRoom(for title: String, beside control: CGFloat) -> Bool {
+        // Not laid out yet.
+        guard tableView.bounds.width > 0 else { return true }
+        return Self.hasRoom(
+            for: title,
+            beside: control,
+            in: tableView.bounds.width - tableView.layoutMargins.left - tableView.layoutMargins.right,
+            font: .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        )
+    }
+
+    /// Whether every word of a title stays in one piece beside a control, in a cell of this width.
+    static func hasRoom(for title: String, beside control: CGFloat, in width: CGFloat, font: UIFont) -> Bool {
+        let longest = title.split(separator: " ")
+            .map { (String($0) as NSString).size(withAttributes: [.font: font]).width }
+            .max() ?? 0
+        // The margins and gaps of the cell, and the symbol, which grows with the text.
+        return longest <= width - control - 48 - 2 * font.pointSize
+    }
+
+    /// The title with its symbol above, the control below it.
+    private func place(_ content: UIListContentConfiguration, above control: UIControl, in cell: UITableViewCell) {
+        // A switch stays at the end of the row, a slider spans it.
+        let below = UIStackView(arrangedSubviews: control is UISwitch ? [UIView(), control] : [control])
+        below.isLayoutMarginsRelativeArrangement = true
+        below.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16)
+        let stack = UIStackView(arrangedSubviews: [UIListContentView(configuration: content), below])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: cell.contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor),
+        ])
     }
 
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
