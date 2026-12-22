@@ -82,6 +82,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var photoDelegates: [UUID: [PhotoDelegate]] = [:]
     private var photoReady = false
     private var activeRate = 0
+    /// Session queue only: when the session was last started, and since when a photo is held for the cameras after it.
+    private var startedAt: CFTimeInterval = 0
+    private var photoHeldSince: CFTimeInterval?
     /// Session queue only: what earlier tries found out, and the format the session runs now.
     private var known = CapabilityCache.loadFormats() ?? KnownFormats()
     private var appliedKey: FormatKey?
@@ -740,6 +743,12 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         completion: @escaping @Sendable (PhotoOutcome) -> Void
     ) {
         sessionQueue.async {
+            guard !self.holdsPhoto() else {
+                self.sessionQueue.asyncAfter(deadline: .now() + 0.05) {
+                    self.capturePhotos(of: cameras, turns: turns, completion: completion)
+                }
+                return
+            }
             let queue = self.outputQueue
             guard let session = self.session, session.isRunning, !cameras.isEmpty else {
                 queue.async { completion(.unsupported) }
@@ -788,6 +797,27 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             self.sessionQueue.asyncAfter(deadline: .now() + 30) { self.photoDelegates[id] = nil }
         }
+    }
+
+    /// Right after the cameras start, after a lens change say, exposure, white balance and focus are still on their
+    /// way: a photo asked for then is held until they are there, for a second at most. Session queue.
+    private func holdsPhoto() -> Bool {
+        let now = CACurrentMediaTime()
+        let running = now - startedAt
+        let isAdjusting = inputs.values.contains { input in
+            let device = input.device
+            return device.isAdjustingExposure || device.isAdjustingWhiteBalance || device.isAdjustingFocus
+        }
+        if running < 1, running < 0.5 || isAdjusting {
+            photoHeldSince = photoHeldSince ?? now
+            return true
+        }
+        if let since = photoHeldSince {
+            photoHeldSince = nil
+            let way = isAdjusting ? ", not settled" : ""
+            Diagnostics.shared.log("zoom", String(format: "photo held %.2f s for the cameras", now - since) + way)
+        }
+        return false
     }
 
     // MARK: Frame rate
@@ -1402,6 +1432,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 self.applyZoom()
                 if !session.isRunning {
                     session.startRunning()
+                    self.startedAt = CACurrentMediaTime()
                 }
                 return
             }
@@ -1430,6 +1461,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             self.applyZoom()
             self.logState()
             session.startRunning()
+            self.startedAt = CACurrentMediaTime()
         }
     }
 
