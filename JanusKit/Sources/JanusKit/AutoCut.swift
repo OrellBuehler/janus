@@ -98,9 +98,15 @@ public extension LayoutTimeline {
         return LayoutTimeline(events: shown, fallback: events[0].layout)
     }
 
-    /// `setEverywhere` that leaves which picture is large over time as it was: cuts and swaps stay.
-    mutating func setEverywhereKeepingLarge(_ layout: LayoutState) {
-        let large = largePictures
+    /// `setEverywhere` that leaves which picture is large over time as it was: cuts and swaps stay. Side by side has
+    /// no large picture, so a stretch like that gets the one the automatic cuts say.
+    mutating func setEverywhere(_ layout: LayoutState, keeping record: AutoCutRecord) {
+        let times = (events.map(\.time) + record.cuts.map(\.time)).sorted()
+        let large = times.map { time in
+            let shown = self.layout(at: time)
+            let cut = record.cuts.last { $0.time <= time + 1e-9 }
+            return AutoCut(time: time, large: shown.pipIndex == nil ? cut?.large ?? shown.primary : shown.primary)
+        }
         setEverywhere(layout)
         self = showingLarge(large)
     }

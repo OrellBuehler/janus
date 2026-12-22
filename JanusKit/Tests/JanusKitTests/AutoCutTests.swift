@@ -106,7 +106,7 @@ struct AutoCutTimelineTests {
         edited.record(swapped(pip()), at: 8, after: 8, frameDuration: 1.0 / 30)
         edited.replace(at: 7, with: moved(edited.layout(at: 7)))
         let large = edited.largePictures
-        edited.setEverywhereKeepingLarge(edited.layout(at: 7))
+        edited.setEverywhere(edited.layout(at: 7), keeping: record)
         #expect(edited.largePictures == large)
         #expect(edited.changeTimes == [2, 6, 8])
         for time in [1.0, 3, 7, 9] {
@@ -121,9 +121,31 @@ struct AutoCutTimelineTests {
     @Test func everywhereFromAnyStretchGivesTheSamePlaces() {
         let applied = timeline([(0, pip())]).cut(cuts, pace: .normal, replacing: nil)
         var edited = applied.timeline
-        edited.setEverywhereKeepingLarge(edited.layout(at: 3))
+        edited.setEverywhere(edited.layout(at: 3), keeping: applied.record)
         #expect(edited == applied.timeline)
         #expect(!edited.hasOwnSwaps(since: applied.record))
+    }
+
+    @Test func everywhereBringsTheCutsToWhereThePicturesWereSideBySide() {
+        let split = LayoutState.preset(.sideBySide, primary: .back, canvasAspect: portraitAspect)
+        let turns = [
+            AutoCut(time: 0, large: .back),
+            AutoCut(time: 4, large: .front),
+            AutoCut(time: 8, large: .back),
+            AutoCut(time: 12, large: .front),
+            AutoCut(time: 16, large: .back),
+            AutoCut(time: 20, large: .front),
+        ]
+        let applied = timeline([(0, pip()), (3, split), (18, pip())]).cut(turns, pace: .normal, replacing: nil)
+        var edited = applied.timeline
+        edited.setEverywhere(moved(pip()), keeping: applied.record)
+        #expect(edited == timeline([(0, moved(pip()))]).showingLarge(turns))
+
+        // A swap by hand elsewhere stays, and the stretch that was side by side still gets its cuts.
+        var changed = applied.timeline
+        changed.replace(at: 21, with: swapped(changed.layout(at: 21)))
+        changed.setEverywhere(pip(), keeping: applied.record)
+        #expect(changed.largePictures == Array(turns.dropLast()))
     }
 
     @Test func aMoveRecordedWhileItPlaysKeepsTheCutsItPasses() {

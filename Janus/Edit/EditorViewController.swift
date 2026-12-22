@@ -538,10 +538,10 @@ final class EditorViewController: UIViewController {
 
     @objc private func everywhereTapped() {
         // With automatic cuts this is how the small picture is placed for the whole video: who is large stays.
-        if autoCut == nil {
-            timeline.setEverywhere(currentLayout)
+        if let autoCut {
+            timeline.setEverywhere(currentLayout, keeping: autoCut)
         } else {
-            timeline.setEverywhereKeepingLarge(currentLayout)
+            timeline.setEverywhere(currentLayout)
         }
         refresh()
         scheduleSave()
