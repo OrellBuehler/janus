@@ -618,7 +618,8 @@ final class CaptureFlowTests: XCTestCase {
         let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'library.row.REC'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["editor.canvas"].firstMatch.waitForExistence(timeout: 10))
+        // Loading the video redraws the tools and clears the status line: wait until its length shows.
+        XCTAssertTrue(waitForLabel(app.staticTexts["editor.time"]) { $0.contains("/") && !$0.hasSuffix("/ 0:00") })
     }
 
     func testAutomaticCutsFollowWhoeverSpeaks() {
@@ -646,9 +647,9 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(canvas) { !$0.hasSuffix(",1") })
         XCTAssertTrue(waitForValue(autoCut) { $0 == "Lively" })
 
-        let large = (canvas.value as? String)?.split(separator: ",").dropFirst().first.map(String.init) ?? ""
+        let swapped = (canvas.value as? String)?.contains(",front,") == true ? ",back," : ",front,"
         canvas.doubleTap()
-        XCTAssertTrue(waitForValue(canvas) { !$0.contains(",\(large),") })
+        XCTAssertTrue(waitForValue(canvas) { $0.contains(swapped) })
         choose("normal")
         // The swap made by hand is not thrown away without asking.
         let replace = app.alerts.buttons["Replace"]
@@ -662,7 +663,7 @@ final class CaptureFlowTests: XCTestCase {
 
     func testAutomaticCutsSayWhyARecordingCannotHaveThem() {
         let app = launch(["-saveMode", "twoFiles", "-resolution", "hd720"])
-        recordAndEdit(app, length: "00:01")
+        recordAndEdit(app, length: "00:02")
         let autoCut = app.buttons["editor.autoCut"]
         XCTAssertTrue(waitForValue(autoCut) { $0.hasPrefix("Needs front and back sound.") })
         autoCut.tap()
