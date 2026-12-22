@@ -249,6 +249,48 @@ final class CaptureFlowTests: XCTestCase {
         })
     }
 
+    func testTheZoomPillZoomsAndARecordingKeepsItsLens() {
+        let app = launch(["-resolution", "hd720"])
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        app.buttons["capture.zoom.2"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "2x" })
+        app.buttons["capture.zoom.0.5"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "0.5x" })
+
+        let shutter = app.buttons["capture.shutter"]
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        XCTAssertFalse(app.buttons["capture.zoom.1"].isEnabled)
+        XCTAssertFalse(app.buttons["capture.zoom.5"].isEnabled)
+        XCTAssertTrue(app.buttons["capture.zoom.0.5"].isEnabled)
+
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        XCTAssertTrue(app.buttons["capture.zoom.5"].isEnabled)
+    }
+
+    func testAPinchOnTheLargePictureZoomsItsCameraAndCropsNothing() {
+        let app = launch()
+        let preview = app.otherElements["capture.preview"]
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        preview.pinch(withScale: 2, velocity: 1)
+        XCTAssertTrue(waitForValue(zoom) { $0 != "1x" })
+        XCTAssertTrue(waitForValue(preview) { $0.contains("back:0.000,0.000,1.000,1.000,1.00") })
+    }
+
+    func testOneCameraShownTwiceZoomsByCroppingTheLargePicture() {
+        let app = launch(["-second", "same"])
+        let preview = app.otherElements["capture.preview"]
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        XCTAssertFalse(app.buttons["capture.zoom.0.5"].exists)
+        app.buttons["capture.zoom.2"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "2x" })
+        XCTAssertTrue(waitForValue(preview) { $0.contains("back:0.000,0.000,1.000,1.000,2.00") })
+    }
+
     func testTheSameCameraShownTwiceCanHaveAHorizontalPiP() {
         let app = launch(["-second", "same", "-resolution", "hd720"])
         let preview = app.otherElements["capture.preview"]

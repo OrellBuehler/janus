@@ -783,6 +783,150 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
         XCTAssertTrue(wait(engine) { _ in rate() == 60 })
     }
+
+    private func deviceZoom(_ engine: CaptureEngine) -> [CameraPosition: Double] {
+        let source = engine.source as? SyntheticFrameSource
+        return engine.queue.sync { source?.zoom ?? [:] }
+    }
+
+    private func mainLens(_ engine: CaptureEngine) -> Lens? {
+        let source = engine.source as? SyntheticFrameSource
+        return engine.queue.sync { source?.lens }
+    }
+
+    func testZoomReachesTheCamerasAndStaysThroughAFormatSwitch() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { $0.dual.resolution = .hd1080 }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.ultraWide, .wide, .telephoto])
+        XCTAssertEqual(engine.snapshot.zoom[.front]?.lenses.map(\.lens), [.wide])
+
+        engine.setZoom(3, of: .back, settles: true)
+        engine.setZoom(2, of: .front, settles: true)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine) == [.back: 3, .front: 2] })
+        XCTAssertEqual(mainLens(engine), .wide)
+
+        store.update { $0.dual.resolution = .hd720 }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.resolution == .hd720 })
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine) == [.back: 3, .front: 2] })
+    }
+
+    func testTheBackCameraChangesItsLensOnlyOnceTheZoomSettles() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+
+        engine.setZoom(0.5, of: .back, settles: false)
+        engine.queue.sync {}
+        XCTAssertEqual(mainLens(engine), .wide)
+        XCTAssertEqual(deviceZoom(engine)[.back], 1)
+
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(mainLens(engine), .ultraWide)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1 })
+
+        engine.setZoom(7, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .telephoto })
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1.4 })
+
+        let source = try XCTUnwrap(engine.source as? SyntheticFrameSource)
+        engine.suspend()
+        engine.resume()
+        engine.hold()
+        engine.release()
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.isRunning } })
+        XCTAssertEqual(mainLens(engine), .telephoto)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1.4 })
+    }
+
+    func testARecordingKeepsItsLensAndZoomsIt() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, _) = try makeEngine {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(3, of: .back, settles: true)
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 3 })
+
+        engine.setZoom(7, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 7 })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1 })
+        XCTAssertEqual(mainLens(engine), .wide)
+
+        engine.stopRecording()
+        XCTAssertTrue(wait(engine) { !$0.isRecording && $0.notice == .saved(inPhotos: false) })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+    }
+
+    func testTheSecondPictureTakingTheLensInUseBringsTheWideOneBack() throws {
+        let store = try makeStore()
+        let (engine, _) = try makeEngine(store: store) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+
+        store.update { $0.secondSource = .ultraWide }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.second == .ultraWide })
+        XCTAssertEqual(mainLens(engine), .wide)
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.lenses.map(\.lens), [.wide, .telephoto])
+        XCTAssertEqual(engine.snapshot.zoom[.front]?.lenses.map(\.lens), [.ultraWide])
+        XCTAssertEqual(engine.zoomControl.factors[.back], 1)
+    }
+
+    func testOneCameraShownTwiceIsNotZoomedByItsDevice() throws {
+        let (engine, _) = try makeEngine { $0.secondSource = .same }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.snapshot.zoom[.back]?.isShownTwice, true)
+        engine.setZoom(3, of: .back, settles: true)
+        engine.queue.sync {}
+        XCTAssertTrue(wait(engine) { _ in deviceZoom(engine) == [.back: 1, .front: 1] })
+    }
+
+    func testACropZoomStoredForALargePictureIsCleared() throws {
+        let store = try makeStore()
+        var stored = LayoutState.preset(.pip)
+        stored.panes[0].cropZoom = 3
+        stored.panes[1].cropZoom = 2
+        store.layout = stored
+        let (engine, _) = try makeEngine(store: store) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.layout.panes.map(\.cropZoom), [1, 2])
+        XCTAssertEqual(store.layout?.panes.map(\.cropZoom), [1, 2])
+    }
+
+    func testAZoomEndsATappedPlaceAndMovesALockedOne() throws {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.updateExposure { $0.tap(.back, at: .center) }
+        engine.setZoom(2, of: .back, settles: true)
+        XCTAssertNil(engine.exposure.spot)
+
+        engine.updateExposure { $0.tap(.back, at: LayoutPoint(x: 0.6, y: 0.5), locks: true) }
+        engine.setZoom(4, of: .back, settles: true)
+        XCTAssertEqual(engine.exposure.spot?.shownPoint.x ?? 0, 0.7, accuracy: 0.001)
+    }
+
+    func testTheSyntheticCameraShowsItsZoom() throws {
+        let buffer = try XCTUnwrap(PixelBuffers.make(width: 640, height: 360, range: .sdr))
+        // The moving bar is far from the place that is read.
+        SyntheticPattern.fill(buffer, camera: .back, frame: 100)
+        let wide = try TestBuffers.color(in: buffer, x: 0.1, y: 0.5)
+        SyntheticPattern.fill(buffer, camera: .back, frame: 100, zoom: 2)
+        let closer = try TestBuffers.color(in: buffer, x: 0.1, y: 0.5)
+        XCTAssertGreaterThan(closer.blue, wide.blue + 0.05)
+    }
 }
 
 private final class SourceBox: @unchecked Sendable {
