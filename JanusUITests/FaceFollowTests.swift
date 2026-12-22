@@ -103,6 +103,9 @@ final class FaceFollowTests: XCTestCase {
             return shown.contains("face") && !shown.contains("analysing")
         })
         XCTAssertEqual(follow.value as? String, "On")
+        // The faces are stored, and no message says that the search failed or found nobody.
+        XCTAssertTrue(value(of: canvas).hasSuffix(",face,tracked"), value(of: canvas))
+        XCTAssertFalse(app.staticTexts["editor.status"].exists)
 
         let export = app.buttons["editor.export"]
         XCTAssertTrue(wait { export.isEnabled })
