@@ -767,13 +767,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             let duration = CMTime(value: 1, timescale: CMTimeScale(pair.frameRate))
             device.activeFormat = device.formats[descriptor.index]
-            // A virtual camera is to change its lens with the zoom alone, not by itself for a near subject or in the
-            // dark: the picture would jump.
+            // A virtual camera is to change its lens with the zoom alone. With no lens to fall back to, neither a near
+            // subject nor the dark keeps the picture on another one, and the lens follows a zoom set before the start.
             if device.activePrimaryConstituentDeviceSwitchingBehavior != .unsupported {
-                device.setPrimaryConstituentDeviceSwitchingBehavior(
-                    .restricted,
-                    restrictedSwitchingBehaviorConditions: .videoZoomChanged
-                )
+                device.fallbackPrimaryConstituentDevices = []
+                device.setPrimaryConstituentDeviceSwitchingBehavior(.auto, restrictedSwitchingBehaviorConditions: [])
             }
             // Without the override the session reserves resources for the highest rate of the format.
             inputs[camera]?.videoMinFrameDurationOverride = duration
