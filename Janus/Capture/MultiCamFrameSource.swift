@@ -767,7 +767,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let timed: (from: String, asked: CFTimeInterval)? = stateLock.withLock {
             let from = usedLens
             usedLens = lens
-            guard let from, from != lens, timedLenses < Self.mostTimedLenses, changed - zoomAsked < 5 else {
+            // While the back camera is exchanged, neither camera changes its lens for a zoom that was just asked for.
+            guard let from, from != lens, change == nil, timedLenses < Self.mostTimedLenses, changed - zoomAsked < 5
+            else {
                 return nil
             }
             timedLenses += 1
@@ -1369,6 +1371,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         )
         outputQueue.async { self.sink?.receive(.lensLeaving(leaving)) }
         guard moves else { return }
+        // The ramp can change the lens of a virtual camera: that is part of the exchange and not timed.
+        stateLock.withLock { zoomAsked = 0 }
         ramp(old, to: factor, over: LensGlide.leaveTime)
         old.unlockForConfiguration()
         // The exchange stops the pictures for a moment: most of the movement is to be seen before.
@@ -1402,6 +1406,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             arrivalOutput = nil
             let change = self.change
             self.change = nil
+            if change != nil {
+                // Nor is the lens the new camera takes for the zoom it starts at.
+                zoomAsked = 0
+            }
             return (held, change)
         }
         if let change {
