@@ -1243,9 +1243,6 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             publish(notice: lowered ? .thermalFrameRateLowered : .thermalWarning) { $0.thermal = level }
         case .stepDown:
             publish(notice: lowered ? .thermalFrameRateLowered : .thermalStepDown) { $0.thermal = level }
-            if recorder == nil, ceiling != appliedCeiling {
-                configure()
-            }
         case .finalizeAndStop:
             let wasRecording = recorder != nil
             publish(notice: wasRecording ? nil : .thermalShutdown) {
@@ -1260,6 +1257,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             stopCameras()
             isSuspended = true
             stoppedForHeat = true
+        }
+        // A lock on a virtual camera does not get through another format: that one is not to wait for a recording.
+        let changesNow = action == .stepDown || locksVirtualCamera && !startPending
+        if changesNow, recorder == nil, ceiling != appliedCeiling {
+            configure()
         }
     }
 

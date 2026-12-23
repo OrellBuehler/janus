@@ -2165,6 +2165,35 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.queue.sync { source.inner.back }, BackCamera(.ultraWide))
     }
 
+    func testHeatChangesTheFormatUnderALockBeforeARecordingDoes() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        let source = try XCTUnwrap(box.source)
+        source.inner.virtualDevices = [Self.ultraWideAndWide]
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.updateExposure { $0.tap(.back, at: .center, locks: true) }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == nil })
+        let locked = engine.queue.sync { source.lighterAsked.count }
+
+        engine.queue.sync { engine.receive(SourceEvent.thermal(.serious)) }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.frameRate == 30 })
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, locked + 1)
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source.inner, after: 0.2)
+        // Nor is a hot recording set up again when the heat goes.
+        engine.queue.sync { engine.receive(SourceEvent.thermal(.nominal)) }
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, locked + 1)
+        engine.stopRecording()
+        assertSaved(engine)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.active?.rung.frameRate == 60 })
+    }
+
     func testTheSecondPictureTakingTheLensInUseBringsTheWideOneBack() throws {
         let store = try makeStore()
         let (engine, _) = try makeEngine(store: store) { _ in }
