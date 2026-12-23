@@ -175,6 +175,46 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForLabel(notice, timeout: 30) { $0.contains("Photo saved") })
     }
 
+    func testACustomSelfTimerComesFromTheWheelAndStaysInTheMenu() {
+        let app = launch(["-resolution", "hd720"])
+        let timer = app.buttons["capture.selfTimer"]
+        let shutter = app.buttons["capture.shutter"]
+        // The value says where the volume buttons go.
+        let layouts = app.buttons["capture.layoutButton"]
+        XCTAssertTrue(waitForValue(timer) { $0 == "Off" })
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isEnabled })
+
+        timer.tap()
+        app.buttons["Custom…"].firstMatch.tap()
+        let wheel = app.pickerWheels.firstMatch
+        XCTAssertTrue(wheel.waitForExistence(timeout: 10))
+        wheel.adjust(toPickerWheelValue: "20 seconds")
+        app.buttons["capture.selfTimer.done"].tap()
+        XCTAssertTrue(waitForValue(timer) { $0 == "20 seconds" })
+        XCTAssertTrue(waitForValue(layouts) { $0 == "on" })
+
+        timer.tap()
+        app.buttons["3 s"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(timer) { $0 == "3 seconds" })
+        timer.tap()
+        app.buttons["20 s"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(timer) { $0 == "20 seconds" })
+
+        // The wheel starts at the wait of one's own; leaving it changes nothing.
+        timer.tap()
+        app.buttons["Custom…"].firstMatch.tap()
+        XCTAssertTrue(waitForValue(wheel) { $0 == "20 seconds" })
+        app.buttons["capture.selfTimer.cancel"].tap()
+        XCTAssertTrue(wheel.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForValue(timer) { $0 == "20 seconds" })
+
+        let countdown = app.buttons["capture.countdown"]
+        shutter.tap()
+        XCTAssertTrue(countdown.waitForExistence(timeout: 5))
+        countdown.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" && !countdown.exists })
+    }
+
     func testGridAndLevelShowWhenSwitchedOn() {
         let app = launch(["-gravity", "0,-1,0"])
         XCTAssertTrue(waitForLabel(app.staticTexts["capture.badge"]) { $0.contains("1080p") })
