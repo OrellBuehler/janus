@@ -1365,9 +1365,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         } else {
             let reasons = request.virtual.map { candidates in
                 let name = virtualDevices[candidates.camera].map(Self.shortName) ?? candidates.camera.name
-                let why = switch outcome(of: candidates.limited(to: ideal(request)), request) {
+                let like = CameraOutput.covering(asked(of: candidates.camera, request))
+                let why = switch outcome(of: candidates.limited(to: like), request) {
                 case .refuses: "has no such format within the budget"
-                case .takes: "gives less than the lens"
+                case .takes: "gives less than one of its lenses alone"
                 case .untried: "was not taken"
                 }
                 return "\(name) \(why)"
@@ -1818,6 +1819,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         return PhotoResolution.pick(from: pixels, limit: limit).map { pixels[$0] }
     }
 
+    private func output(
+        _ candidate: Candidate,
+        of candidates: CameraCandidates,
+        stabilized: Set<CameraPosition>,
+        photoPixels: Int?,
+        _ request: SourceRequest
+    ) -> CameraOutput {
+        let lighter = candidates.idlesLighter(after: candidate, stabilizing: stabilized) {
+            hasStandardStabilization($0, $1, back: candidates.camera, for: request)
+        }
+        return CameraOutput(candidate, stabilized: stabilized, photoPixels: photoPixels, idlesLighter: lighter)
+    }
+
     private func outcome(of candidates: CameraCandidates, _ request: SourceRequest) -> CameraOutcome {
         let camera = candidates.camera
         let pick = known.pick(from: candidates.plan) { candidate in
@@ -1828,7 +1842,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             let photo = verdict.photoOutputs
                 ? photoPixels(candidate, of: camera, limit: verdict.photoPixelLimit)
                 : nil
-            return .takes(CameraOutput(candidate, stabilized: verdict.stabilized ?? [], photoPixels: photo))
+            let stabilized = verdict.stabilized ?? []
+            return .takes(output(candidate, of: candidates, stabilized: stabilized, photoPixels: photo, request))
         case .none:
             return .refuses
         case .unknown:
@@ -1836,14 +1851,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// All the single lens could be asked for, which a virtual camera has to give as well.
-    private func ideal(_ request: SourceRequest) -> CameraOutput? {
-        let lens = BackCamera(request.lens)
-        return request.plan.first.map { candidate in
-            CameraOutput(
+    /// All that each lens of a virtual camera could be asked for, the wanted one first. A lens that cannot run alone
+    /// gives up nothing in it.
+    private func asked(of camera: BackCamera, _ request: SourceRequest) -> [CameraOutput] {
+        request.singles(of: camera).compactMap { single in
+            guard let lens = single.camera.lenses.first, let candidate = single.plan.first,
+                  lens == .wide || canRun(lens, mode: request.mode, second: request.second)
+            else { return nil }
+            return output(
                 candidate,
-                stabilized: stabilizable(candidate, lens, request),
-                photoPixels: photoPixels(candidate, of: lens, limit: request.photoPixelLimit)
+                of: single,
+                stabilized: stabilizable(candidate, single.camera, request),
+                photoPixels: photoPixels(candidate, of: single.camera, limit: request.photoPixelLimit),
+                request
             )
         }
     }
@@ -1856,7 +1876,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         guard !virtual.isEmpty else { return lens }
         let pick = CameraPick.pick(
             virtual: virtual.count,
-            ideal: ideal(request),
+            asked: { asked(of: virtual[$0].camera, request) },
             virtualOutcome: { index, like in outcome(of: virtual[index].limited(to: like), request) },
             lensOutcome: {
                 request.lens == .wide || canRun(request.lens, mode: request.mode, second: request.second)

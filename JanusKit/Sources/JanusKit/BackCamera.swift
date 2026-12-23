@@ -51,13 +51,21 @@ public struct CameraOutput: Hashable, Sendable {
     public var stabilized: Set<CameraPosition>
     /// The pixels of a photo of the back camera; nil without photo outputs.
     public var photoPixels: Int?
+    /// Whether it has a lighter format with the same stabilization to run while nothing records.
+    public var idlesLighter: Bool
 
-    public init(_ candidate: Candidate, stabilized: Set<CameraPosition>, photoPixels: Int?) {
+    public init(
+        _ candidate: Candidate,
+        stabilized: Set<CameraPosition>,
+        photoPixels: Int?,
+        idlesLighter: Bool = false
+    ) {
         rung = candidate.rung
         range = candidate.pair.range
         front = candidate.pair.front
         self.stabilized = stabilized
         self.photoPixels = photoPixels
+        self.idlesLighter = idlesLighter
     }
 
     /// Whether a candidate of another back camera is for the same pictures.
@@ -69,6 +77,35 @@ public struct CameraOutput: Hashable, Sendable {
     public func isAsGood(as other: CameraOutput) -> Bool {
         rung == other.rung && range == other.range && front == other.front
             && stabilized.isSuperset(of: other.stabilized) && (photoPixels ?? 0) >= (other.photoPixels ?? 0)
+            && (idlesLighter || !other.idlesLighter)
+    }
+
+    /// All of these together, in the format of one that has the pictures of every other; nil where none has.
+    public static func covering(_ outputs: [CameraOutput]) -> CameraOutput? {
+        guard var all = outputs.first(where: { one in outputs.allSatisfy(one.hasPictures) }) else { return nil }
+        all.stabilized = outputs.reduce(into: []) { $0.formUnion($1.stabilized) }
+        all.photoPixels = outputs.compactMap(\.photoPixels).max()
+        all.idlesLighter = outputs.contains(where: \.idlesLighter)
+        return all
+    }
+
+    private func hasPictures(of other: CameraOutput) -> Bool {
+        rung.resolution >= other.rung.resolution && rung.frameRate >= other.rung.frameRate
+            && (range == .hlg || other.range == .sdr)
+    }
+
+    /// What one lens of a virtual camera runs, and what the others could be asked for beyond that. `asked` is all of
+    /// the lens itself: what it cannot have is not asked for the others either.
+    fileprivate func with(_ others: some Sequence<CameraOutput>, asked: CameraOutput) -> CameraOutput {
+        var all = self
+        if stabilized.isSuperset(of: asked.stabilized) {
+            all.stabilized = others.reduce(into: stabilized) { $0.formUnion($1.stabilized) }
+        }
+        if (photoPixels ?? 0) >= (asked.photoPixels ?? 0) {
+            all.photoPixels = ([photoPixels] + others.map(\.photoPixels)).compactMap(\.self).max()
+        }
+        all.idlesLighter = idlesLighter || others.contains(where: \.idlesLighter)
+        return all
     }
 }
 
@@ -79,7 +116,8 @@ public enum CameraOutcome: Hashable, Sendable {
     case untried
 }
 
-/// Which camera the main back picture runs: a virtual one where that costs nothing, else the single lens.
+/// Which camera the main back picture runs: a virtual one where that costs nothing, else the single lens. A virtual
+/// one is chosen for all its lenses, as the zoom alone changes between them.
 public enum CameraPick: Hashable, Sendable {
     /// The virtual camera at `index` of those offered, with formats for the same pictures as `like`; nil takes any.
     case virtual(Int, like: CameraOutput?)
@@ -88,34 +126,48 @@ public enum CameraPick: Hashable, Sendable {
     case tryVirtual(Int, like: CameraOutput?)
     case tryLens
 
-    /// `ideal` is all that the lens could be asked for: the format, stabilization and size of photos.
+    /// `asked` is all that each lens of the virtual camera at an index could be asked for (format, stabilization, size
+    /// of photos, a lighter format while idle), the wanted lens first. `lensOutcome` is that of the wanted lens alone.
     public static func pick(
         virtual count: Int,
-        ideal: CameraOutput?,
+        asked: (Int) -> [CameraOutput],
         virtualOutcome: (Int, CameraOutput?) -> CameraOutcome,
         lensOutcome: () -> CameraOutcome
     ) -> CameraPick {
-        func first(as wanted: CameraOutput?) -> CameraPick? {
-            for index in 0 ..< count {
-                switch virtualOutcome(index, wanted) {
-                case let .takes(output) where wanted.map(output.isAsGood) ?? true:
-                    return .virtual(index, like: wanted)
-                case .untried:
-                    return .tryVirtual(index, like: wanted)
-                default:
-                    continue
-                }
+        func first(_ wanted: CameraOutput?, at index: Int) -> CameraPick? {
+            switch virtualOutcome(index, wanted) {
+            case let .takes(output) where wanted.map(output.isAsGood) ?? true:
+                .virtual(index, like: wanted)
+            case .untried:
+                .tryVirtual(index, like: wanted)
+            default:
+                nil
             }
-            return nil
         }
         // One that gives all that is asked for needs no lens to compare with.
-        if let ideal, let pick = first(as: ideal) {
-            return pick
+        for index in 0 ..< count {
+            if let wanted = CameraOutput.covering(asked(index)), let pick = first(wanted, at: index) {
+                return pick
+            }
         }
-        return switch lensOutcome() {
-        case .untried: .tryLens
-        case let .takes(output): first(as: output) ?? .lens
-        case .refuses: first(as: nil) ?? .lens
+        switch lensOutcome() {
+        case .untried:
+            return .tryLens
+        case let .takes(output):
+            for index in 0 ..< count {
+                let all = asked(index)
+                let wanted = all.first.map { output.with(all.dropFirst(), asked: $0) } ?? output
+                if let pick = first(wanted, at: index) {
+                    return pick
+                }
+            }
+        case .refuses:
+            for index in 0 ..< count {
+                if let pick = first(nil, at: index) {
+                    return pick
+                }
+            }
         }
+        return .lens
     }
 }

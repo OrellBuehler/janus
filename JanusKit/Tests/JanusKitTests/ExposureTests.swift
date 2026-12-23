@@ -73,16 +73,20 @@ struct ExposureLockTests {
     @Test func aLockedPlaceOutlivesTheSceneButNotTheNextTap() {
         var control = ExposureControl()
         control.tap(.back, at: .center)
+        #expect(!control.isLocked(.back))
         control.sceneChanged()
         #expect(control.spot == nil)
 
         control.tap(.back, at: .center, locks: true)
+        #expect(control.isLocked(.back))
+        #expect(!control.isLocked(.front))
         control.sceneChanged()
         #expect(control.spot?.isLocked == true)
         #expect(control.cameras(shownTwice: false)[.back]?.isLocked == true)
         #expect(control.cameras(shownTwice: false)[.front] == .auto)
 
         control.tap(.front, at: .center)
+        #expect(!control.isLocked(.front))
         #expect(control.spot?.isLocked == false)
         #expect(control.cameras(shownTwice: false)[.back] == .auto)
     }

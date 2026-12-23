@@ -114,6 +114,10 @@ public struct ExposureControl: Hashable, Sendable {
         spot = Spot(camera: camera, point: point, tap: taps, isLocked: locks)
     }
 
+    public func isLocked(_ camera: CameraPosition) -> Bool {
+        spot?.camera == camera && spot?.isLocked == true
+    }
+
     public mutating func adjustSpot(by delta: Double) {
         guard let current = spot?.bias else { return }
         spot?.bias = (current + delta).clamped(-ExposureLimits.range, ExposureLimits.range)

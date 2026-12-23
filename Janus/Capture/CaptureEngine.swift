@@ -138,6 +138,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var camerasStopped = true
     /// The session runs the lighter preview format, not the one in `active`.
     private var runningPreview = false
+    /// The last configuration counted a lock that a virtual camera would run the full format for.
+    private var holdsForLock = false
     private var startPending = false
     private var deferredStart = false
     /// A recording is coming: the full format runs ahead of it.
@@ -256,7 +258,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             return sharedExposure != old
         }
         if changed {
-            queue.async { self.applyExposure() }
+            queue.async {
+                self.applyExposure()
+                self.followLock()
+            }
         }
     }
 
@@ -594,6 +599,25 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
     }
 
+    private var locksVirtualCamera: Bool {
+        backCamera.isVirtual && exposure.isLocked(.back)
+    }
+
+    /// Switches to the full format when a lock on a virtual camera starts and back when it ends, see `configure`.
+    private func followLock() {
+        // Not under the outputs that take a photo.
+        guard !isConfiguring, !photoViaOutputs else { return }
+        if locksVirtualCamera {
+            holdsForLock = true
+            if runningPreview {
+                configure()
+            }
+        } else if holdsForLock {
+            holdsForLock = false
+            restorePreview()
+        }
+    }
+
     /// Like the system camera: a tapped place holds until the scene changes, a locked one and the dial stay.
     private func sceneChanged() {
         guard exposure.spot?.isLocked == false, !isConfiguring, CACurrentMediaTime() > sceneHoldsUntil
@@ -656,7 +680,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         let ceiling = ceiling
         let frontLayout: LayoutPreset? = settings.saveMode == .composited ? settings.defaultLayout : nil
         let fallback = CaptureSettings(dynamicRange: wanted.dynamicRange)
-        let lighter = settings.lowPowerPreview && recorder == nil && !holdsFullFormat
+        let cameras = CameraSet(
+            mode: mode,
+            second: second,
+            shownTwice: shownTwice,
+            single: mode == .single ? camera : nil
+        )
+        // Another back camera has to run for a lens the one in the session does not reach.
+        let needsOtherBack = hasMainBack && !backCamera.lenses.contains(lens)
+        // A tapped place of the back camera ends with that camera: only a lock that stays counts.
+        holdsForLock = cameras == cameraSet && !needsOtherBack && exposure.isLocked(.back)
+        let lighter = settings.lowPowerPreview && recorder == nil && !shotNeedsFullFormat
         func candidates(of device: BackCamera) -> CameraCandidates {
             let back = source.formats(of: device)
             func plan(_ settings: CaptureSettings, _ ceiling: ThermalCeiling) -> [Candidate] {
@@ -671,7 +705,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 )
             }
             let full = plan(wanted, ceiling) + plan(fallback, ceiling) + plan(fallback, .none)
-            let previewPlan: (@Sendable (Candidate) -> [Candidate])? = if lighter {
+            let idlePlan: (@Sendable (Candidate) -> [Candidate])? = if settings.lowPowerPreview {
                 CaptureEngine.lighterPlan(
                     mode: captureMode,
                     camera: camera,
@@ -682,7 +716,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             } else {
                 nil
             }
-            return CameraCandidates(camera: device, plan: full, previewPlan: previewPlan)
+            // A virtual camera cannot take a lock along to another format: it runs the full one while the lock holds.
+            let runsIdlePlan = lighter && !(device.isVirtual && holdsForLock)
+            return CameraCandidates(
+                camera: device,
+                plan: full,
+                previewPlan: runsIdlePlan ? idlePlan : nil,
+                idlePlan: idlePlan
+            )
         }
         let single = candidates(of: BackCamera(lens))
         let virtual = hasMainBack
@@ -693,28 +734,23 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 running: backCamera
             ).map(candidates)
             : []
+        let lenses = Set(virtual.flatMap(\.camera.lenses)).map { ($0, candidates(of: BackCamera($0))) }
         var request = SourceRequest(
             mode: captureMode,
             singleCamera: camera,
             second: second,
             plan: single.plan,
             previewPlan: single.previewPlan,
+            idlePlan: single.idlePlan,
             photoPixelLimit: settings.photoResolution.pixelLimit,
             sound: SoundPlan(setting: settings.sound, mode: mode, second: second, hasSidePorts: true).source,
             lens: lens,
             virtual: virtual,
+            lenses: Dictionary(uniqueKeysWithValues: lenses),
             stabilization: settings.stabilization,
             unpairable: unpairable
         )
-        let cameras = CameraSet(
-            mode: mode,
-            second: second,
-            shownTwice: shownTwice,
-            single: mode == .single ? camera : nil
-        )
         let slots: [CameraPosition] = mode == .dual ? [.back, .front] : [camera]
-        // Another back camera has to run for a lens the one in the session does not reach.
-        let needsOtherBack = hasMainBack && !backCamera.lenses.contains(lens)
         let runningVirtual = cameras == cameraSet && !needsOtherBack ? zoomInfos[.back]?.virtual : nil
         zoomInfos = Dictionary(uniqueKeysWithValues: slots.map { slot in
             (slot, zoomInfo(for: slot, mode: mode, second: second, shownTwice: shownTwice, lens: lens))
@@ -891,6 +927,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if self.needsConfigure || wantsFull, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
+            self.followLock()
             self.takeWaitingPhoto()
         }
     }
@@ -908,8 +945,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         forgetBackFaces()
     }
 
-    /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
+    /// While nothing records the camera runs a lighter format; a recording, a photo or a lock on a virtual camera
+    /// needs the full one.
     private var holdsFullFormat: Bool {
+        shotNeedsFullFormat || locksVirtualCamera
+    }
+
+    private var shotNeedsFullFormat: Bool {
         startPending || startPrepared || (photoPending && !photoViaOutputs && !photoWaits)
     }
 
@@ -1766,6 +1808,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if let photo = takePending() {
                 savePhotos(photos, of: photo)
             }
+            followLock()
         }
     }
 
@@ -1784,6 +1827,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         guard ticket == photoTicket, let photo = takePending() else { return }
         writeFallback(of: photo, why: "the photo did not come in time")
         restorePreview()
+        followLock()
     }
 
     /// The photo that was still to be taken, which no longer is: late answers of the outputs find nothing.

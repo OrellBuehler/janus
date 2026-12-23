@@ -2023,6 +2023,58 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(engine.queue.sync { source.inner.back }, BackCamera(.ultraWide))
     }
 
+    func testALockOnAVirtualCameraHoldsTheFullFormat() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) {
+            $0.dual.resolution = .hd720
+            $0.dual.frameRate = .fps60
+        }
+        let source = try XCTUnwrap(box.source)
+        source.inner.virtualDevices = [Self.ultraWideAndWide]
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+        func applied() -> Int {
+            engine.queue.sync { source.lighterAsked.count }
+        }
+
+        // The front camera is set by hand: its lock changes no format.
+        let before = applied()
+        engine.updateExposure { $0.tap(.front, at: .center, locks: true) }
+        XCTAssertEqual(applied(), before)
+        engine.updateExposure { $0.tap(.back, at: .center, locks: true) }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == nil })
+
+        // Nothing changes under the lock: not another lens of the camera, the timer, a recording or its end.
+        let locked = applied()
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.prepareRecording()
+        engine.cancelPreparedRecording()
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        waitForPictures(engine, source.inner, after: 0.2)
+        engine.stopRecording()
+        assertSaved(engine)
+        XCTAssertEqual(applied(), locked)
+        XCTAssertNil(engine.snapshot.previewRung)
+
+        engine.updateExposure { $0.tap(.back, at: .center) }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung != nil })
+
+        // A lock ends with its camera, and the next one has the lighter format right away.
+        engine.updateExposure { $0.tap(.back, at: .center, locks: true) }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.previewRung == nil })
+        let virtual = applied()
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .telephoto })
+        XCTAssertNotNil(engine.snapshot.previewRung)
+        XCTAssertEqual(applied(), virtual + 1)
+
+        // A single lens is set by hand as well.
+        engine.updateExposure { $0.tap(.back, at: .center, locks: true) }
+        XCTAssertEqual(applied(), virtual + 1)
+    }
+
     func testTheSecondPictureTakingTheLensInUseBringsTheWideOneBack() throws {
         let store = try makeStore()
         let (engine, _) = try makeEngine(store: store) { _ in }
