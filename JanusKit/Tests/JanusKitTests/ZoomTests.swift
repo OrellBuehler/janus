@@ -11,6 +11,14 @@ private func back(_ lenses: [LensOption], running: Lens = .wide) -> ZoomInfo {
 
 private let allLenses = [option(.ultraWide, 0.5), option(.wide, 1), option(.telephoto, 5)]
 
+/// The lenses of `allLenses` with a virtual camera of `covering` in place of a single one. Its device zoom counts from
+/// the ultra-wide.
+private func virtual(_ covering: [Lens], running: Lens = .wide) -> ZoomInfo {
+    var info = back(allLenses, running: running)
+    info.virtual = VirtualZoom(lenses: covering, factor: 0.5, zoom: 1 ... 100)
+    return info
+}
+
 private func factors(_ zoom: Zoom) -> [Double] {
     zoom.items.map(\.factor)
 }
@@ -157,6 +165,57 @@ struct ZoomPolicyTests {
         let zoom = ZoomPolicy.zoom(2, info: back([]), maySwitch: true)
         #expect(zoom.items.isEmpty)
         #expect(zoom.deviceFactor == 1)
+    }
+}
+
+struct VirtualZoomTests {
+    private let triple = virtual([.ultraWide, .wide, .telephoto])
+
+    @Test(arguments: [(0.5, 1.0), (1.0, 2.0), (2.0, 4.0), (5.0, 10.0), (7.0, 14.0)])
+    func aCameraThatCoversEveryLensOnlyZooms(wanted: Double, device: Double) {
+        let zoom = ZoomPolicy.zoom(wanted, info: triple, maySwitch: true)
+        #expect(!zoom.switches)
+        #expect(isClose(zoom.deviceFactor, device))
+        #expect(zoom.factor == wanted)
+    }
+
+    @Test func aRecordingReachesWhatTheCameraCovers() {
+        let zoom = ZoomPolicy.zoom(0.5, info: triple, maySwitch: false)
+        #expect(zoom.factor == 0.5)
+        #expect(!zoom.switches)
+        #expect(unavailable(zoom).isEmpty)
+
+        let two = virtual([.ultraWide, .wide])
+        let near = ZoomPolicy.zoom(0.5, info: two, maySwitch: false)
+        #expect(near.factor == 0.5)
+        #expect(near.deviceFactor == 1)
+        #expect(unavailable(near) == [5])
+        // Past the lens it cannot have it enlarges what it has.
+        let far = ZoomPolicy.zoom(7, info: two, maySwitch: false)
+        #expect(far.deviceFactor == 14)
+        #expect(active(far) == 2)
+    }
+
+    @Test func onlyALensItDoesNotCoverNeedsAnotherCamera() {
+        let two = virtual([.ultraWide, .wide])
+        #expect(!ZoomPolicy.zoom(0.5, info: two, maySwitch: true).switches)
+        #expect(!ZoomPolicy.zoom(4.9, info: two, maySwitch: true).switches)
+        let tele = ZoomPolicy.zoom(5, info: two, maySwitch: true)
+        #expect(tele.switches)
+        #expect(tele.lens == .telephoto)
+        #expect(tele.deviceFactor == 1)
+
+        let dual = virtual([.wide, .telephoto], running: .telephoto)
+        #expect(!ZoomPolicy.zoom(1, info: dual, maySwitch: true).switches)
+        #expect(ZoomPolicy.zoom(0.5, info: dual, maySwitch: true).switches)
+    }
+
+    @Test func aSingleLensNeedsAnotherCameraForTheNext() {
+        #expect(ZoomPolicy.zoom(5, info: back(allLenses), maySwitch: true).switches)
+        #expect(!ZoomPolicy.zoom(3, info: back(allLenses), maySwitch: true).switches)
+        #expect(!ZoomPolicy.zoom(5, info: back(allLenses), maySwitch: false).switches)
+        #expect(back(allLenses).covered == [.wide])
+        #expect(triple.covered == [.ultraWide, .wide, .telephoto])
     }
 }
 

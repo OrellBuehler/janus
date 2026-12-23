@@ -158,6 +158,13 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         Dictionary(uniqueKeysWithValues: shownZoom.map { camera, shown in (camera, shown / base(of: camera)) })
     }
 
+    /// The device behind the main back picture of the last request.
+    private(set) var back = BackCamera.wide
+    /// The virtual cameras of the phone it stands for, and what one costs on top of a single lens; for tests to set
+    /// before the cameras start.
+    var virtualDevices: [BackCamera]
+    var virtualSurcharge = 0.0
+
     /// The back lens of the last request.
     var lens: Lens {
         request?.lens ?? .wide
@@ -214,9 +221,11 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         demo: DemoPictures? = nil,
         audio: Bool = false,
         voices: Bool = false,
-        mostPictures: Int = .max
+        mostPictures: Int = .max,
+        virtualDevices: [BackCamera] = []
     ) {
         self.queue = queue
+        self.virtualDevices = virtualDevices
         self.demo = demo
         self.voices = voices
         hasAudio = audio
@@ -272,6 +281,10 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         return Lens.allCases.filter { $0 != second.lens }.map { option($0) }
     }
 
+    func virtualCameras(mode: CaptureMode, second: SecondSource) -> [BackCamera] {
+        mode == .dual && second == .same ? [] : virtualDevices
+    }
+
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
         let back = formats(for: .back)
         let front = secondFormats(second)
@@ -320,43 +333,68 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         }
     }
 
-    /// Whether only the back lens of the running cameras changes.
+    /// Whether only the back camera of the running ones is exchanged.
     private func exchanges(_ next: SourceRequest) -> Bool {
         guard timer != nil, let request, request.mode == next.mode, request.second == next.second,
               next.mode == .dual || request.singleCamera == next.singleCamera
         else { return false }
-        return request.lens != next.lens
+        return choose(next).camera != back
+    }
+
+    private func supportsStabilization(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
+        stabilizationSupport.contains(camera)
+    }
+
+    private func cost(of candidate: Candidate, on camera: BackCamera, stabilized: Set<CameraPosition>) -> Double {
+        cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : stabilizationSurcharge)
+            + (camera.isVirtual ? virtualSurcharge : 0)
+    }
+
+    /// The order of the tries is that of the real cameras.
+    private func usable(
+        _ candidates: [Candidate],
+        on camera: BackCamera,
+        for request: SourceRequest,
+        like: Set<CameraPosition>? = nil
+    ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
+        for candidate in candidates {
+            let asked = like ?? StabilizationPolicy.cameras(
+                wanted: request.stabilizes(candidate, on: camera),
+                pair: candidate.pair,
+                supports: supportsStabilization
+            )
+            for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
+                if request.mode == .single || cost(of: candidate, on: camera, stabilized: stabilized) <= 1 {
+                    return (candidate, stabilized)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// The back camera the request runs on, chosen by the rules of the real cameras.
+    private func choose(_ request: SourceRequest) -> CameraCandidates {
+        let lens = request.lensCandidates
+        func outcome(_ candidates: CameraCandidates) -> CameraOutcome {
+            guard let found = usable(candidates.plan, on: candidates.camera, for: request) else { return .refuses }
+            return .takes(CameraOutput(found.candidate, stabilized: found.stabilized, photoPixels: nil))
+        }
+        let pick = CameraPick.pick(
+            virtual: request.virtual.count,
+            ideal: nil,
+            virtualOutcome: { index, like in outcome(request.virtual[index].limited(to: like)) },
+            lensOutcome: { outcome(lens) }
+        )
+        guard case let .virtual(index, like) = pick else { return lens }
+        return request.virtual[index].limited(to: like)
     }
 
     private func run(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         self.timer?.cancel()
         self.timer = nil
         held = [:]
-        func supports(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
-            stabilizationSupport.contains(camera)
-        }
-        func cost(_ candidate: Candidate, _ stabilized: Set<CameraPosition>) -> Double {
-            self.cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : stabilizationSurcharge)
-        }
-        /// The order of the tries is that of the real cameras.
-        func usable(
-            _ candidates: [Candidate],
-            like: Set<CameraPosition>? = nil
-        ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
-            for candidate in candidates {
-                let asked = like ?? StabilizationPolicy.cameras(
-                    wanted: request.stabilizes(candidate),
-                    pair: candidate.pair,
-                    supports: supports
-                )
-                for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
-                    if request.mode == .single || cost(candidate, stabilized) <= 1 {
-                        return (candidate, stabilized)
-                    }
-                }
-            }
-            return nil
-        }
+        let chosen = choose(request)
+        let camera = chosen.camera
         func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
             CapabilityEntry(
                 mode: request.mode,
@@ -364,25 +402,28 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 rung: choice.candidate.rung,
                 supported: true,
                 pair: choice.candidate.pair,
-                hardwareCost: request.mode == .dual ? cost(choice.candidate, choice.stabilized) : nil,
+                hardwareCost: request.mode == .dual
+                    ? cost(of: choice.candidate, on: camera, stabilized: choice.stabilized)
+                    : nil,
                 second: request.second
             )
         }
-        guard let target = usable(request.plan) else {
+        guard let target = usable(chosen.plan, on: camera, for: request) else {
             reportTorch()
             completion(nil)
             return
         }
         var running = target
-        if let previewPlan = request.previewPlan {
+        if let previewPlan = chosen.previewPlan {
             let candidates = StabilizationPolicy.previews(
                 previewPlan(target.candidate),
                 stabilizing: target.stabilized,
-                supports: supports
+                supports: supportsStabilization
             )
-            running = usable(candidates, like: target.stabilized) ?? target
+            running = usable(candidates, on: camera, for: request, like: target.stabilized) ?? target
         }
         self.request = request
+        back = request.mode == .single && request.singleCamera == .front ? .wide : camera
         shownZoom = request.zoom
         active = running.candidate
         stabilized = running.stabilized
@@ -394,7 +435,15 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         timer.resume()
         self.timer = timer
         reportTorch()
-        completion(AppliedFormat(target: entry(target), running: entry(running), stabilized: running.stabilized))
+        completion(AppliedFormat(
+            target: entry(target),
+            running: entry(running),
+            // In the factors of the device itself, which counts from its widest lens.
+            zoomLimits: back.isVirtual ? [.back: 1 ... 40] : [:],
+            stabilized: running.stabilized,
+            back: back,
+            backFactor: base(of: .back)
+        ))
     }
 
     func capFrameRate(_ rate: Int?) {
@@ -421,7 +470,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     /// What a camera of the last request shows at a device zoom of 1.
     private func base(of camera: CameraPosition) -> Double {
-        let lens = camera == .back ? request?.lens : request?.second.lens
+        let lens = camera == .back ? back.lenses.first : request?.second.lens
         return lens.flatMap { Self.lensFactors[$0] } ?? 1
     }
 

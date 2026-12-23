@@ -58,6 +58,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private let descriptors: [CameraPosition: [FormatDescriptor]]
     private let lenses: [SecondSource: AVCaptureDevice]
     private let lensDescriptors: [SecondSource: [FormatDescriptor]]
+    private let virtualDevices: [BackCamera: AVCaptureDevice]
+    private let virtualDescriptors: [BackCamera: [FormatDescriptor]]
     /// The device sets the system allows in one multi-cam session, as unique IDs.
     private let multiCamSets: [Set<String>]
     /// What each back lens shows relative to the wide one.
@@ -68,7 +70,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var sessionMode: CaptureMode?
     private var sessionCamera: CameraPosition?
     private var sessionSecond = SecondSource.front
-    private var sessionLens = Lens.wide
+    private var sessionBack = BackCamera.wide
     private var sessionDevices: [AVCaptureDevice] = []
     private var outputs: [CameraPosition: AVCaptureVideoDataOutput] = [:]
     private var inputs: [CameraPosition: AVCaptureDeviceInput] = [:]
@@ -121,7 +123,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// has focused for, until it has its defaults back; what it is locked at; and the locks that wait for it.
     private var appliedExposures: [String: CameraExposure] = [:]
     private var focusedTaps: [String: Int] = [:]
-    private var heldExposures: [String: (tap: Int, exposure: LockedExposure)] = [:]
+    private var heldExposures: [String: HeldExposure] = [:]
     private var holdChecks: [String: HoldCheck] = [:]
     /// Session queue only: the light was asked for and the cameras have not stopped since; how it was last said
     /// to stand.
@@ -157,8 +159,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             devices[camera] = device
             descriptors[camera] = device.formats.enumerated().compactMap { FormatDescriptor($1, index: $0) }
         }
+        // The device sets of the system only list the types that are asked for.
         let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
+            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera]
+                + Self.virtualTypes,
             mediaType: .video,
             position: .unspecified
         )
@@ -174,10 +178,26 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             lenses[second] = device
             lensDescriptors[second] = device.formats.enumerated().compactMap { FormatDescriptor($1, index: $0) }
         }
+        var virtualDevices: [BackCamera: AVCaptureDevice] = [:]
+        var virtualDescriptors: [BackCamera: [FormatDescriptor]] = [:]
+        for device in discovery.devices where device.isVirtualDevice && device.position == .back {
+            let parts = device.constituentDevices.compactMap(Self.lens(of:))
+            guard parts.count > 1, parts.count == device.constituentDevices.count,
+                  let longest = device.virtualDeviceSwitchOverVideoZoomFactors.last?.doubleValue
+            else { continue }
+            let camera = BackCamera(virtual: parts)
+            virtualDevices[camera] = device
+            virtualDescriptors[camera] = device.formats.enumerated().compactMap { index, format in
+                // Not one that cannot zoom as far as the longest lens.
+                Double(format.videoMaxZoomFactor) >= longest ? FormatDescriptor(format, index: index) : nil
+            }
+        }
         self.devices = devices
         self.descriptors = descriptors
         self.lenses = lenses
         self.lensDescriptors = lensDescriptors
+        self.virtualDevices = virtualDevices
+        self.virtualDescriptors = virtualDescriptors
         multiCamSets = discovery.supportedMultiCamDeviceSets.map { Set($0.map(\.uniqueID)) }
         lensFactors = Self.virtualLensFactors()
         super.init()
@@ -212,11 +232,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         descriptors[camera] ?? []
     }
 
-    func formats(lens: Lens) -> [FormatDescriptor] {
-        switch lens {
-        case .wide: descriptors[.back] ?? []
-        case .ultraWide: lensDescriptors[.ultraWide] ?? []
-        case .telephoto: lensDescriptors[.telephoto] ?? []
+    func formats(of camera: BackCamera) -> [FormatDescriptor] {
+        if camera.isVirtual {
+            return virtualDescriptors[camera] ?? []
+        }
+        return switch camera.lenses.first {
+        case .ultraWide?: lensDescriptors[.ultraWide] ?? []
+        case .telephoto?: lensDescriptors[.telephoto] ?? []
+        default: descriptors[.back] ?? []
         }
     }
 
@@ -241,37 +264,48 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// The device behind a slot: the first slot is the back lens in use (or `lens`), the second the front camera or
+    /// The device behind a slot: the first slot is the back camera in use (or `back`), the second the front camera or
     /// another back lens.
-    private func captureDevice(_ camera: CameraPosition, second: SecondSource, lens: Lens? = nil) -> AVCaptureDevice? {
-        guard camera == .front else { return backDevice(lens ?? sessionLens) }
+    private func captureDevice(
+        _ camera: CameraPosition,
+        second: SecondSource,
+        back: BackCamera? = nil
+    ) -> AVCaptureDevice? {
+        guard camera == .front else { return backDevice(back ?? sessionBack) }
         return second == .front ? devices[.front] : lenses[second]
     }
 
-    private func backDevice(_ lens: Lens) -> AVCaptureDevice? {
-        switch lens {
-        case .wide: devices[.back]
-        case .ultraWide: lenses[.ultraWide]
-        case .telephoto: lenses[.telephoto]
+    private func backDevice(_ camera: BackCamera) -> AVCaptureDevice? {
+        if camera.isVirtual {
+            return virtualDevices[camera]
+        }
+        return switch camera.lenses.first {
+        case .ultraWide?: lenses[.ultraWide]
+        case .telephoto?: lenses[.telephoto]
+        default: devices[.back]
         }
     }
 
     // MARK: Lenses
 
-    /// The phone's virtual cameras know at which zoom factor each of their lenses takes over. They are only asked:
-    /// the sessions run the lenses themselves.
+    private static let virtualTypes: [AVCaptureDevice.DeviceType] = [
+        .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera,
+    ]
+
+    private static func lens(of device: AVCaptureDevice) -> Lens? {
+        switch device.deviceType {
+        case .builtInUltraWideCamera: .ultraWide
+        case .builtInWideAngleCamera: .wide
+        case .builtInTelephotoCamera: .telephoto
+        default: nil
+        }
+    }
+
+    /// The phone's virtual cameras know at which zoom factor each of their lenses takes over.
     private static func virtualLensFactors() -> [Lens: Double] {
-        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera]
-        for type in types {
+        for type in virtualTypes {
             guard let device = AVCaptureDevice.default(type, for: .video, position: .back) else { continue }
-            let lenses: [Lens] = device.constituentDevices.compactMap { constituent in
-                switch constituent.deviceType {
-                case .builtInUltraWideCamera: .ultraWide
-                case .builtInWideAngleCamera: .wide
-                case .builtInTelephotoCamera: .telephoto
-                default: nil
-                }
-            }
+            let lenses = device.constituentDevices.compactMap(lens(of:))
             let switchOvers = device.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue)
             let factors = ZoomPolicy.lensFactors(of: lenses, switchOvers: switchOvers)
             let text = factors.sorted { $0.value < $1.value }.map { "\($0.key.rawValue) \($0.value)" }
@@ -290,10 +324,21 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             return devices[.front].map { [option(.wide, factor: 1, device: $0)] } ?? []
         }
+        // A lens can also run as a part of a virtual camera that leaves the second one free.
+        let covered = virtualCameras(mode: mode, second: second)
+            .filter { camera in !camera.lenses.contains { $0 == second.lens } }
+            .flatMap(\.lenses)
         return Lens.allCases.compactMap { lens in
-            guard let device = backDevice(lens), let factor = lensFactors[lens] else { return nil }
-            guard lens == .wide || canRun(lens, mode: mode, second: second) else { return nil }
+            guard let device = backDevice(BackCamera(lens)), let factor = lensFactors[lens] else { return nil }
+            guard lens == .wide || covered.contains(lens) || canRun(lens, mode: mode, second: second)
+            else { return nil }
             return option(lens, factor: factor, device: device)
+        }
+    }
+
+    func virtualCameras(mode: CaptureMode, second: SecondSource) -> [BackCamera] {
+        virtualDevices.compactMap { camera, device in
+            canRun(device, mode: mode, second: second) ? camera : nil
         }
     }
 
@@ -301,9 +346,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// together.
     private func canRun(_ lens: Lens, mode: CaptureMode, second: SecondSource) -> Bool {
         guard mode == .dual else { return true }
-        guard second != .same, second.lens != lens, let device = backDevice(lens),
-              let other = second == .front ? devices[.front] : lenses[second]
-        else { return false }
+        guard second.lens != lens, let device = backDevice(BackCamera(lens)) else { return false }
+        return canRun(device, mode: mode, second: second)
+    }
+
+    /// Whether the system runs a camera of the main picture with that of the second one.
+    private func canRun(_ device: AVCaptureDevice, mode: CaptureMode, second: SecondSource) -> Bool {
+        guard mode == .dual else { return true }
+        guard second != .same, let other = second == .front ? devices[.front] : lenses[second] else { return false }
         let ids: Set<String> = [device.uniqueID, other.uniqueID]
         return multiCamSets.contains { ids.isSubset(of: $0) }
     }
@@ -351,20 +401,21 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     // MARK: Session
 
-    /// The session for these cameras: the running one where they are the same, whatever its back lens (see
-    /// `showing`), else a new one with `lens`.
+    /// The session for these cameras: the running one where they are the same, whatever its back camera (see
+    /// `showing`), else a new one with `back`. `format` is one that camera can have beside the other.
     private func buildSession(
         mode: CaptureMode,
         camera: CameraPosition,
         second: SecondSource,
-        lens: Lens = .wide
+        back: BackCamera = .wide,
+        format: FormatDescriptor? = nil
     ) -> AVCaptureSession? {
         let second = mode == .dual ? second : .front
         if let session, sessionMode == mode, mode == .dual ? sessionSecond == second : sessionCamera == camera {
             return session
         }
         teardown()
-        sessionLens = lens
+        sessionBack = back
         let session: AVCaptureSession = mode == .dual ? AVCaptureMultiCamSession() : AVCaptureSession()
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -375,7 +426,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
         let cameras: [CameraPosition] = mode == .dual ? [.back, .front] : [camera]
         for camera in cameras {
-            guard let device = captureDevice(camera, second: second), wire(camera, device: device, to: session)
+            guard let device = captureDevice(camera, second: second),
+                  wire(camera, device: device, format: camera == .back ? format : nil, to: session)
             else { return nil }
         }
 
@@ -399,16 +451,25 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     /// One camera's input with a video data output of its own, wired by hand.
-    private func wire(_ camera: CameraPosition, device: AVCaptureDevice, to session: AVCaptureSession) -> Bool {
+    private func wire(
+        _ camera: CameraPosition,
+        device: AVCaptureDevice,
+        format: FormatDescriptor?,
+        to session: AVCaptureSession
+    ) -> Bool {
+        // Before it is added: a multi-cam session takes a camera only with a format made for that.
+        if let format, device.formats.indices.contains(format.index), (try? device.lockForConfiguration()) != nil {
+            device.activeFormat = device.formats[format.index]
+            device.unlockForConfiguration()
+        }
         guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { return false }
         session.addInputWithNoConnections(input)
         inputs[camera] = input
-        guard let port = input.ports(
-            for: .video,
-            sourceDeviceType: device.deviceType,
-            sourceDevicePosition: device.position
-        ).first
-        else { return false }
+        // A virtual camera has a port for each of its lenses beside its own, which is the first.
+        let port = device.isVirtualDevice
+            ? input.ports.first(where: { $0.mediaType == .video })
+            : input.ports(for: .video, sourceDeviceType: device.deviceType, sourceDevicePosition: device.position).first
+        guard let port else { return false }
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: outputQueue)
@@ -449,42 +510,41 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// The session with `lens` in the main picture: exchanged on the session as it is, or built anew where it does not
+    /// The session with `back` in the main picture: exchanged on the session as it is, or built anew where it does not
     /// take that. `format` is one the new camera can have beside the other.
     private func showing(
-        _ lens: Lens,
+        _ back: BackCamera,
         on session: AVCaptureSession,
         format: FormatDescriptor?,
         mode: CaptureMode,
         camera: CameraPosition,
         second: SecondSource
     ) -> AVCaptureSession? {
-        guard inputs[.back] != nil, sessionLens != lens else { return session }
-        if exchangeBack(to: lens, format: format, on: session) {
+        guard inputs[.back] != nil, sessionBack != back else { return session }
+        if exchangeBack(to: back, format: format, on: session) {
             return session
         }
         teardown()
-        return buildSession(mode: mode, camera: camera, second: second, lens: lens)
+        return buildSession(mode: mode, camera: camera, second: second, back: back, format: format)
     }
 
     /// Exchanges the input of the main back picture and what hangs on it, in one configuration block: the front camera,
     /// the microphone and a running session stay. False when the session does not take the new camera; it has no back
     /// camera then.
-    private func exchangeBack(to lens: Lens, format: FormatDescriptor?, on session: AVCaptureSession) -> Bool {
-        guard let device = backDevice(lens) else { return false }
+    private func exchangeBack(
+        to back: BackCamera,
+        format: FormatDescriptor?,
+        on session: AVCaptureSession
+    ) -> Bool {
+        guard let device = backDevice(back) else { return false }
         putOutTorch()
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         detachPhotoOutputs(from: session, reason: nil)
         unwire(.back, from: session)
-        sessionLens = lens
+        sessionBack = back
         appliedKey = nil
-        // Before it is added: a multi-cam session takes a camera only with a format made for that.
-        if let format, device.formats.indices.contains(format.index), (try? device.lockForConfiguration()) != nil {
-            device.activeFormat = device.formats[format.index]
-            device.unlockForConfiguration()
-        }
-        let isWired = wire(.back, device: device, to: session)
+        let isWired = wire(.back, device: device, format: format, to: session)
         observeDevices()
         if !isWired {
             Diagnostics.shared.log("zoom", "\(device.localizedName) not taken on the running session")
@@ -492,9 +552,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         return isWired
     }
 
-    /// The light belongs to the lens that leaves; the next one is asked for it again.
+    /// The light belongs to the camera that leaves; the next one is asked for it again.
     private func putOutTorch() {
-        if let device = backDevice(sessionLens), device.hasTorch, device.torchMode != .off,
+        if let device = backDevice(sessionBack), device.hasTorch, device.torchMode != .off,
            (try? device.lockForConfiguration()) != nil
         {
             device.torchMode = .off
@@ -610,7 +670,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         pressureObservers = []
         torchObservers = []
         sessionDevices = inputs.values.map(\.device)
-        if let torch = backDevice(sessionLens), torch.hasTorch, sessionDevices.contains(torch) {
+        if let torch = backDevice(sessionBack), torch.hasTorch, sessionDevices.contains(torch) {
             // A hot phone takes the light away.
             torchObservers.append(torch.observe(\.isTorchAvailable) { [weak self] _, _ in
                 guard let self else { return }
@@ -662,6 +722,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             let duration = CMTime(value: 1, timescale: CMTimeScale(pair.frameRate))
             device.activeFormat = device.formats[descriptor.index]
+            // A virtual camera is to change its lens with the zoom alone, not by itself for a near subject or in the
+            // dark: the picture would jump.
+            if device.activePrimaryConstituentDeviceSwitchingBehavior != .unsupported {
+                device.setPrimaryConstituentDeviceSwitchingBehavior(
+                    .restricted,
+                    restrictedSwitchingBehaviorConditions: .videoZoomChanged
+                )
+            }
             // Without the override the session reserves resources for the highest rate of the format.
             inputs[camera]?.videoMinFrameDurationOverride = duration
             device.activeVideoMinFrameDuration = duration
@@ -695,9 +763,12 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private func hasStandardStabilization(
         _ camera: CameraPosition,
         _ descriptor: FormatDescriptor,
-        lens: Lens
+        back: BackCamera,
+        for request: SourceRequest
     ) -> Bool {
-        guard let device = captureDevice(camera, second: sessionSecond, lens: lens),
+        // Also asked before the session for the request is there.
+        let second = request.mode == .dual ? request.second : .front
+        guard let device = captureDevice(camera, second: second, back: back),
               device.formats.indices.contains(descriptor.index)
         else { return false }
         return device.formats[descriptor.index].isVideoStabilizationModeSupported(.standard)
@@ -711,11 +782,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     /// What a recording of this format would be stabilized with, before the budget has its say.
-    private func stabilizable(_ candidate: Candidate, _ request: SourceRequest) -> Set<CameraPosition> {
+    private func stabilizable(
+        _ candidate: Candidate,
+        _ camera: BackCamera,
+        _ request: SourceRequest
+    ) -> Set<CameraPosition> {
         StabilizationPolicy.cameras(
-            wanted: request.stabilizes(candidate),
+            wanted: request.stabilizes(candidate, on: camera),
             pair: candidate.pair,
-            supports: { hasStandardStabilization($0, $1, lens: request.lens) }
+            supports: { hasStandardStabilization($0, $1, back: camera, for: request) }
         )
     }
 
@@ -1024,7 +1099,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 }
                 // The shutter of a locked exposure depends on the length of a frame.
                 let id = device.uniqueID
-                if let held = self.heldExposures[id], let exposure = self.appliedExposures[id] {
+                if self.holdChecks[id] == nil, let held = self.heldExposures[id],
+                   let exposure = self.appliedExposures[id]
+                {
                     self.hold(device, at: held.exposure, bias: self.bias(of: exposure, on: device))
                 }
                 device.unlockForConfiguration()
@@ -1045,7 +1122,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// Brings the one light of the phone in line with what is wanted and says how it stands. It is a property of the
     /// back camera, not of the session: it also has to go off when that camera is no longer in use. Session queue.
     private func applyTorch() {
-        guard let device = backDevice(sessionLens), device.hasTorch else {
+        guard let device = backDevice(sessionBack), device.hasTorch else {
             report(torch: torchControl.update(hasTorch: false, isInUse: false, isRunning: false, isAvailable: false))
             return
         }
@@ -1134,10 +1211,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// What a camera of the session shows at a device zoom of 1, relative to the wide lens; `lens` for the back
-    /// camera that is to come.
-    private func baseZoom(_ camera: CameraPosition, lens: Lens? = nil) -> Double {
-        let lens = camera == .back ? lens ?? sessionLens : sessionSecond.lens
+    /// What a camera of the session shows at a device zoom of 1, relative to the wide lens; `back` for the back camera
+    /// that is to come. A virtual camera counts from its widest lens.
+    private func baseZoom(_ camera: CameraPosition, back: BackCamera? = nil) -> Double {
+        let lens = camera == .back ? (back ?? sessionBack).lenses.first : sessionSecond.lens
         return lens.flatMap { lensFactors[$0] } ?? 1
     }
 
@@ -1150,15 +1227,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// Before another back lens takes over, the running camera zooms towards what is wanted while it still delivers:
+    /// Before another back camera takes over, the running camera zooms towards what is wanted while it still delivers:
     /// the new one then starts where this one ends and carries the movement on.
-    private func leave(for lens: Lens, on session: AVCaptureSession) {
+    private func leave(for camera: BackCamera, on session: AVCaptureSession) {
         arrivalZoom = nil
         stateLock.withLock { arrivalOutput = nil }
-        guard sessionLens != lens, session.isRunning, let old = inputs[.back]?.device, let new = backDevice(lens)
+        guard sessionBack != camera, session.isRunning, let old = inputs[.back]?.device, let new = backDevice(camera)
         else { return }
         let base = baseZoom(.back)
-        let next = baseZoom(.back, lens: lens)
+        let next = baseZoom(.back, back: camera)
         let limits = zoomLimits(of: old)
         let highest = new.formats.map { Double($0.videoMaxZoomFactor) }.max() ?? 1
         let handover = ZoomHandover(
@@ -1245,23 +1322,33 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             if last == nil || exposure.point != last?.point || exposure.tap != last?.tap {
                 meter(device, for: exposure)
             }
-            let bias = bias(of: exposure, on: device)
+            // A camera that cannot be set by hand does not take its lock along to another format: it measures again and
+            // its bias makes up for the difference, see `checkSettled`.
+            let measuresAgain = last == nil && exposure.isLocked && heldExposures[id]?.tap == exposure.tap
+                && !device.isExposureModeSupported(.custom)
+            if measuresAgain {
+                heldExposures[id]?.offset = 0
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            }
+            let bias = bias(of: exposure, on: device, offset: heldExposures[id]?.offset ?? 0)
             if device.exposureTargetBias != bias {
                 device.setExposureTargetBias(bias, completionHandler: nil)
             }
-            if let held = heldExposures[id] {
+            if !measuresAgain, holdChecks[id] == nil, let held = heldExposures[id] {
                 hold(device, at: held.exposure, bias: bias)
             }
             device.unlockForConfiguration()
             appliedExposures[id] = exposure
-            if exposure.isLocked, heldExposures[id] == nil {
+            if exposure.isLocked, measuresAgain || heldExposures[id] == nil {
                 holdWhenSettled(id, tap: exposure.tap)
             }
         }
     }
 
-    private func bias(of exposure: CameraExposure, on device: AVCaptureDevice) -> Float {
-        max(device.minExposureTargetBias, min(Float(exposure.bias), device.maxExposureTargetBias))
+    private func bias(of exposure: CameraExposure, on device: AVCaptureDevice, offset: Double = 0) -> Float {
+        max(device.minExposureTargetBias, min(Float(exposure.bias + offset), device.maxExposureTargetBias))
     }
 
     /// Focus and metering at the tapped place, or back to what the camera does on its own. The device is locked.
@@ -1343,11 +1430,22 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 return
             }
             let bias = self.bias(of: exposure, on: device)
-            let held = LockedExposure(duration: time, iso: iso, bias: Double(bias))
-            self.heldExposures[id] = (exposure.tap, held)
             if device.focusMode != .locked, device.isFocusModeSupported(.locked) {
                 device.focusMode = .locked
             }
+            if var held = self.heldExposures[id], held.tap == exposure.tap {
+                // Measured again after a format change: locked first, then moved to what it was locked at before.
+                held.offset = held.exposure.correction(duration: time, iso: iso, bias: Double(bias))
+                self.heldExposures[id] = held
+                self.hold(device, at: held.exposure, bias: bias)
+                let corrected = self.bias(of: exposure, on: device, offset: held.offset)
+                device.setExposureTargetBias(corrected, completionHandler: nil)
+                let change = String(format: "%.2f", held.offset)
+                Diagnostics.shared.log("exposure", "\(device.localizedName) locked again, \(change) EV")
+                return
+            }
+            let held = LockedExposure(duration: time, iso: iso, bias: Double(bias))
+            self.heldExposures[id] = HeldExposure(tap: exposure.tap, exposure: held)
             self.hold(device, at: held, bias: bias)
             let values = String(format: "1/%.0f s ISO %.0f", 1 / time, iso)
             let way = isSettled ? "" : ", not settled"
@@ -1356,8 +1454,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     /// Shutter and sensitivity are set by hand: that is the only way to take them along to another format. The bias
-    /// has no effect on them then, so it is worked into the values. The device is locked; values outside of its
-    /// limits raise an exception.
+    /// has no effect on them then, so it is worked into the values. A virtual camera can only be locked, where the bias
+    /// does work. The device is locked; values outside of its limits raise an exception.
     private func hold(_ device: AVCaptureDevice, at held: LockedExposure, bias: Float) {
         guard device.isExposureModeSupported(.custom) else {
             if device.isExposureModeSupported(.locked) {
@@ -1534,8 +1632,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         like: Set<CameraPosition>? = nil
     ) -> (entry: CapabilityEntry, stabilized: Set<CameraPosition>)? {
         formats: for candidate in candidates {
-            let asked = like ?? stabilizable(candidate, request)
-            let key = key(candidate, request, stabilizing: asked)
+            let asked = like ?? stabilizable(candidate, sessionBack, request)
+            let key = key(candidate, request, sessionBack, stabilizing: asked)
             for stabilizing in StabilizationPolicy.attempts(asked) {
                 // A new format invalidates the photo sizes: wire the photo outputs again for each candidate.
                 detachPhotoOutputs(from: session, reason: nil)
@@ -1593,6 +1691,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private func key(
         _ candidate: Candidate,
         _ request: SourceRequest,
+        _ camera: BackCamera,
         stabilizing: Set<CameraPosition>
     ) -> FormatKey {
         FormatKey(
@@ -1601,7 +1700,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             second: request.second,
             photoPixelLimit: request.photoPixelLimit,
             candidate: candidate,
-            lens: request.lens,
+            camera: camera,
             stabilizing: stabilizing
         )
     }
@@ -1618,77 +1717,138 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         )
     }
 
+    private func photoPixels(_ candidate: Candidate, of camera: BackCamera, limit: Int?) -> Int? {
+        guard let descriptor = candidate.pair.back, let device = backDevice(camera),
+              device.formats.indices.contains(descriptor.index)
+        else { return nil }
+        let sizes = device.formats[descriptor.index].supportedMaxPhotoDimensions
+        let pixels = sizes.map { Int($0.width) * Int($0.height) }
+        return PhotoResolution.pick(from: pixels, limit: limit).map { pixels[$0] }
+    }
+
+    private func outcome(of candidates: CameraCandidates, _ request: SourceRequest) -> CameraOutcome {
+        let camera = candidates.camera
+        let pick = known.pick(from: candidates.plan) { candidate in
+            key(candidate, request, camera, stabilizing: stabilizable(candidate, camera, request))
+        }
+        switch pick {
+        case let .known(candidate, verdict):
+            let photo = verdict.photoOutputs
+                ? photoPixels(candidate, of: camera, limit: verdict.photoPixelLimit)
+                : nil
+            return .takes(CameraOutput(candidate, stabilized: verdict.stabilized ?? [], photoPixels: photo))
+        case .none:
+            return .refuses
+        case .unknown:
+            return .untried
+        }
+    }
+
+    /// The back camera for this request as far as that is known, with the formats it is wanted for. Where one is yet
+    /// to be tried, its first unknown format is what comes next.
+    private func choose(_ request: SourceRequest, without excluded: Set<BackCamera> = []) -> CameraCandidates {
+        let lens = request.lensCandidates
+        let virtual = request.virtual.filter { !excluded.contains($0.camera) }
+        guard !virtual.isEmpty else { return lens }
+        let ideal = lens.plan.first.map { candidate in
+            CameraOutput(
+                candidate,
+                stabilized: stabilizable(candidate, lens.camera, request),
+                photoPixels: photoPixels(candidate, of: lens.camera, limit: request.photoPixelLimit)
+            )
+        }
+        let pick = CameraPick.pick(
+            virtual: virtual.count,
+            ideal: ideal,
+            virtualOutcome: { index, like in outcome(of: virtual[index].limited(to: like), request) },
+            lensOutcome: {
+                request.lens == .wide || canRun(request.lens, mode: request.mode, second: request.second)
+                    ? outcome(of: lens, request)
+                    : .refuses
+            }
+        )
+        switch pick {
+        case let .virtual(index, like), let .tryVirtual(index, like):
+            return virtual[index].limited(to: like)
+        case .lens, .tryLens:
+            return lens
+        }
+    }
+
     /// What is done next with what was found out before.
     private enum Step {
         case run(KnownRun)
         /// Nothing is known about this candidate yet; a preview is only taken with exactly the stabilization `like`.
-        case measure(Candidate, like: Set<CameraPosition>?)
+        case measure(Candidate, on: BackCamera, like: Set<CameraPosition>?)
         case nothing
     }
 
     private func step(_ request: SourceRequest) -> Step {
+        let chosen = choose(request)
+        let camera = chosen.camera
         func targetKey(_ candidate: Candidate) -> FormatKey {
-            key(candidate, request, stabilizing: stabilizable(candidate, request))
+            key(candidate, request, camera, stabilizing: stabilizable(candidate, camera, request))
         }
         let target: Candidate
         let targetVerdict: FormatVerdict
-        switch known.pick(from: request.plan, key: targetKey) {
+        switch known.pick(from: chosen.plan, key: targetKey) {
         case let .known(candidate, verdict):
             (target, targetVerdict) = (candidate, verdict)
         case .none:
             return .nothing
         case .unknown:
-            let new = request.plan.first { known[targetKey($0)] == nil }
-            return new.map { Step.measure($0, like: nil) } ?? .nothing
+            let new = chosen.plan.first { known[targetKey($0)] == nil }
+            return new.map { Step.measure($0, on: camera, like: nil) } ?? .nothing
         }
         // What the connections took, not what was asked: a measured preview is tried and keyed with that.
         let stabilized = targetVerdict.stabilized ?? []
         var run = KnownRun(
+            camera: camera,
             target: target,
             targetVerdict: targetVerdict,
             running: target,
             verdict: targetVerdict,
             key: targetKey(target)
         )
-        if let previewPlan = request.previewPlan {
+        if let previewPlan = chosen.previewPlan {
             let candidates = StabilizationPolicy.previews(
                 previewPlan(target),
                 stabilizing: stabilized,
-                supports: { hasStandardStabilization($0, $1, lens: request.lens) }
+                supports: { hasStandardStabilization($0, $1, back: camera, for: request) }
             )
             let pick = known.preview(from: candidates, stabilizing: stabilized) { candidate, cameras in
-                key(candidate, request, stabilizing: cameras)
+                key(candidate, request, camera, stabilizing: cameras)
             }
             switch pick {
             case let .known(lighter, lighterVerdict):
                 run.running = lighter
                 run.verdict = lighterVerdict
-                run.key = key(lighter, request, stabilizing: stabilized)
+                run.key = key(lighter, request, camera, stabilizing: stabilized)
             case .none:
                 break
             case .unknown:
-                let new = candidates.first { known[key($0, request, stabilizing: stabilized)] == nil }
-                return new.map { Step.measure($0, like: stabilized) } ?? .nothing
+                let new = candidates.first { known[key($0, request, camera, stabilizing: stabilized)] == nil }
+                return new.map { Step.measure($0, on: camera, like: stabilized) } ?? .nothing
             }
         }
         return .run(run)
     }
 
-    /// The same result as trying every candidate, looked up instead. When only the back camera changes, what was never
+    /// The same result as trying every candidate, looked up instead. When the back camera changes, what was never
     /// tried is tried on the running session first. Nil when the slow way has to do it.
     private func applyRunning(_ request: SourceRequest, on session: AVCaptureSession) -> AppliedFormat? {
-        let tries = session.isRunning && inputs[.back] != nil && sessionLens != request.lens
+        let tries = session.isRunning && inputs[.back] != nil && sessionBack != choose(request).camera
         var tried = false
         defer {
             if tried {
                 CapabilityCache.save(known)
             }
         }
-        // The recording's format, then its preview.
-        for _ in 0 ..< 3 {
+        // Each try adds to what is known: a virtual camera that does not fit, then the lens, then the preview.
+        for _ in 0 ..< 8 {
             switch step(request) {
             case let .run(run):
-                guard switchSession(session, to: run.running, lens: request.lens, verdict: run.verdict, key: run.key)
+                guard switchSession(session, to: run.running, on: run.camera, verdict: run.verdict, key: run.key)
                 else { return nil }
                 if tried {
                     logState()
@@ -1699,8 +1859,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                     wasKnown: !tried,
                     stabilized: stabilizedConnections
                 )
-            case let .measure(candidate, like):
-                guard tries, tryRunning(candidate, like: like, on: session, request: request) else { return nil }
+            case let .measure(candidate, camera, like):
+                guard tries, tryRunning(candidate, on: camera, like: like, session: session, request: request)
+                else { return nil }
                 tried = true
             case .nothing:
                 return nil
@@ -1714,18 +1875,18 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// which measures with the cameras stopped.
     private func tryRunning(
         _ candidate: Candidate,
+        on camera: BackCamera,
         like: Set<CameraPosition>?,
-        on session: AVCaptureSession,
+        session: AVCaptureSession,
         request: SourceRequest
     ) -> Bool {
-        let asked = like ?? stabilizable(candidate, request)
-        let key = key(candidate, request, stabilizing: asked)
-        let exchanges = sessionLens != request.lens
+        let asked = like ?? stabilizable(candidate, camera, request)
+        let key = key(candidate, request, camera, stabilizing: asked)
+        let exchanges = sessionBack != camera
         appliedKey = nil
         session.beginConfiguration()
         detachPhotoOutputs(from: session, reason: nil)
-        let isExchanged = !exchanges
-            || exchangeBack(to: request.lens, format: candidate.pair.back, on: session)
+        let isExchanged = !exchanges || exchangeBack(to: camera, format: candidate.pair.back, on: session)
         let isSet = isExchanged && set(candidate.pair, on: session, stabilizing: asked)
         if isSet {
             attachPhotoOutputs(to: session)
@@ -1757,24 +1918,24 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         return true
     }
 
-    /// One configuration block on the session as it is, running or not, with another back lens in it if asked for:
+    /// One configuration block on the session as it is, running or not, with another back camera in it if asked for:
     /// stopping and starting the cameras is what makes a switch slow. False when the session did not take it; the
     /// format is then measured again.
     private func switchSession(
         _ session: AVCaptureSession,
         to candidate: Candidate,
-        lens: Lens,
+        on camera: BackCamera,
         verdict: FormatVerdict,
         key: FormatKey
     ) -> Bool {
-        let exchanges = inputs[.back] != nil && sessionLens != lens
+        let exchanges = inputs[.back] != nil && sessionBack != camera
         if appliedKey == key, !exchanges, devicesRun(candidate.pair) {
             return true
         }
         appliedKey = nil
         session.beginConfiguration()
         detachPhotoOutputs(from: session, reason: nil)
-        let isExchanged = !exchanges || exchangeBack(to: lens, format: candidate.pair.back, on: session)
+        let isExchanged = !exchanges || exchangeBack(to: camera, format: candidate.pair.back, on: session)
         let stabilizing = verdict.stabilized ?? []
         let formatSet = isExchanged && set(candidate.pair, on: session, stabilizing: stabilizing)
         if formatSet, verdict.photoOutputs {
@@ -1847,71 +2008,103 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 self.applyTorch()
                 self.awaitArrival()
                 result?.zoomLimits = self.inputs.mapValues { self.zoomLimits(of: $0.device) }
+                if self.inputs[.back] != nil {
+                    result?.back = self.sessionBack
+                    result?.backFactor = self.baseZoom(.back)
+                }
                 let result = result
                 self.outputQueue.async { completion(result) }
             }
-            guard let session = self.buildSession(
+            let chosen = self.choose(request)
+            if let session = self.buildSession(
                 mode: request.mode,
                 camera: request.singleCamera,
                 second: request.second,
-                lens: request.lens
-            )
-            else { return }
-            self.wireAudio(session, split: request.sound == .frontAndBack)
-            self.leave(for: request.lens, on: session)
-            if let switched = self.applyRunning(request, on: session) {
-                result = switched
-                self.applyExposures()
-                self.applyZoom()
-                if !session.isRunning {
-                    session.startRunning()
-                    self.startedAt = CACurrentMediaTime()
+                back: chosen.camera,
+                format: chosen.plan.first?.pair.back
+            ) {
+                self.wireAudio(session, split: request.sound == .frontAndBack)
+                self.leave(for: chosen.camera, on: session)
+                if let switched = self.applyRunning(request, on: session) {
+                    result = switched
+                    self.applyExposures()
+                    self.applyZoom()
+                    if !session.isRunning {
+                        session.startRunning()
+                        self.startedAt = CACurrentMediaTime()
+                    }
+                    if request.stabilization {
+                        self.logStabilization(session)
+                    }
+                    return
                 }
-                if request.stabilization {
-                    self.logStabilization(session)
-                }
-                return
             }
             result = self.applyMeasured(request)
         }
     }
 
-    /// The slow way: every candidate measured with the cameras stopped. Session queue.
-    private func applyMeasured(_ request: SourceRequest) -> AppliedFormat? {
-        // What was just tried can have taken the session apart.
-        var current = buildSession(
-            mode: request.mode,
-            camera: request.singleCamera,
-            second: request.second,
-            lens: request.lens
-        )
-        if current?.isRunning == true {
-            current?.stopRunning()
-        }
-        current = current.flatMap {
-            showing(
-                request.lens,
-                on: $0,
-                format: request.plan.first?.pair.back,
+    /// The session for the request, stopped, with the back camera that is to run it: virtual cameras nothing is known
+    /// about yet are measured for that. Session queue.
+    private func stoppedSession(_ request: SourceRequest) -> (AVCaptureSession, CameraCandidates)? {
+        var excluded: Set<BackCamera> = []
+        while true {
+            let chosen = choose(request, without: excluded)
+            let format = chosen.plan.first?.pair.back
+            // What was just tried can have taken the session apart.
+            var current = buildSession(
                 mode: request.mode,
                 camera: request.singleCamera,
-                second: request.second
+                second: request.second,
+                back: chosen.camera,
+                format: format
             )
+            if current?.isRunning == true {
+                current?.stopRunning()
+            }
+            current = current.flatMap {
+                showing(
+                    chosen.camera,
+                    on: $0,
+                    format: format,
+                    mode: request.mode,
+                    camera: request.singleCamera,
+                    second: request.second
+                )
+            }
+            guard let session = current else {
+                guard chosen.camera.isVirtual else { return nil }
+                Diagnostics.shared.log("zoom", "\(chosen.camera.name) cannot run")
+                excluded.insert(chosen.camera)
+                continue
+            }
+            // With no virtual camera to choose there is nothing to find out before the formats are measured.
+            guard !request.virtual.isEmpty, outcome(of: chosen, request) == .untried else { return (session, chosen) }
+            appliedKey = nil
+            _ = firstUsable(chosen.plan, on: session, request: request)
+            if outcome(of: chosen, request) == .untried {
+                // A format it did not take at all leaves nothing to remember.
+                guard chosen.camera.isVirtual else { return (session, chosen) }
+                excluded.insert(chosen.camera)
+            }
         }
-        guard let session = current else { return nil }
+    }
+
+    /// The slow way: every candidate measured with the cameras stopped. Session queue.
+    private func applyMeasured(_ request: SourceRequest) -> AppliedFormat? {
+        defer { CapabilityCache.save(known) }
+        guard let (session, chosen) = stoppedSession(request) else { return nil }
         wireAudio(session, split: request.sound == .frontAndBack)
         appliedKey = nil
-        defer { CapabilityCache.save(known) }
-        guard let first = firstUsable(request.plan, on: session, request: request) else { return nil }
+        guard let first = firstUsable(chosen.plan, on: session, request: request) else { return nil }
         let target = first.entry
         let stabilized = first.stabilized
         var running = target
-        if let previewPlan = request.previewPlan, let pair = target.pair {
+        if let previewPlan = chosen.previewPlan, let pair = target.pair {
             let all = previewPlan(Candidate(rung: target.rung, pair: pair))
             let candidates = StabilizationPolicy.previews(
                 all,
                 stabilizing: stabilized,
-                supports: { hasStandardStabilization($0, $1, lens: request.lens) }
+                supports: { hasStandardStabilization($0, $1, back: chosen.camera, for: request) }
             )
             let lighter = firstUsable(candidates, on: session, request: request, like: stabilized)
             if let lighter {
@@ -2012,11 +2205,19 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
 
 /// What runs for a request whose formats are all known, and what a recording of it uses.
 private struct KnownRun {
+    let camera: BackCamera
     let target: Candidate
     let targetVerdict: FormatVerdict
     var running: Candidate
     var verdict: FormatVerdict
     var key: FormatKey
+}
+
+/// What a camera was locked at for the tap, and what its bias needs on top to keep that.
+private struct HeldExposure {
+    let tap: Int
+    let exposure: LockedExposure
+    var offset = 0.0
 }
 
 /// A camera that gets locked once it has settled on the place of this tap.

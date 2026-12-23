@@ -57,15 +57,15 @@ struct UnpairableCamerasTests {
     private func included(
         _ cameras: UnpairableCameras,
         _ second: SecondSource = .front,
-        lens: Lens = .wide
+        camera: BackCamera = .wide
     ) -> [Bool] {
-        [24, 30, 60].map { cameras.includes(second, lens: lens, at: $0) }
+        [24, 30, 60].map { cameras.includes(second, camera: camera, at: $0) }
     }
 
     @Test func whatFailsAtAHighRateMayStillWorkAtALowerOne() {
         var cameras = UnpairableCameras()
         #expect(included(cameras) == [false, false, false])
-        let isNew = cameras.insert(.front, lens: .wide, at: 60)
+        let isNew = cameras.insert(.front, camera: .wide, at: 60)
         #expect(isNew)
         #expect(included(cameras) == [false, false, true])
         #expect(included(cameras, .telephoto) == [false, false, false])
@@ -73,27 +73,39 @@ struct UnpairableCamerasTests {
 
     @Test func whatWasFoundForOneLensSaysNothingAboutAnother() throws {
         var cameras = UnpairableCameras()
-        let wide = cameras.insert(.front, lens: .wide, at: 30)
+        let wide = cameras.insert(.front, camera: .wide, at: 30)
         #expect(wide)
-        #expect(included(cameras, lens: .telephoto) == [false, false, false])
-        let telephoto = cameras.insert(.front, lens: .telephoto, at: 60)
+        #expect(included(cameras, camera: BackCamera(.telephoto)) == [false, false, false])
+        let telephoto = cameras.insert(.front, camera: BackCamera(.telephoto), at: 60)
         #expect(telephoto)
         #expect(included(cameras) == [false, true, true])
-        #expect(included(cameras, lens: .telephoto) == [false, false, true])
+        #expect(included(cameras, camera: BackCamera(.telephoto)) == [false, false, true])
         let stored = try JSONEncoder().encode(cameras)
         #expect(try JSONDecoder().decode(UnpairableCameras.self, from: stored) == cameras)
     }
 
     @Test func whatFailsAtALowRateFailsAtEveryHigherOne() {
         var cameras = UnpairableCameras()
-        let first = cameras.insert(.front, lens: .wide, at: 30)
-        let higher = cameras.insert(.front, lens: .wide, at: 60)
+        let first = cameras.insert(.front, camera: .wide, at: 30)
+        let higher = cameras.insert(.front, camera: .wide, at: 60)
         #expect(first)
         #expect(!higher)
         #expect(included(cameras) == [false, true, true])
-        let lower = cameras.insert(.front, lens: .wide, at: 24)
+        let lower = cameras.insert(.front, camera: .wide, at: 24)
         #expect(lower)
         #expect(included(cameras) == [true, true, true])
+    }
+
+    @Test func aVirtualCameraIsJudgedForItself() throws {
+        var cameras = UnpairableCameras()
+        let virtual = BackCamera(virtual: [.ultraWide, .wide])
+        let isNew = cameras.insert(.front, camera: virtual, at: 30)
+        #expect(isNew)
+        #expect(included(cameras, camera: virtual) == [false, true, true])
+        #expect(included(cameras) == [false, false, false])
+        #expect(included(cameras, camera: BackCamera(.ultraWide)) == [false, false, false])
+        let stored = try JSONEncoder().encode(cameras)
+        #expect(try JSONDecoder().decode(UnpairableCameras.self, from: stored) == cameras)
     }
 }
 

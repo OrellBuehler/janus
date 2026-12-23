@@ -50,6 +50,21 @@ public enum ZoomedCamera: Hashable, Sendable {
     }
 }
 
+/// A virtual camera behind a picture: the lenses it changes between by its zoom alone.
+public struct VirtualZoom: Hashable, Sendable {
+    public var lenses: [Lens]
+    /// What it shows at a device zoom of 1, relative to the wide lens.
+    public var factor: Double
+    /// The device zoom factors it takes.
+    public var zoom: ClosedRange<Double>
+
+    public init(lenses: [Lens], factor: Double, zoom: ClosedRange<Double>) {
+        self.lenses = lenses
+        self.factor = factor
+        self.zoom = zoom
+    }
+}
+
 /// What the zoom of one picture can do with the cameras that run.
 public struct ZoomInfo: Hashable, Sendable {
     public var camera: ZoomedCamera
@@ -59,19 +74,28 @@ public struct ZoomInfo: Hashable, Sendable {
     public var isFront: Bool
     /// One camera shows both pictures: its zoom would change both, so the large picture is cropped instead.
     public var isShownTwice: Bool
+    /// Set while a virtual camera runs in place of the lens `running`.
+    public var virtual: VirtualZoom?
 
     public init(
         camera: ZoomedCamera,
         lenses: [LensOption],
         running: Lens = .wide,
         isFront: Bool = false,
-        isShownTwice: Bool = false
+        isShownTwice: Bool = false,
+        virtual: VirtualZoom? = nil
     ) {
         self.camera = camera
         self.lenses = lenses
         self.running = running
         self.isFront = isFront
         self.isShownTwice = isShownTwice
+        self.virtual = virtual
+    }
+
+    /// The lenses the camera that runs reaches by its zoom alone.
+    public var covered: [Lens] {
+        virtual?.lenses ?? [running]
     }
 }
 
@@ -93,8 +117,11 @@ public struct ZoomItem: Hashable, Sendable {
 }
 
 public struct Zoom: Hashable, Sendable {
-    /// The lens to run, and its device zoom factor.
+    /// The lens the factor belongs to.
     public var lens: Lens
+    /// Whether another camera has to run for it.
+    public var switches: Bool
+    /// The device zoom factor of the camera that runs then.
     public var deviceFactor: Double
     /// The factor as shown, relative to the wide lens; the crop of the large picture when one camera is shown twice.
     public var factor: Double
@@ -118,25 +145,30 @@ public enum ZoomPolicy {
         return Dictionary(zip(lenses, starts.map { $0 / starts[wide] })) { first, _ in first }
     }
 
-    /// The zoom for a wanted factor; nil asks for the camera's own 1x. Without `maySwitch` it stays on the lens
+    /// The zoom for a wanted factor; nil asks for the camera's own 1x. Without `maySwitch` it stays with the camera
     /// that runs.
     public static func zoom(_ wanted: Double?, info: ZoomInfo, maySwitch: Bool) -> Zoom {
         guard let main = info.lenses.first(where: { $0.lens == .wide }) ?? info.lenses.first else {
-            return Zoom(lens: info.running, deviceFactor: 1, factor: 1, items: [])
+            return Zoom(lens: info.running, switches: false, deviceFactor: 1, factor: 1, items: [])
         }
         let running = info.lenses.first { $0.lens == info.running } ?? main
+        // What runs: the lens, or the virtual camera with all of its own.
+        let own = info.virtual.map { LensOption(lens: running.lens, factor: $0.factor, zoom: $0.zoom) } ?? running
+        let covered = info.covered
         let ceiling = ceiling(for: info)
         func reach(_ option: LensOption) -> ClosedRange<Double> {
             let lowest = option.factor * option.zoom.lowerBound
             return lowest ... max(lowest, min(option.factor * option.zoom.upperBound, ceiling))
         }
-        let usable = maySwitch ? info.lenses : [running]
+        let usable = maySwitch ? info.lenses + [own] : [own]
         let lowest = usable.map { reach($0).lowerBound }.min() ?? main.factor
         let highest = usable.map { reach($0).upperBound }.max() ?? main.factor
         let factor = (wanted ?? main.factor).clamped(lowest, highest)
         // What the pill reads decides: a factor that shows as 5 belongs to a lens of 5.
         let shown = (factor * 10).rounded() / 10
-        let target = maySwitch ? info.lenses.last { reach($0).lowerBound <= shown + 1e-9 } ?? running : running
+        let home = maySwitch ? info.lenses.last { reach($0).lowerBound <= shown + 1e-9 } ?? running : running
+        let switches = maySwitch && !covered.contains(home.lens)
+        let target = switches ? home : own
         let deviceFactor = info.isShownTwice
             ? 1
             : (factor / target.factor).clamped(target.zoom.lowerBound, target.zoom.upperBound)
@@ -150,7 +182,7 @@ public enum ZoomPolicy {
         }
         var items = factors.sorted().map { value in
             let home = info.lenses.first { isSame($0.factor, value) } ?? main
-            let reachable = maySwitch || home.lens == running.lens
+            let reachable = maySwitch || covered.contains(home.lens)
             return ZoomItem(factor: value, state: reachable ? .available : .unavailable)
         }
         let active = items.lastIndex { $0.state == .available && $0.factor <= shown + 1e-9 }
@@ -158,7 +190,7 @@ public enum ZoomPolicy {
         if let active {
             items[active].state = .active
         }
-        return Zoom(lens: target.lens, deviceFactor: deviceFactor, factor: factor, items: items)
+        return Zoom(lens: home.lens, switches: switches, deviceFactor: deviceFactor, factor: factor, items: items)
     }
 
     private static func ceiling(for info: ZoomInfo) -> Double {

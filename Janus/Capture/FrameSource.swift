@@ -75,6 +75,26 @@ struct AppliedFormat {
     var zoomLimits: [CameraPosition: ClosedRange<Double>] = [:]
     /// The cameras the running format stabilizes: their frames arrive later than they were captured.
     var stabilized: Set<CameraPosition> = []
+    /// The device behind the main back picture.
+    var back = BackCamera.wide
+    /// What that shows at a device zoom of 1, relative to the wide lens.
+    var backFactor = 1.0
+}
+
+/// A back camera with the formats wanted of it.
+struct CameraCandidates {
+    var camera: BackCamera
+    var plan: [Candidate]
+    /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
+    var previewPlan: (@Sendable (Candidate) -> [Candidate])?
+
+    /// Only the formats for the same pictures as `output`; nil keeps all.
+    func limited(to output: CameraOutput?) -> CameraCandidates {
+        guard let output else { return self }
+        var copy = self
+        copy.plan = plan.filter(output.isSameFormat)
+        return copy
+    }
 }
 
 struct SourceRequest {
@@ -90,14 +110,21 @@ struct SourceRequest {
     var sound = SoundSource.everything
     /// The back lens in the main picture.
     var lens = Lens.wide
+    /// The virtual cameras that reach that lens, best first: one runs in its place where nothing is given up for it.
+    var virtual: [CameraCandidates] = []
     var stabilization = false
     /// Two cameras too far apart run without it at the frame rates it was found for.
     var unpairable = UnpairableCameras()
     /// The zoom of each picture as it is shown, for the cameras of this request.
     var zoom: [CameraPosition: Double] = [:]
 
-    func stabilizes(_ candidate: Candidate) -> Bool {
-        stabilization && !(mode == .dual && unpairable.includes(second, lens: lens, at: candidate.rung.frameRate))
+    /// The single lens with its formats.
+    var lensCandidates: CameraCandidates {
+        CameraCandidates(camera: BackCamera(lens), plan: plan, previewPlan: previewPlan)
+    }
+
+    func stabilizes(_ candidate: Candidate, on camera: BackCamera) -> Bool {
+        stabilization && !(mode == .dual && unpairable.includes(second, camera: camera, at: candidate.rung.frameRate))
     }
 }
 
@@ -111,8 +138,10 @@ protocol FrameSource: AnyObject, Sendable {
     /// The formats of the device behind the second picture: the front camera, a back lens, or the back camera again.
     func secondFormats(_ second: SecondSource) -> [FormatDescriptor]
     func availability(of second: SecondSource) -> SecondAvailability
-    /// The formats of a back lens in the main picture; `formats(for: .back)` are those of the wide one.
-    func formats(lens: Lens) -> [FormatDescriptor]
+    /// The formats of a back camera in the main picture; `formats(for: .back)` are those of the wide lens.
+    func formats(of camera: BackCamera) -> [FormatDescriptor]
+    /// The virtual cameras of the back that can run in the main picture of this setup.
+    func virtualCameras(mode: CaptureMode, second: SecondSource) -> [BackCamera]
     /// The lenses the picture of a slot can run, widest first.
     func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption]
     /// The dual rows of the back camera paired with `second`.
@@ -181,8 +210,12 @@ extension FrameSource {
 
     func setTorch(_: Bool) {}
 
-    func formats(lens _: Lens) -> [FormatDescriptor] {
+    func formats(of _: BackCamera) -> [FormatDescriptor] {
         formats(for: .back)
+    }
+
+    func virtualCameras(mode _: CaptureMode, second _: SecondSource) -> [BackCamera] {
+        []
     }
 
     /// One lens that does not zoom: there is nothing to offer.

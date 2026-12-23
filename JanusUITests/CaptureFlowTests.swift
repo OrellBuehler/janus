@@ -291,6 +291,25 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["capture.zoom.5"].waitForExistence(timeout: 10))
     }
 
+    func testARecordingReachesEveryLensOfAVirtualCamera() {
+        let app = launch(["-resolution", "hd720", "-virtual"])
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        let shutter = app.buttons["capture.shutter"]
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        XCTAssertTrue(app.buttons["capture.zoom.0.5"].exists)
+        XCTAssertFalse(app.buttons["capture.zoom.5"].exists)
+        app.buttons["capture.zoom.0.5"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "0.5x" })
+        app.buttons["capture.zoom.2"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "2x" })
+
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+        XCTAssertTrue(app.buttons["capture.zoom.5"].waitForExistence(timeout: 10))
+    }
+
     func testAPinchOnTheLargePictureZoomsItsCameraAndCropsNothing() {
         let app = launch()
         let preview = app.otherElements["capture.preview"]

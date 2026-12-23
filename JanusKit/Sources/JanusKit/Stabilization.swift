@@ -2,17 +2,26 @@
 /// rate of the recording on: the same delay is more frames at a higher rate.
 public struct UnpairableCameras: Codable, Hashable, Sendable {
     private var lowestRates: [Lens: [SecondSource: Int]] = [:]
+    /// The same for virtual cameras; nil in stores from before them.
+    private var virtualRates: [BackCamera: [SecondSource: Int]]?
 
     public init() {}
 
-    public func includes(_ second: SecondSource, lens: Lens, at frameRate: Int) -> Bool {
-        lowestRates[lens]?[second].map { frameRate >= $0 } ?? false
+    public func includes(_ second: SecondSource, camera: BackCamera, at frameRate: Int) -> Bool {
+        let rates = camera.isVirtual ? virtualRates?[camera] : camera.lenses.first.flatMap { lowestRates[$0] }
+        return rates?[second].map { frameRate >= $0 } ?? false
     }
 
     /// False when that was known already.
-    public mutating func insert(_ second: SecondSource, lens: Lens, at frameRate: Int) -> Bool {
-        guard !includes(second, lens: lens, at: frameRate) else { return false }
-        lowestRates[lens, default: [:]][second] = frameRate
+    public mutating func insert(_ second: SecondSource, camera: BackCamera, at frameRate: Int) -> Bool {
+        guard !includes(second, camera: camera, at: frameRate) else { return false }
+        if camera.isVirtual {
+            var rates = virtualRates ?? [:]
+            rates[camera, default: [:]][second] = frameRate
+            virtualRates = rates
+        } else if let lens = camera.lenses.first {
+            lowestRates[lens, default: [:]][second] = frameRate
+        }
         return true
     }
 }
