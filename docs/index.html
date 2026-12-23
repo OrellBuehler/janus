@@ -50,7 +50,7 @@
         <div class="feed" id="feed-back" data-cam="back"></div>
         <div class="feed" id="feed-front" data-cam="front"></div>
         <div class="divider" id="divider"><span></span></div>
-        <div class="badge" id="badge">1080p 30 · SDR · Dual</div>
+        <div class="badge" id="badge">4K 30 · SDR · Dual</div>
         <div class="timer" id="timer" hidden>00:00</div>
         <button class="shutter" id="shutter" type="button" aria-label="Start recording"><span></span></button>
       </div>
@@ -229,7 +229,7 @@ Every change is written down with its time.</pre>
         </li>
         <li>
           <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><circle cx="20" cy="22" r="11" fill="none" stroke="#f4f1ea" stroke-width="2.5"/><path fill="none" stroke="#ff6b3d" stroke-width="2.5" stroke-linecap="round" d="M20 22v-7M16 6h8"/></svg>
-          <div><b>Self-timer</b><span>Counts down before a photo or a video, with the wait you pick.</span></div>
+          <div><b>Self-timer</b><span>Counts down before a photo or a video: 3, 5 or 10 seconds, or your own wait of up to 60.</span></div>
         </li>
         <li>
           <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><path stroke="#a2a7b3" stroke-width="1.5" d="M15.5 7v26M24.5 7v26M7 15.5h26M7 24.5h26"/><path stroke="#58d39b" stroke-width="2.5" stroke-linecap="round" d="M11 20h18"/></svg>
@@ -310,10 +310,10 @@ Every change is written down with its time.</pre>
   </div>
   <div class="probe">
     <div class="ladder" id="ladder" aria-label="Example of a format measurement">
-      <div class="rung" data-cost="1.84"><span class="fmt">4K 60</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="1.31"><span class="fmt">4K 30</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="1.12"><span class="fmt">1080p 60</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="0.78"><span class="fmt">1080p 30</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="1.84"><span class="fmt">4K 60 HDR</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="1.31"><span class="fmt">1080p 60 HDR</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="1.12"><span class="fmt">4K 60 SDR</span><span class="bar"><i></i></span><span class="res"></span></div>
+      <div class="rung" data-cost="0.78"><span class="fmt">1080p 60 SDR</span><span class="bar"><i></i></span><span class="res"></span></div>
       <p class="limit">limit 1.0</p>
     </div>
     <div class="probe-copy">
@@ -325,7 +325,7 @@ Every change is written down with its time.</pre>
         <li><b>Not only the selfie camera.</b> The second picture can also come from the ultra-wide or telephoto lens on the back, where the phone can run it next to the main camera, or be a zoomed crop of the same camera.</li>
       </ul>
       <button type="button" class="swap" id="rerun">Run the example again</button>
-      <p class="note">Example with invented numbers. The real values come from your iPhone and show up under Settings → Diagnostics.</p>
+      <p class="note">The example asks two cameras for 60 frames in HDR, with invented numbers. The real values come from your iPhone and show up under Settings → Diagnostics.</p>
     </div>
   </div>
 </section>
