@@ -391,7 +391,7 @@
       return span(cut.time, index + 1 < cuts.length ? cuts[index + 1].time : LENGTH, cut.large);
     }).join('');
     var name = pace.charAt(0).toUpperCase() + pace.slice(1);
-    document.getElementById('cuts-status').textContent = name + ': ' + (cuts.length - 1) + ' cuts in ' + LENGTH + ' seconds of talk.';
+    document.getElementById('cuts-status').textContent = name + ': ' + (cuts.length - 1) + ' cuts in ' + LENGTH + ' seconds of invented talk.';
     onScreen = '';
     showCuts();
   }
