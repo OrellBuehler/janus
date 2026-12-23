@@ -1380,7 +1380,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         old.unlockForConfiguration()
         // The exchange stops the pictures for a moment: most of the movement is to be seen before.
         Thread.sleep(forTimeInterval: LensGlide.leaveTime * 0.75)
-        note("zoom out", LensGlide.leaveTime * 0.75)
+        // The system may smooth the ramp: where it really was when the exchange began, and where it was to go.
+        let reached = Double(old.videoZoomFactor) * base
+        let step = String(format: "zoom out %.2f to %.1f of %.1f", LensGlide.leaveTime * 0.75, reached, leaving.to)
+        stateLock.withLock { change?.note(step) }
     }
 
     /// The change of the back camera is over with its first picture.
@@ -2513,8 +2516,12 @@ private struct CameraChange {
         lastFront = requested
     }
 
+    mutating func note(_ step: String) {
+        steps.append(step)
+    }
+
     mutating func note(_ step: String, _ seconds: CFTimeInterval) {
-        steps.append("\(step) \(String(format: "%.2f", seconds))")
+        note("\(step) \(String(format: "%.2f", seconds))")
     }
 
     mutating func sawFront(at time: CFTimeInterval) {
