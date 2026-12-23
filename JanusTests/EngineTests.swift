@@ -2026,6 +2026,24 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(mainLens(engine), .telephoto)
     }
 
+    func testZoomingOutWaitsForTheNewCameraAndGoesOnWithItsPictures() throws {
+        let (engine, source, still) = try makeWaitingEngine()
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in mainLens(engine) == .ultraWide })
+        let arrival = try waitForLeave(engine).began + 2
+        engine.queue.sync { source.stoppedClock = arrival }
+        // The wide lens shows no more than this.
+        XCTAssertEqual(drawnZoom(engine), 1, accuracy: 0.001)
+        engine.queue.sync { source.inner.setSilent([]) }
+        XCTAssertTrue(wait(engine) { _ in backTime(engine) > still })
+        XCTAssertEqual(drawnZoom(engine), 1, accuracy: 0.001)
+
+        engine.queue.sync { source.stoppedClock = arrival + LensGlide.widenTime / 2 }
+        XCTAssertEqual(drawnZoom(engine), 0.5.squareRoot(), accuracy: 0.01)
+        engine.queue.sync { source.stoppedClock = nil }
+        XCTAssertTrue(waitForTheEndOfTheDrawing(engine))
+    }
+
     func testAnotherTapGoesOnFromTheZoomThatIsDrawn() throws {
         let (engine, source, _) = try makeWaitingEngine()
         engine.setZoom(5, of: .back, settles: true)
@@ -2041,7 +2059,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(drawnZoom(engine), before, accuracy: 0.001)
         engine.queue.sync { source.stoppedClock = midway + LensGlide.turnTime / 2 }
         XCTAssertLessThan(drawnZoom(engine), before - 0.1)
-        XCTAssertGreaterThan(drawnZoom(engine), 0.6)
+        XCTAssertGreaterThan(drawnZoom(engine), leave.to)
 
         engine.queue.sync {
             source.stoppedClock = nil
@@ -2066,7 +2084,7 @@ final class EngineTests: XCTestCase {
         }
         waitForPictures(engine, source.inner, after: 0.3)
         XCTAssertEqual(backTime(engine), still)
-        XCTAssertTrue(waitForDrawnZoom(engine, 0.5))
+        XCTAssertTrue(try waitForDrawnZoom(engine, waitForLeave(engine).to))
 
         engine.queue.sync { source.answer() }
         XCTAssertTrue(waitForTheEndOfTheDrawing(engine))
@@ -2123,8 +2141,8 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in mainLens(engine) == .telephoto })
         engine.setZoom(0.5, of: .back, settles: true)
         engine.queue.sync { source.finish() }
-        // The refusal ends nothing: the drawing turns to what the wide lens can show.
-        XCTAssertTrue(waitForDrawnZoom(engine, 1))
+        // The refusal ends nothing: the drawing turns back as far as the picture that stands lets it.
+        XCTAssertTrue(try waitForDrawnZoom(engine, waitForLeave(engine).to))
         XCTAssertEqual(backTime(engine), still)
 
         engine.queue.sync { source.inner.setSilent([]) }

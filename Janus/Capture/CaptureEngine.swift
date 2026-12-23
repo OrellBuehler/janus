@@ -1119,7 +1119,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 keepLeftPicture()
             } else if leftPicture == nil {
                 // No more than this: the drawn zoom would wait as long before it moves. A picture that takes longer is
-                // only enlarged or shrunk more.
+                // only enlarged more.
                 backLatency = min(max(source.now.seconds - frame.time.seconds, 0), 0.05)
             }
             driverSeen = now
@@ -1347,7 +1347,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// The zoom drawn over the preview during a change of the lens, as shown. Tests read it and the two below through
     /// the queue.
     var drawnZoom: Double? {
-        glide.map { $0.zoom(at: glideTime) }
+        guard let glide else { return nil }
+        let time = glideTime
+        guard !glide.hasArrived,
+              let standing = leftPicture?.frame ?? latest[driver]
+        else { return glide.zoom(at: time) }
+        return glide.zoom(at: time, ofPictureAt: standing.time.seconds)
     }
 
     var isDrawing: Bool {
@@ -1373,7 +1378,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         // A camera that has shown no picture yet leaves: the drawn zoom goes on as it is.
         guard isChangingLens, glide == nil || leftPicture != nil, let target = wantedBackZoom else { return }
         leftPicture = nil
-        glide = LensGlide(leaving: leaving, to: target)
+        glide = LensGlide(leaving: leaving, to: target, enlarged: glide?.newScale(at: glideTime) ?? 1)
         startDrawing()
     }
 
@@ -1395,10 +1400,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func passOverNewCamera() {
         guard var glide else { return }
         if let leftPicture {
-            guard glide.opacity(at: glideTime) < 0.5 else { return }
+            let time = glideTime
+            guard glide.opacity(at: time) < 0.5 else { return }
             latest[driver] = leftPicture.frame
             self.leftPicture = nil
-            glide.awaitAnother()
+            glide.awaitAnother(at: time)
             self.glide = glide
         }
         passesOver = true
@@ -1413,13 +1419,15 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         var picture = DrawnPicture()
         if let leftPicture {
+            let captured = leftPicture.frame.time.seconds
             if latest[driver] != nil {
-                glide.arrive(at: time)
+                glide.arrive(at: time, over: captured)
             }
+            picture.zoom = glide.newScale(at: time)
             picture.opacity = glide.opacity(at: time)
             picture.under = DrawnPicture.Under(
                 buffer: leftPicture.frame.buffer,
-                zoom: glide.scale(at: time, ofPictureAt: leftPicture.frame.time.seconds),
+                zoom: glide.scale(at: time, ofPictureAt: captured),
                 section: leftPicture.section
             )
         } else if let standing = latest[driver] {
