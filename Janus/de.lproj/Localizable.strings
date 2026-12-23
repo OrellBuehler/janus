@@ -236,6 +236,8 @@
 "capture.selfTimer.off" = "Aus";
 "capture.selfTimer.seconds" = "%ld s";
 "capture.selfTimer.value" = "%ld Sekunden";
+"capture.selfTimer.value.one" = "1 Sekunde";
+"capture.selfTimer.custom" = "Eigener Wert…";
 "capture.selfTimer.cancel" = "Selbstauslöser abbrechen";
 "capture.level" = "Wasserwaage";
 "capture.level.level" = "Gerade";

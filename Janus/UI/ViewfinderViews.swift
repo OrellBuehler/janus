@@ -101,7 +101,7 @@ final class LevelOverlay: UIView {
 
 /// The seconds of the self-timer, large in the middle of the picture; a tap ends the wait.
 final class CountdownButton: UIButton {
-    static let side: CGFloat = 200
+    static let side: CGFloat = 240
 
     init() {
         super.init(frame: .zero)

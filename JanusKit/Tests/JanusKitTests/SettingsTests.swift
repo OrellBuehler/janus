@@ -128,7 +128,6 @@ struct AppSettingsTests {
 struct ViewfinderSettingsTests {
     @Test func rawValuesAreStable() {
         #expect(VolumeButtonAction.allCases.map(\.rawValue) == ["video", "photo"])
-        #expect(SelfTimer.allCases.map(\.rawValue) == [0, 3, 10])
     }
 
     @Test func roundTripsThroughJSON() throws {
@@ -147,7 +146,7 @@ struct ViewfinderSettingsTests {
             return try JSONDecoder().decode(AppSettings.self, from: data)
         }
         object["volumeButtons"] = "zoom"
-        object["selfTimer"] = 5
+        object["selfTimer"] = "soon"
         #expect(try decode().volumeButtons == .video)
         #expect(try decode().selfTimer == .off)
         for key in ["grid", "level", "volumeButtons", "selfTimer"] {
@@ -168,6 +167,81 @@ struct ViewfinderSettingsTests {
     @Test func underTheLayoutsTheyOnlyEndARecording() {
         #expect(VolumeButtonAction.video.captures(camerasRun: true, isChoosingLayout: true, isRecording: true))
         #expect(!VolumeButtonAction.photo.captures(camerasRun: true, isChoosingLayout: true, isRecording: true))
+    }
+}
+
+struct SelfTimerSettingTests {
+    private func stored(_ values: [String: Any]) throws -> AppSettings {
+        var object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings(grid: true))) as? [String: Any]
+        )
+        object.merge(values) { $1 }
+        return try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    @Test func theMenuHasThePresetsUntilAWaitOfOnesOwnIsChosen() {
+        var settings = AppSettings()
+        #expect(settings.selfTimerChoices.map(\.seconds) == [0, 3, 5, 10])
+        #expect(settings.selfTimerWheelStart.seconds == 15)
+        settings.selfTimer = .five
+        #expect(settings.customSelfTimer == nil)
+
+        settings.selfTimer = SelfTimer(seconds: 25)
+        #expect(settings.selfTimerChoices.map(\.seconds) == [0, 3, 5, 10, 25])
+        #expect(settings.selfTimerWheelStart.seconds == 25)
+    }
+
+    @Test func aWaitOfOnesOwnStaysWhileAnotherOneIsPickedAndAcrossLaunches() throws {
+        var settings = AppSettings()
+        settings.selfTimer = SelfTimer(seconds: 25)
+        settings.selfTimer = .three
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded == settings)
+        #expect(decoded.selfTimer == .three)
+        #expect(decoded.selfTimerChoices.map(\.seconds) == [0, 3, 5, 10, 25])
+    }
+
+    @Test func aPresetFromTheWheelLeavesTheWaitOfOnesOwn() {
+        var settings = AppSettings()
+        settings.selfTimer = SelfTimer(seconds: 25)
+        settings.selfTimer = SelfTimer(seconds: 10)
+        #expect(settings.selfTimer == .ten)
+        #expect(settings.customSelfTimer == SelfTimer(seconds: 25))
+    }
+
+    /// Earlier versions read the selected wait as a number and fall back to off for one they do not know.
+    @Test func theSecondsAreStoredAsANumber() throws {
+        var settings = AppSettings()
+        settings.selfTimer = SelfTimer(seconds: 25)
+        let object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any]
+        )
+        #expect(object["selfTimer"] as? Int == 25)
+        #expect(object["customSelfTimer"] as? Int == 25)
+    }
+
+    @Test(arguments: [(3, 3), (10, 10), (1, 1), (60, 60), (61, 60), (3600, 60), (0, 0), (-5, 0)])
+    func storedSecondsStayWithinTheWheel(stored seconds: Int, read: Int) throws {
+        #expect(try stored(["selfTimer": seconds]).selfTimer.seconds == read)
+    }
+
+    @Test func storedValuesThatAreNoWaitKeepTheOtherSettings() throws {
+        for value in ["soon", 2.5, true] as [Any] {
+            let settings = try stored(["selfTimer": value, "customSelfTimer": value])
+            #expect(settings == AppSettings(grid: true))
+        }
+    }
+
+    @Test func aPresetOrNothingIsNoWaitOfOnesOwn() throws {
+        for seconds in [0, 3, 5, 10, -1] {
+            #expect(try stored(["customSelfTimer": seconds]).customSelfTimer == nil)
+        }
+        #expect(try stored(["customSelfTimer": 90]).customSelfTimer == SelfTimer(seconds: 60))
+    }
+
+    @Test func aSelectedWaitAlwaysHasItsLine() throws {
+        let settings = try stored(["selfTimer": 40, "customSelfTimer": 25])
+        #expect(settings.customSelfTimer == SelfTimer(seconds: 40))
     }
 }
 

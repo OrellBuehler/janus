@@ -869,21 +869,26 @@ final class CaptureViewController: UIViewController {
 
     /// Off shows the timer alone, a set one its seconds in yellow.
     private func updateSelfTimerButton() {
-        let selected = SettingsStore.shared.settings.selfTimer
+        let settings = SettingsStore.shared.settings
+        let selected = settings.selfTimer
         func title(of timer: SelfTimer) -> String {
             timer == .off
                 ? L10n.tr("capture.selfTimer.off")
-                : L10n.format("capture.selfTimer.seconds", timer.rawValue)
+                : L10n.format("capture.selfTimer.seconds", timer.seconds)
         }
+        let waits = settings.selfTimerChoices.map { timer in
+            UIAction(title: title(of: timer), state: timer == selected ? .on : .off) { [weak self] _ in
+                self?.chooseSelfTimer(timer)
+            }
+        }
+        let custom = UIAction(title: L10n.tr("capture.selfTimer.custom")) { [weak self] _ in
+            self?.presentSelfTimerWheel()
+        }
+        custom.accessibilityIdentifier = "capture.selfTimer.custom"
+        // Only the waits carry the checkmark: the line that opens the wheel is never the choice itself.
         selfTimerButton.menu = UIMenu(
             title: L10n.tr("capture.selfTimer"),
-            options: .singleSelection,
-            children: SelfTimer.allCases.map { timer in
-                UIAction(title: title(of: timer), state: timer == selected ? .on : .off) { [weak self] _ in
-                    SettingsStore.shared.update { $0.selfTimer = timer }
-                    self?.updateSelfTimerButton()
-                }
-            }
+            children: [UIMenu(options: [.displayInline, .singleSelection], children: waits), custom]
         )
         let isOff = selected == .off
         selfTimerButton.configuration?.image = UIImage(
@@ -892,9 +897,25 @@ final class CaptureViewController: UIViewController {
         )
         selfTimerButton.configuration?.title = isOff ? nil : title(of: selected)
         selfTimerButton.configuration?.baseForegroundColor = isOff ? .white : .systemYellow
-        selfTimerButton.accessibilityValue = isOff
-            ? title(of: selected)
-            : L10n.format("capture.selfTimer.value", selected.rawValue)
+        selfTimerButton.accessibilityValue = isOff ? title(of: selected) : selected.spoken
+    }
+
+    private func chooseSelfTimer(_ timer: SelfTimer) {
+        SettingsStore.shared.update { $0.selfTimer = timer }
+        updateSelfTimerButton()
+    }
+
+    private func presentSelfTimerWheel() {
+        let start = SettingsStore.shared.settings.selfTimerWheelStart
+        let sheet = SelfTimerViewController(start: start) { [weak self] timer in
+            self?.chooseSelfTimer(timer)
+        }
+        let navigation = CoveringNavigationController(rootViewController: sheet)
+        navigation.sheetPresentationController?.detents = [.custom { min(300, $0.maximumDetentValue) }]
+        navigation.onCover = { [weak self] in self?.cover(true) }
+        navigation.onUncover = { [weak self] in self?.cover(false) }
+        cover(true)
+        present(navigation, animated: true)
     }
 
     @objc private func shutterPressed() {
@@ -927,6 +948,7 @@ final class CaptureViewController: UIViewController {
             }
         }
         run(step)
+        keepAwake()
         updateCaptureLabels()
     }
 
@@ -955,7 +977,13 @@ final class CaptureViewController: UIViewController {
         countdownTask?.cancel()
         countdownTask = nil
         countdownButton.isHidden = true
+        keepAwake()
         updateCaptureLabels()
+    }
+
+    /// Neither a recording nor a wait of the self-timer, both left untouched, may end because the screen locks.
+    private func keepAwake() {
+        UIApplication.shared.isIdleTimerDisabled = snapshot.isRecording || countdown.isRunning
     }
 
     @objc private func cancelCountdown() {
@@ -1188,8 +1216,7 @@ final class CaptureViewController: UIViewController {
             shutter.accessibilityValue = snapshot.isRecording ? "recording" : "idle"
             updateCaptureLabels()
             selfTimerButton.isHidden = snapshot.isRecording
-            // A recording nobody touches must not end because the screen locks.
-            UIApplication.shared.isIdleTimerDisabled = snapshot.isRecording
+            keepAwake()
             restartSleepTimer()
             settingsButton.isEnabled = !snapshot.isRecording
             libraryButton.isEnabled = !snapshot.isRecording

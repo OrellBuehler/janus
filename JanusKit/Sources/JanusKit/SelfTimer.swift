@@ -1,8 +1,33 @@
-/// How long a shot waits; the raw value is the seconds.
-public enum SelfTimer: Int, Codable, CaseIterable, Sendable {
-    case off = 0
-    case three = 3
-    case ten = 10
+/// How long a shot waits, in whole seconds; stored as that number.
+public struct SelfTimer: Hashable, Codable, Sendable {
+    /// Enough to join a group or to reach a phone on a tripod; two cameras that wait longer only heat it.
+    public static let longest = 60
+    public static let off = SelfTimer(seconds: 0)
+    public static let three = SelfTimer(seconds: 3)
+    public static let five = SelfTimer(seconds: 5)
+    public static let ten = SelfTimer(seconds: 10)
+    /// What is always on offer; any other length is one of the user's own.
+    public static let presets = [off, three, five, ten]
+
+    public let seconds: Int
+
+    /// Anything below nothing is off, anything above the longest wait is that.
+    public init(seconds: Int) {
+        self.seconds = min(max(seconds, 0), Self.longest)
+    }
+
+    public init(from decoder: Decoder) throws {
+        try self.init(seconds: decoder.singleValueContainer().decode(Int.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(seconds)
+    }
+
+    public var isPreset: Bool {
+        Self.presets.contains(self)
+    }
 }
 
 public enum Shot: Equatable, Sendable {
@@ -44,7 +69,7 @@ public struct Countdown: Equatable, Sendable {
         }
         guard timer != .off else { return Self.step(for: shot) }
         self.shot = shot
-        remaining = timer.rawValue
+        remaining = timer.seconds
         return .count(remaining)
     }
 

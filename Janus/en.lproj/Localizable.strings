@@ -236,6 +236,8 @@
 "capture.selfTimer.off" = "Off";
 "capture.selfTimer.seconds" = "%ld s";
 "capture.selfTimer.value" = "%ld seconds";
+"capture.selfTimer.value.one" = "1 second";
+"capture.selfTimer.custom" = "Custom…";
 "capture.selfTimer.cancel" = "Cancel self-timer";
 "capture.level" = "Level";
 "capture.level.level" = "Level";
