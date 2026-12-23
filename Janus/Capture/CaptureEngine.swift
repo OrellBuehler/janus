@@ -1709,7 +1709,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 return
             }
             let position = self.currentPosition(for: "photo")
-            let photo = UnsavedPhoto(folder: folder, position: position, frames: self.latest)
+            let photo = UnsavedPhoto(folder: folder, position: position, frames: self.currentPictures)
             self.pendingPhoto = photo
             self.unsaved.append(photo)
             self.photoWaits = true
@@ -1800,9 +1800,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         mode == .dual ? frames[.back] != nil && frames[.front] != nil : frames[driver] != nil
     }
 
+    /// The last pictures, without the back one that stands during a change of the lens: that is from before it.
+    private var currentPictures: [CameraPosition: CameraFrame] {
+        var pictures = latest
+        if isChangingLens {
+            pictures[driver] = nil
+        }
+        return pictures
+    }
+
     /// The video pictures a photo is made of: those of its press, or the last ones if there were none then.
     private func pictures(of photo: UnsavedPhoto) -> [CameraPosition: CameraFrame] {
-        hasEveryPicture(photo.frames) ? photo.frames : latest
+        hasEveryPicture(photo.frames) ? photo.frames : currentPictures
     }
 
     private func makeFallback(of photo: UnsavedPhoto) {
