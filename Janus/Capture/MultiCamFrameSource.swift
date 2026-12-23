@@ -91,8 +91,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// Session queue only: what earlier tries found out, and the format the session runs now.
     private var known = CapabilityCache.loadFormats() ?? KnownFormats()
     private var appliedKey: FormatKey?
-    /// Session queue only: a format tried on the running session was over budget, which the session reports as an
-    /// error of its own.
+    /// Session queue only: virtual cameras that could not be wired or set. Trying them again at every change of the
+    /// format would take the session apart each time.
+    private var unusable: Set<BackCamera> = []
+    /// Session queue only: a format tried on the running session was over the hardware budget, which the session
+    /// reports as an error of its own.
     private var wasOverBudget = false
     /// Frames of the old format can still arrive right after a switch on the running session: behind `stateLock`.
     private var settling: Settling?
@@ -566,7 +569,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         putOutTorch()
         session.beginConfiguration()
         defer { commit(session) }
-        detachPhotoOutputs(from: session, reason: nil)
+        detachPhotoOutputs(of: [.back], from: session, reason: nil)
         unwire(.back, from: session)
         sessionBack = back
         appliedKey = nil
@@ -752,6 +755,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             guard let device = captureDevice(camera, second: sessionSecond),
                   device.formats.indices.contains(descriptor.index)
             else { return false }
+            // Setting what a camera already runs can hold up its picture.
+            guard !runs(camera, as: pair, stabilized: stabilizing.contains(camera)) else { continue }
             do {
                 try device.lockForConfiguration()
             } catch {
@@ -795,6 +800,36 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         activeRate = pair.frameRate
         return true
+    }
+
+    /// Whether a camera already is as `set` would leave it, its zoom aside. A new input has no override of the frame
+    /// duration yet, so a camera that was just added never is.
+    private func runs(_ camera: CameraPosition, as pair: FormatPair, stabilized: Bool) -> Bool {
+        guard let descriptor = pair.format(for: camera),
+              let device = captureDevice(camera, second: sessionSecond),
+              device.formats.indices.contains(descriptor.index),
+              let input = inputs[camera], let output = outputs[camera], let settings = output.videoSettings
+        else { return false }
+        let duration = CMTime(value: 1, timescale: CMTimeScale(pair.frameRate))
+        let colorSpace: AVCaptureColorSpace = pair.range == .hlg ? .HLG_BT2020 : .sRGB
+        let pixelFormat = settings[kCVPixelBufferPixelFormatTypeKey as String] as? OSType
+        if let connection = videoConnections[camera], connection.isVideoStabilizationSupported,
+           connection.preferredVideoStabilizationMode != (stabilized ? .standard : .off)
+        {
+            return false
+        }
+        return device.activeFormat == device.formats[descriptor.index]
+            && input.videoMinFrameDurationOverride == duration
+            && device.activeVideoMinFrameDuration == duration
+            && device.activeVideoMaxFrameDuration == duration
+            && (device.activeColorSpace == colorSpace
+                || !device.activeFormat.supportedColorSpaces.contains(colorSpace))
+            && pixelFormat == PixelBuffers.pixelFormat(for: pair.range)
+    }
+
+    /// The cameras whose photo outputs a change to `pair` makes invalid: their sizes belong to the format.
+    private func changing(to pair: FormatPair, stabilizing: Set<CameraPosition>) -> [CameraPosition] {
+        CameraPosition.allCases.filter { !runs($0, as: pair, stabilized: stabilizing.contains($0)) }
     }
 
     private func hasStandardStabilization(
@@ -933,14 +968,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     // MARK: Photo outputs
 
-    /// One photo output per camera in use, wired by hand like the video outputs. All or none: a camera without
-    /// one would leave the photo half taken.
+    /// One photo output per camera in use, wired by hand like the video outputs: those that are missing. All or
+    /// none: a camera without one would leave the photo half taken.
     private func attachPhotoOutputs(to session: AVCaptureSession) {
-        guard photoOutputs.isEmpty, !videoPorts.isEmpty else { return }
+        let missing = videoPorts.filter { photoOutputs[$0.key] == nil }
+        guard !missing.isEmpty else { return }
         session.beginConfiguration()
-        var added: [CameraPosition: PhotoPath] = [:]
+        var added = photoOutputs
         var complete = true
-        for (camera, port) in videoPorts {
+        for (camera, port) in missing {
             let output = AVCapturePhotoOutput()
             guard session.canAddOutput(output) else {
                 complete = false
@@ -975,15 +1011,20 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         publishPhotoState()
     }
 
-    private func detachPhotoOutputs(from session: AVCaptureSession, reason: String?) {
-        guard !photoOutputs.isEmpty else { return }
+    private func detachPhotoOutputs(
+        of cameras: [CameraPosition] = CameraPosition.allCases,
+        from session: AVCaptureSession,
+        reason: String?
+    ) {
+        let cameras = cameras.filter { photoOutputs[$0] != nil }
+        guard !cameras.isEmpty else { return }
         session.beginConfiguration()
-        for path in photoOutputs.values {
+        for camera in cameras {
+            guard let path = photoOutputs.removeValue(forKey: camera) else { continue }
             session.removeConnection(path.connection)
             session.removeOutput(path.output)
         }
         session.commitConfiguration()
-        photoOutputs = [:]
         publishPhotoState()
         if let reason {
             Diagnostics.shared.log("photo", "photo outputs removed: \(reason)")
@@ -999,7 +1040,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// old value invalid.
     private func configurePhotoDimensions(limit: Int?) {
         for (camera, path) in photoOutputs {
-            if path.output.isZeroShutterLagSupported {
+            if path.output.isZeroShutterLagSupported, path.output.isZeroShutterLagEnabled {
                 path.output.isZeroShutterLagEnabled = false
             }
             guard let device = captureDevice(camera, second: sessionSecond) else { continue }
@@ -1367,6 +1408,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 let name = virtualDevices[candidates.camera].map(Self.shortName) ?? candidates.camera.name
                 let like = CameraOutput.covering(asked(of: candidates.camera, request))
                 let why = switch outcome(of: candidates.limited(to: like), request) {
+                case _ where unusable.contains(candidates.camera): "cannot run"
                 case .refuses: "has no such format within the budget"
                 case .takes: "gives less than one of its lenses alone"
                 case .untried: "was not taken"
@@ -1870,9 +1912,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     /// The back camera for this request as far as that is known, with the formats it is wanted for. Where one is yet
     /// to be tried, its first unknown format is what comes next.
-    private func choose(_ request: SourceRequest, without excluded: Set<BackCamera> = []) -> CameraCandidates {
+    private func choose(_ request: SourceRequest) -> CameraCandidates {
         let lens = request.lensCandidates
-        let virtual = request.virtual.filter { !excluded.contains($0.camera) }
+        let virtual = request.virtual.filter { !unusable.contains($0.camera) }
         guard !virtual.isEmpty else { return lens }
         let pick = CameraPick.pick(
             virtual: virtual.count,
@@ -2002,12 +2044,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let exchanges = sessionBack != camera
         appliedKey = nil
         session.beginConfiguration()
-        detachPhotoOutputs(from: session, reason: nil)
+        detachPhotoOutputs(of: changing(to: candidate.pair, stabilizing: asked), from: session, reason: nil)
         let isExchanged = !exchanges || exchangeBack(to: camera, format: candidate.pair.back, on: session)
         let isSet = isExchanged && set(candidate.pair, on: session, stabilizing: asked)
         if isSet {
             attachPhotoOutputs(to: session)
             configurePhotoDimensions(limit: request.photoPixelLimit)
+        } else {
+            detachPhotoOutputs(from: session, reason: nil)
         }
         commit(session)
         guard isExchanged else {
@@ -2021,7 +2065,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let pressure = pressureCost(of: session)
         logCost("try \(candidate.pair.range.rawValue) \(candidate.rung.label)", hardware: cost, pressure: pressure)
         let fits = (cost ?? 0) <= 1 && (pressure ?? 0) <= 1
-        wasOverBudget = !fits
+        // Too much system pressure ends in an interruption, not in an error.
+        wasOverBudget = (cost ?? 0) > 1
         guard isSet, fits, !photoOutputs.isEmpty, like == nil || stabilizedConnections == like else { return false }
         known[key] = FormatVerdict(
             usable: true,
@@ -2049,15 +2094,19 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         if appliedKey == key, !exchanges, devicesRun(candidate.pair) {
             return true
         }
+        // An error of the hardware budget can have stopped it by the time the cost is read.
+        let isRunning = session.isRunning
         appliedKey = nil
         session.beginConfiguration()
-        detachPhotoOutputs(from: session, reason: nil)
-        let isExchanged = !exchanges || exchangeBack(to: camera, format: candidate.pair.back, on: session)
         let stabilizing = verdict.stabilized ?? []
+        detachPhotoOutputs(of: changing(to: candidate.pair, stabilizing: stabilizing), from: session, reason: nil)
+        let isExchanged = !exchanges || exchangeBack(to: camera, format: candidate.pair.back, on: session)
         let formatSet = isExchanged && set(candidate.pair, on: session, stabilizing: stabilizing)
         if formatSet, verdict.photoOutputs {
             attachPhotoOutputs(to: session)
             configurePhotoDimensions(limit: verdict.photoPixelLimit)
+        } else {
+            detachPhotoOutputs(from: session, reason: nil)
         }
         commit(session)
         guard isExchanged else {
@@ -2070,7 +2119,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let cost = cost(of: session) ?? 0
         let pressure = pressureCost(of: session) ?? 0
         guard formatSet, cost <= 1, pressure <= 1, photoOutputs.isEmpty != verdict.photoOutputs else {
-            wasOverBudget = cost > 1 || pressure > 1
+            wasOverBudget = isRunning && cost > 1
             known[key] = nil
             Diagnostics.shared.log("format", "known \(candidate.rung.label) was refused, measuring again")
             return false
@@ -2157,6 +2206,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 self.outputQueue.async { completion(result) }
             }
             let chosen = self.choose(request)
+            // The lens runs only as a part of a virtual camera that takes no format: refused with the session as it is.
+            guard chosen.camera.isVirtual || request.lens == .wide
+                || self.canRun(request.lens, mode: request.mode, second: request.second)
+            else { return }
             if let session = self.buildSession(
                 mode: request.mode,
                 camera: request.singleCamera,
@@ -2187,9 +2240,8 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// The session for the request, stopped, with the back camera that is to run it: virtual cameras nothing is known
     /// about yet are measured for that. Session queue.
     private func stoppedSession(_ request: SourceRequest) -> (AVCaptureSession, CameraCandidates)? {
-        var excluded: Set<BackCamera> = []
         while true {
-            let chosen = choose(request, without: excluded)
+            let chosen = choose(request)
             let format = chosen.plan.first?.pair.back
             // What was just tried can have taken the session apart.
             var current = buildSession(
@@ -2214,8 +2266,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
             guard let session = current else {
                 guard chosen.camera.isVirtual else { return nil }
-                Diagnostics.shared.log("zoom", "\(chosen.camera.name) cannot run")
-                excluded.insert(chosen.camera)
+                leaveOut(chosen.camera)
                 continue
             }
             // With no virtual camera to choose there is nothing to find out before the formats are measured.
@@ -2225,9 +2276,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             if outcome(of: chosen, request) == .untried {
                 // A format it did not take at all leaves nothing to remember.
                 guard chosen.camera.isVirtual else { return (session, chosen) }
-                excluded.insert(chosen.camera)
+                leaveOut(chosen.camera)
             }
         }
+    }
+
+    private func leaveOut(_ camera: BackCamera) {
+        unusable.insert(camera)
+        Diagnostics.shared.log("zoom", "\(camera.name) cannot run")
     }
 
     /// The slow way: every candidate measured with the cameras stopped. Session queue.
