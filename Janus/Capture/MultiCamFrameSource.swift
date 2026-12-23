@@ -778,7 +778,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         guard let timed else { return }
         // A pause can start with the new lens.
         sessionQueue.asyncAfter(deadline: .now() + 0.5) {
-            let pause = self.stateLock.withLock { PicturePause.longest(self.backPictures, since: timed.asked) }
+            // Up to now, so that a pause that has not ended yet counts.
+            let pause = self.stateLock.withLock {
+                PicturePause.longest(self.backPictures + [CACurrentMediaTime()], since: timed.asked)
+            }
             let text = String(format: "%.2f s after the zoom, longest pause %.2f s", changed - timed.asked, pause)
             Diagnostics.shared.log("zoom", "\(camera): \(timed.from) to \(lens) \(text)")
         }
@@ -2439,7 +2442,7 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
             } else if camera == .front {
                 change?.sawFront(at: CACurrentMediaTime())
             }
-            if camera == .back, timedLenses < Self.mostTimedLenses {
+            if camera == .back {
                 backPictures.append(CACurrentMediaTime())
                 if backPictures.count > 90 {
                     backPictures.removeFirst()
