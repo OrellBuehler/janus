@@ -152,7 +152,12 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private(set) var exposures: [CameraPosition: CameraExposure] = [:]
     private var torchControl = TorchControl()
     private var isTorchAvailable = true
-    private(set) var zoom: [CameraPosition: Double] = [:]
+    private var shownZoom: [CameraPosition: Double] = [:]
+    /// The device zoom factors the cameras of the last request have for it.
+    var zoom: [CameraPosition: Double] {
+        Dictionary(uniqueKeysWithValues: shownZoom.map { camera, shown in (camera, shown / base(of: camera)) })
+    }
+
     /// The back lens of the last request.
     var lens: Lens {
         request?.lens ?? .wide
@@ -378,6 +383,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             running = usable(candidates, like: target.stabilized) ?? target
         }
         self.request = request
+        shownZoom = request.zoom
         active = running.candidate
         stabilized = running.stabilized
         baseRate = running.candidate.pair.frameRate
@@ -410,13 +416,13 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     func setZoom(_ factors: [CameraPosition: Double], ramps _: Bool) {
-        queue.async { self.zoom = factors }
+        queue.async { self.shownZoom = factors }
     }
 
-    /// What the pattern of a camera is magnified by: its lens and the device zoom on top.
-    private func magnification(of camera: CameraPosition, request: SourceRequest) -> Double {
-        let lens: Lens? = camera == .back ? request.lens : request.second.lens
-        return (lens.flatMap { Self.lensFactors[$0] } ?? 1) * (zoom[camera] ?? 1)
+    /// What a camera of the last request shows at a device zoom of 1.
+    private func base(of camera: CameraPosition) -> Double {
+        let lens = camera == .back ? request?.lens : request?.second.lens
+        return lens.flatMap { Self.lensFactors[$0] } ?? 1
     }
 
     func setTorch(_ isOn: Bool) {
@@ -522,7 +528,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 frame: frame,
                 second: request.second,
                 gain: pow(2, bias),
-                zoom: magnification(of: camera, request: request)
+                // A camera cannot show more than its lens does.
+                zoom: max(shownZoom[camera] ?? base(of: camera), base(of: camera))
             )
             deliver(CameraFrame(camera: camera, buffer: buffer, time: time), to: sink)
         }

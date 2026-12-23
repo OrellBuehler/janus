@@ -1,3 +1,5 @@
+import Foundation
+
 /// A lens on the back; the front camera counts as `wide`.
 public enum Lens: String, Codable, CaseIterable, Sendable {
     case ultraWide
@@ -190,6 +192,30 @@ public struct ZoomControl: Hashable, Sendable {
         let zoom = ZoomPolicy.zoom(factor, info: info, maySwitch: maySwitch)
         factors[info.camera] = zoom.factor
         return zoom
+    }
+}
+
+/// How the zoom crosses from one back camera to another: the old one goes as far towards the wanted factor as it can,
+/// the new one starts there, or as close as it can, and goes on. Factors as shown.
+public struct ZoomHandover: Hashable, Sendable {
+    /// Where the old camera goes while it still delivers.
+    public var leave: Double
+    /// Where the new one starts, so that its first picture shows what the last one did.
+    public var arrive: Double
+
+    public init(from current: Double, to wanted: Double, old: ClosedRange<Double>, new: ClosedRange<Double>) {
+        leave = wanted.clamped(min(old.lowerBound, current), max(old.upperBound, current))
+        arrive = leave.clamped(new.lowerBound, new.upperBound)
+    }
+}
+
+public enum ZoomRamp {
+    /// The powers of two a second, as a camera takes it, to get from one zoom to another in `duration`; nil where
+    /// there is nothing to do.
+    public static func rate(from: Double, to: Double, over duration: Double) -> Double? {
+        let steps = abs(log2(to / from))
+        guard steps > 0.01, duration > 0 else { return nil }
+        return steps / duration
     }
 }
 

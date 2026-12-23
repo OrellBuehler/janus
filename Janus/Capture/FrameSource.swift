@@ -93,6 +93,8 @@ struct SourceRequest {
     var stabilization = false
     /// Two cameras too far apart run without it at the frame rates it was found for.
     var unpairable = UnpairableCameras()
+    /// The zoom of each picture as it is shown, for the cameras of this request.
+    var zoom: [CameraPosition: Double] = [:]
 
     func stabilizes(_ candidate: Candidate) -> Bool {
         stabilization && !(mode == .dual && unpairable.includes(second, lens: lens, at: candidate.rung.frameRate))
@@ -139,8 +141,8 @@ protocol FrameSource: AnyObject, Sendable {
     func capFrameRate(_ rate: Int?)
     /// Brightness, focus and metering of each camera, on the running session. Kept across format changes.
     func setExposures(_ exposures: [CameraPosition: CameraExposure])
-    /// The device zoom factor of each camera, on the running session, gliding there when `ramps`. Kept across format
-    /// changes.
+    /// The zoom of each picture as it is shown, relative to the wide lens, on the running session, gliding there when
+    /// `ramps`. Kept across format changes.
     func setZoom(_ factors: [CameraPosition: Double], ramps: Bool)
     /// The light of the back camera. Kept across format changes, gone with `stop`; how it stands comes back as an
     /// event.

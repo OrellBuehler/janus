@@ -543,9 +543,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func applyZoom(ramps: Bool = false) {
+        source.setZoom(shownZoom(), ramps: ramps)
+    }
+
+    /// What each picture shows relative to the wide lens. One camera shown twice is not zoomed, its picture is cropped.
+    private func shownZoom() -> [CameraPosition: Double] {
         let control = zoomControl
-        let factors = zoomInfos.mapValues { control.zoom(for: $0, maySwitch: false).deviceFactor }
-        source.setZoom(factors, ramps: ramps)
+        return zoomInfos.mapValues { $0.isShownTwice ? 1 : control.zoom(for: $0, maySwitch: false).factor }
     }
 
     private func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {
@@ -672,7 +676,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         } else {
             nil
         }
-        let request = SourceRequest(
+        var request = SourceRequest(
             mode: captureMode,
             singleCamera: camera,
             second: second,
@@ -718,7 +722,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
             normalizeZoom()
         }
-        applyZoom()
+        request.zoom = shownZoom()
+        // With another lens the source zooms from one camera to the other, which `request` tells it where to.
+        if !changesLens {
+            applyZoom()
+        }
         let previousLens = runningLens
         runningLens = lens
         if isChangingLens, !changesLens {

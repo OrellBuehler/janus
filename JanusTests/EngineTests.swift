@@ -1915,6 +1915,22 @@ final class EngineTests: XCTestCase {
         XCTAssertGreaterThan(engine.queue.sync { engine.latest[.back]?.time.seconds ?? 0 }, still.seconds)
     }
 
+    func testAZoomMadeWhileTheLensChangesIsKept() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.setZoom(0.7, of: .back, settles: false)
+        engine.queue.sync {}
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { _ in
+            engine.queue.sync { source.inner.lens == .ultraWide && source.zoom[.back] == 1.4 }
+        })
+    }
+
     func testARecordingKeepsItsLensAndZoomsIt() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, _) = try makeEngine {
