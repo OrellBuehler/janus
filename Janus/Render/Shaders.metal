@@ -20,6 +20,7 @@ struct PaneUniforms {
     float turns;
     float feather;
     ColorUniforms target;
+    float opacity;
 };
 
 struct BlitUniforms {
@@ -81,21 +82,48 @@ static float paneAlpha(PaneVertex in, constant PaneUniforms &uniforms) {
     return saturate(0.5 - distance);
 }
 
+/// The colour of a luma and a chroma sample as they come from the planes.
+static float3 rgb(float luma, float2 chroma, ColorUniforms color) {
+    float y = (luma - color.lumaOffset) / color.lumaScale;
+    float2 c = (chroma - color.chromaOffset) / color.chromaScale;
+    float kg = 1.0 - color.kr - color.kb;
+    float r = y + 2.0 * (1.0 - color.kr) * c.y;
+    float b = y + 2.0 * (1.0 - color.kb) * c.x;
+    float g = (y - color.kr * r - color.kb * b) / kg;
+    return saturate(float3(r, g, b));
+}
+
 fragment float4 paneFragment(PaneVertex in [[stage_in]],
                              constant PaneUniforms &uniforms [[buffer(0)]],
                              texture2d<float> luma [[texture(0)]],
                              texture2d<float> chroma [[texture(1)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    ColorUniforms color = uniforms.color;
-    float y = (luma.sample(s, in.uv).r - color.lumaOffset) / color.lumaScale;
-    float2 c = (chroma.sample(s, in.uv).rg - color.chromaOffset) / color.chromaScale;
-    float kg = 1.0 - color.kr - color.kb;
-    float r = y + 2.0 * (1.0 - color.kr) * c.y;
-    float b = y + 2.0 * (1.0 - color.kb) * c.x;
-    float g = (y - color.kr * r - color.kb * b) / kg;
+    float3 color = rgb(luma.sample(s, in.uv).r, chroma.sample(s, in.uv).rg, uniforms.color);
+    return float4(color, paneAlpha(in, uniforms) * uniforms.opacity);
+}
 
-    float alpha = paneAlpha(in, uniforms);
-    return float4(saturate(float3(r, g, b)), alpha);
+/// A picture that is smaller than its pane: itself where it is, around it its mirrored edge, blurred and darker.
+fragment float4 paneSurroundFragment(PaneVertex in [[stage_in]],
+                                     constant PaneUniforms &uniforms [[buffer(0)]],
+                                     texture2d<float> luma [[texture(0)]],
+                                     texture2d<float> chroma [[texture(1)]],
+                                     texture2d<float> surround [[texture(2)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    constexpr sampler mirrored(filter::linear, address::mirrored_repeat);
+    float3 color;
+    if (all(in.uv >= 0.0) && all(in.uv <= 1.0)) {
+        color = rgb(luma.sample(s, in.uv).r, chroma.sample(s, in.uv).rg, uniforms.color);
+    } else {
+        // The neighbours smooth the steps of the small copy.
+        float2 step = 0.75 / float2(surround.get_width(), surround.get_height());
+        color = surround.sample(mirrored, in.uv).rgb * 2.0;
+        color += surround.sample(mirrored, in.uv + step).rgb;
+        color += surround.sample(mirrored, in.uv - step).rgb;
+        color += surround.sample(mirrored, in.uv + float2(step.x, -step.y)).rgb;
+        color += surround.sample(mirrored, in.uv - float2(step.x, -step.y)).rgb;
+        color /= 6.0;
+    }
+    return float4(color, paneAlpha(in, uniforms) * uniforms.opacity);
 }
 
 vertex BlitVertex blitVertex(uint vertexID [[vertex_id]], constant BlitUniforms &uniforms [[buffer(0)]]) {
@@ -109,6 +137,23 @@ vertex BlitVertex blitVertex(uint vertexID [[vertex_id]], constant BlitUniforms 
 fragment float4 blitFragment(BlitVertex in [[stage_in]], texture2d<float> canvas [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     return float4(canvas.sample(s, in.uv).rgb, 1.0);
+}
+
+/// One texel of the small copy of a picture: samples spread over what it covers, darkened.
+fragment float4 surroundFragment(BlitVertex in [[stage_in]],
+                                 constant ColorUniforms &color [[buffer(0)]],
+                                 texture2d<float> luma [[texture(0)]],
+                                 texture2d<float> chroma [[texture(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 step = fwidth(in.uv) / 4.0;
+    float y = 0.0;
+    float2 c = float2(0.0);
+    for (int i = 0; i < 16; i++) {
+        float2 uv = in.uv + (float2(float(i % 4), float(i / 4)) - 1.5) * step;
+        y += luma.sample(s, uv).r;
+        c += chroma.sample(s, uv).rg;
+    }
+    return float4(rgb(y / 16.0, c / 16.0, color) * 0.65, 1.0);
 }
 
 // A recorded frame is composed straight into the planes of the output: blending is linear, so blending luma and
