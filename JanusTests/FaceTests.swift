@@ -327,7 +327,8 @@ final class FaceTests: XCTestCase {
         XCTAssertNotNil(rig.engine.faceAim)
         rig.engine.setZoom(0.5, of: .back, settles: true)
         XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
-        XCTAssertNil(rig.engine.faceAim)
+        // The picture of the lens before stands until the first new one, and its face with it.
+        XCTAssertNotNil(rig.engine.faceAim)
         rig.step()
         XCTAssertNil(rig.engine.faceAim)
         rig.step(30)
