@@ -231,6 +231,7 @@ figcaption { font-size: 13px; color: var(--muted); text-align: center; }
 .scene.person .mouth { position: absolute; left: 50%; top: 66%; width: 30%; height: 7%; transform: translateX(-50%); border-radius: 99px; background: #ffd9c7; }
 .scene.back.person .mouth { background: #cfe0ff; }
 .talking .scene.person .mouth { height: 20%; animation: talk .22s ease-in-out infinite alternate; }
+.paused .scene.person .mouth { animation: none; }
 .scene.person .say { position: absolute; left: 50%; top: 18%; width: 74%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 50%; border: 2px solid transparent; border-left-color: #fff; border-right-color: #fff; opacity: 0; }
 .talking .scene.person .say { opacity: .9; }
 @keyframes talk { from { height: 7%; } to { height: 24%; } }

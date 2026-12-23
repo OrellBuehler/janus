@@ -46,7 +46,7 @@
 
   <div class="stage" id="layouts" data-pause>
     <div class="phone">
-      <div class="screen" id="screen" role="application" aria-label="Interactive layout demo">
+      <div class="screen" id="screen" role="group" aria-label="Interactive layout demo">
         <div class="feed" id="feed-back" data-cam="back"></div>
         <div class="feed" id="feed-front" data-cam="front"></div>
         <div class="divider" id="divider"><span></span></div>
@@ -57,9 +57,9 @@
     </div>
     <div class="panel">
       <div class="seg" role="group" aria-label="Layout">
-        <button type="button" data-preset="pip" class="on">Picture in picture</button>
-        <button type="button" data-preset="sideBySide">Side by side</button>
-        <button type="button" data-preset="topBottom">Top and bottom</button>
+        <button type="button" data-preset="pip" class="on" aria-pressed="true">Picture in picture</button>
+        <button type="button" data-preset="sideBySide" aria-pressed="false">Side by side</button>
+        <button type="button" data-preset="topBottom" aria-pressed="false">Top and bottom</button>
       </div>
       <button type="button" class="swap" id="swap">Swap cameras</button>
       <div class="code">
@@ -302,12 +302,12 @@ Every change is written down with its time.</pre>
       <h3>Same take, new frame</h3>
       <p>Export two separate files as one video whenever you like, with the layout from filming or another one. The editor shows the result first, and in picture in picture you drag the small picture where you want it. The originals stay untouched.</p>
       <div class="seg small" role="group" aria-label="Main camera for the export">
-        <button type="button" data-primary="back" class="on">Back as main</button>
-        <button type="button" data-primary="front">Front as main</button>
+        <button type="button" data-primary="back" class="on" aria-pressed="true">Back as main</button>
+        <button type="button" data-primary="front" aria-pressed="false">Front as main</button>
       </div>
     </div>
     <div class="minis" id="minis">
-      <figure><div class="mini" data-preset="pip"></div><figcaption>As recorded</figcaption></figure>
+      <figure><div class="mini" data-preset="pip" data-fixed="back"></div><figcaption>As recorded</figcaption></figure>
       <figure><div class="mini" data-preset="sideBySide"></div><figcaption>Side by side</figcaption></figure>
       <figure><div class="mini" data-preset="topBottom"></div><figcaption>Top and bottom</figcaption></figure>
     </div>

@@ -3,9 +3,10 @@
     back: '<div class="scene back"><i class="sun"></i><i class="far"></i><i class="near"></i><i class="lake"></i></div>',
     front: '<div class="scene front"><i class="head"></i><i class="body"></i></div>'
   };
-  var MARGIN = 0.04;
+  var MARGIN = 0.04, ATTACH = 0.06;
   var other = function (cam) { return cam === 'back' ? 'front' : 'back'; };
   var clamp = function (v, lo, hi) { return Math.min(hi, Math.max(lo, v)); };
+  var all = function (selector) { return Array.prototype.slice.call(document.querySelectorAll(selector)); };
   var round = function (v) { return Math.round(v * 1000) / 1000; };
 
   function frames(state) {
@@ -44,6 +45,7 @@
   feeds.back.innerHTML = SCENES.back;
   feeds.front.innerHTML = SCENES.front;
 
+  var presetButtons = all('.panel .seg button');
   var state = { preset: 'pip', primary: 'back', pip: { x: 0.62, y: 0.5, w: 0.34 }, split: 0.5 };
   var recording = null;
   var events = [];
@@ -61,9 +63,7 @@
     divider.className = 'divider' + (state.preset === 'sideBySide' ? ' v' : state.preset === 'topBottom' ? ' h' : '');
     divider.style.left = state.preset === 'sideBySide' ? state.split * 100 + '%' : '';
     divider.style.top = state.preset === 'topBottom' ? state.split * 100 + '%' : '';
-    document.querySelectorAll('.panel .seg button').forEach(function (b) {
-      b.classList.toggle('on', b.dataset.preset === state.preset);
-    });
+    choose(presetButtons, presetButtons.filter(function (b) { return b.dataset.preset === state.preset; })[0]);
     var d = describe(state);
     var cls = function (cam) { return cam === 'back' ? 'b' : 'f'; };
     stateBox.innerHTML =
@@ -78,7 +78,12 @@
     var d = describe(state);
     var time = ((performance.now() - recording.start) / 1000).toFixed(2);
     events.push('<span class="k">' + time + 's</span>  ' + d.preset + ' · ' + d.second + ' <span class="' + (d.second === 'back' ? 'b' : 'f') + '">' + d.small + '</span>');
-    eventsBox.innerHTML = events.slice(-5).join('\n');
+    log(events.slice(-5).join('\n'));
+  }
+
+  function log(html) {
+    eventsBox.innerHTML = html;
+    eventsBox.scrollTop = eventsBox.scrollHeight;
   }
 
   function setRecording(on) {
@@ -95,7 +100,7 @@
       clearInterval(recording.tick);
       var count = events.length;
       recording = null;
-      eventsBox.innerHTML += '\n<span class="k">stopped · ' + count + ' layout event' + (count === 1 ? '' : 's') + ' saved</span>';
+      log(eventsBox.innerHTML + '\n<span class="k">stopped · ' + count + ' layout event' + (count === 1 ? '' : 's') + ' saved</span>');
     }
     timer.hidden = !on;
     shutter.classList.toggle('on', on);
@@ -112,13 +117,28 @@
   shutter.addEventListener('click', function () { setRecording(!recording); });
   shutter.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
   document.getElementById('swap').addEventListener('click', swap);
-  document.querySelectorAll('.panel .seg button').forEach(function (b) {
+  presetButtons.forEach(function (b) {
     b.addEventListener('click', function () {
       state.preset = b.dataset.preset;
       state.split = 0.5;
       commit();
     });
   });
+
+  // As in the app, the small picture stays where it is dropped and only attaches to a margin it is near.
+  // The margins start below the badge and above the shutter.
+  function attach(value, size, low, high, reach) {
+    if (value <= low + reach) { return low; }
+    if (value >= high - size - reach) { return high - size; }
+    return value;
+  }
+  function snapPiP() {
+    var badge = document.getElementById('badge'), across = 9 / 16;
+    var top = (badge.offsetTop + badge.offsetHeight) / screen.clientHeight;
+    var bottom = shutter.offsetTop / screen.clientHeight;
+    state.pip.x = attach(state.pip.x, state.pip.w, MARGIN, 1 - MARGIN, ATTACH);
+    state.pip.y = attach(state.pip.y, state.pip.w, top + MARGIN * across, bottom - MARGIN * across, ATTACH * across);
+  }
 
   var drag = null, lastTap = 0;
   function point(e) {
@@ -148,8 +168,8 @@
     if (!drag.kind || !drag.moved) { return; }
     screen.classList.add('dragging');
     if (drag.kind === 'pip') {
-      state.pip.x = clamp(p.x - drag.dx, MARGIN, 1 - MARGIN - state.pip.w);
-      state.pip.y = clamp(p.y - drag.dy, MARGIN, 1 - MARGIN - state.pip.w);
+      state.pip.x = clamp(p.x - drag.dx, 0, 1 - state.pip.w);
+      state.pip.y = clamp(p.y - drag.dy, 0, 1 - state.pip.w);
     } else {
       state.split = clamp(state.preset === 'sideBySide' ? p.x : p.y, 0.3, 0.7);
     }
@@ -160,9 +180,7 @@
     var wasDrag = drag.moved && drag.kind;
     screen.classList.remove('dragging');
     if (wasDrag && drag.kind === 'pip') {
-      var cx = state.pip.x + state.pip.w / 2, cy = state.pip.y + state.pip.w / 2;
-      state.pip.x = cx < 0.5 ? MARGIN : 1 - MARGIN - state.pip.w;
-      state.pip.y = cy < 0.5 ? MARGIN + 0.06 : 1 - MARGIN - state.pip.w - 0.12;
+      snapPiP();
       commit();
     } else if (wasDrag) {
       if (Math.abs(state.split - 0.5) < 0.04) { state.split = 0.5; }
@@ -175,6 +193,7 @@
   }
   screen.addEventListener('pointerup', release);
   screen.addEventListener('pointercancel', release);
+  snapPiP();
   render();
 
   // ---- recomposition minis ----
@@ -184,18 +203,20 @@
       if (!mini.firstChild) {
         mini.innerHTML = '<div class="feed" data-cam="back">' + SCENES.back + '</div><div class="feed" data-cam="front">' + SCENES.front + '</div>';
       }
-      var s = { preset: mini.dataset.preset, primary: miniPrimary, pip: { x: 0.58, y: 0.58, w: 0.36 }, split: 0.5 };
+      var primary = mini.dataset.fixed || miniPrimary;
+      var s = { preset: mini.dataset.preset, primary: primary, pip: { x: 0.58, y: 0.58, w: 0.36 }, split: 0.5 };
       var f = frames(s);
       mini.querySelectorAll('.feed').forEach(function (feed) {
         var cam = feed.dataset.cam;
-        place(feed, f[cam], s.preset === 'pip' && cam !== miniPrimary);
+        place(feed, f[cam], s.preset === 'pip' && cam !== primary);
       });
     });
   }
-  document.querySelectorAll('.recompose .seg button').forEach(function (b) {
+  var primaryButtons = all('.recompose .seg button');
+  primaryButtons.forEach(function (b) {
     b.addEventListener('click', function () {
       miniPrimary = b.dataset.primary;
-      document.querySelectorAll('.recompose .seg button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      choose(primaryButtons, b);
       renderMinis();
     });
   });
@@ -203,7 +224,6 @@
 
   // ---- feature examples ----
   var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var all = function (selector) { return Array.prototype.slice.call(document.querySelectorAll(selector)); };
 
   function watch(element, change) {
     if (!('IntersectionObserver' in window)) { return false; }
@@ -228,6 +248,7 @@
     }
     function run() {
       button.textContent = playing ? 'Pause the example' : 'Play the example';
+      element.classList.toggle('paused', !playing);
       if (playing && visible && !request) {
         last = null;
         request = requestAnimationFrame(tick);
