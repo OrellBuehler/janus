@@ -1928,11 +1928,13 @@ final class EngineTests: XCTestCase {
         engine.queue.sync {}
         engine.setZoom(0.5, of: .back, settles: true)
         XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertNotNil(engine.queue.sync { engine.drawnZoom })
         engine.capturePhoto()
         XCTAssertTrue(engine.queue.sync { engine.photoPending && engine.latest[.back] != nil })
         engine.startRecording()
         XCTAssertTrue(wait(engine) { $0.isRecording })
         XCTAssertTrue(engine.queue.sync { engine.photoPending && engine.latest[.back] == nil })
+        XCTAssertTrue(engine.queue.sync { engine.drawnZoom == nil && !engine.isDrawing })
 
         source.setSilent([])
         // Composing the photo in software takes a while on a busy machine.
@@ -1956,6 +1958,61 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in
             engine.queue.sync { source.inner.lens == .ultraWide && source.zoom[.back] == 1.4 }
         })
+    }
+
+    /// An engine whose back camera takes `gap` seconds to come back with another lens.
+    private func makeExchangingEngine(gap: TimeInterval) throws -> CaptureEngine {
+        let (engine, _) = try makeEngine { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(engine.source.syntheticCameras)
+        waitForPictures(engine, source, after: 0.2)
+        engine.queue.sync { source.exchangeGap = gap }
+        return engine
+    }
+
+    private func waitForDrawnZoom(_ engine: CaptureEngine, _ condition: (Double) -> Bool) -> Bool {
+        wait(engine) { _ in engine.queue.sync { engine.drawnZoom }.map(condition) == true }
+    }
+
+    private func waitForTheEndOfTheDrawing(_ engine: CaptureEngine) -> Bool {
+        wait(engine) { _ in engine.queue.sync { engine.drawnZoom == nil && !engine.isDrawing } }
+    }
+
+    func testTheZoomIsDrawnOnWhileTheBackCameraIsExchanged() throws {
+        // Long enough for a busy machine to see the drawing arrive before the camera does.
+        let engine = try makeExchangingEngine(gap: 3)
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(waitForDrawnZoom(engine) { abs($0 - 5) < 0.01 })
+        // The drawing got there alone: the old camera is gone and the new one not there yet.
+        XCTAssertEqual(mainLens(engine), .wide)
+        XCTAssertTrue(waitForTheEndOfTheDrawing(engine))
+        XCTAssertEqual(mainLens(engine), .telephoto)
+    }
+
+    func testAnotherTapGoesOnFromTheZoomThatIsDrawn() throws {
+        let engine = try makeExchangingEngine(gap: 2)
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(waitForDrawnZoom(engine) { $0 > 3 })
+        let before = engine.queue.sync { () -> Double in
+            let drawn = engine.drawnZoom ?? 0
+            engine.setZoom(0.5, of: .back, settles: true)
+            return drawn
+        }
+        let after = engine.queue.sync { engine.drawnZoom ?? 0 }
+        XCTAssertGreaterThan(after, 1)
+        XCTAssertLessThanOrEqual(after, before)
+        XCTAssertTrue(waitForDrawnZoom(engine) { abs($0 - 0.5) < 0.01 })
+        XCTAssertTrue(waitForTheEndOfTheDrawing(engine))
+        XCTAssertEqual(mainLens(engine), .ultraWide)
+    }
+
+    func testLeavingTheAppDuringALensChangeEndsTheDrawing() throws {
+        let engine = try makeExchangingEngine(gap: 2)
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(waitForDrawnZoom(engine) { $0 > 1 })
+        engine.suspend()
+        XCTAssertTrue(engine.queue.sync { engine.drawnZoom == nil && !engine.isDrawing })
     }
 
     func testARecordingKeepsItsLensAndZoomsIt() throws {

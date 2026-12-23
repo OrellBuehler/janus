@@ -364,33 +364,7 @@ struct ZoomExposureTests {
     }
 }
 
-struct ZoomHandoverTests {
-    private let wide = 1.0 ... 100.0
-    private let ultraWide = 0.5 ... 50.0
-    private let telephoto = 5.0 ... 500.0
-
-    @Test func theOldCameraGoesToTheWantedZoomAndTheNewOneTakesOver() {
-        let handover = ZoomHandover(from: 2, to: 5, old: wide, new: telephoto)
-        #expect(handover == ZoomHandover(from: 5, to: 5, old: wide, new: telephoto))
-        #expect(handover.leave == 5)
-        #expect(handover.arrive == 5)
-    }
-
-    @Test func aLensThatCannotGoWiderStaysAndTheNewOneStartsThere() {
-        let back = ZoomHandover(from: 5, to: 1, old: telephoto, new: wide)
-        #expect(back.leave == 5)
-        #expect(back.arrive == 5)
-        let toUltraWide = ZoomHandover(from: 1, to: 0.5, old: wide, new: ultraWide)
-        #expect(toUltraWide.leave == 1)
-        #expect(toUltraWide.arrive == 1)
-    }
-
-    @Test func aLensThatCannotGoThatCloseIsMetAtItsOwnStart() {
-        let handover = ZoomHandover(from: 1, to: 5, old: 1 ... 3, new: telephoto)
-        #expect(handover.leave == 3)
-        #expect(handover.arrive == 5)
-    }
-
+struct ZoomRampTests {
     @Test func theRampTakesTheSameTimeHoweverFarItGoes() throws {
         #expect(ZoomRamp.rate(from: 1, to: 4, over: 0.5) == 4)
         #expect(ZoomRamp.rate(from: 4, to: 1, over: 0.5) == 4)

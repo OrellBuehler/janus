@@ -65,6 +65,12 @@ private struct CameraSet: Equatable {
     var single: CameraPosition?
 }
 
+/// The picture that stood for the camera that left, and its section if that followed a face.
+private struct LeftPicture {
+    let frame: CameraFrame
+    let section: Pane?
+}
+
 /// Owns the pipeline: frames in, composited preview out, recorders in between. Everything except the few
 /// lock-protected values (layout, exposure, preview layer, snapshot) is confined to `queue`.
 final class CaptureEngine: FrameSink, @unchecked Sendable {
@@ -134,6 +140,17 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var isChangingLens = false
     /// When the last picture of the driving camera came during such a change.
     private var driverSeen: CFTimeInterval = 0
+    /// What the preview draws over such a change; none where the source said nothing of it.
+    private var glide: LensGlide?
+    /// Redraws the preview while that moves and no camera delivers.
+    private var glideTimer: DispatchSourceTimer?
+    /// The last picture of the camera that left, under the new one while that fades in.
+    private var leftPicture: LeftPicture?
+    private var newCameraDue = false
+    /// Another exchange follows the running one: the pictures in between are passed over.
+    private var passesOver = false
+    /// How long after their capture the pictures of the leaving camera arrived.
+    private var backLatency = 0.0
     /// The source was stopped, or has yet to run: what it showed before is old.
     private var camerasStopped = true
     /// The session runs the lighter preview format, not the one in `active`.
@@ -230,6 +247,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     deinit {
+        glideTimer?.cancel()
         if let settingsObserver {
             NotificationCenter.default.removeObserver(settingsObserver)
         }
@@ -508,6 +526,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         // A tapped place moves with the picture around it.
         updateExposure { $0.zoomed(slot, by: ratio) }
         queue.async {
+            // The drawn zoom turns to the new factor at once, also while no camera delivers.
+            if self.glide != nil {
+                self.redraw()
+            }
             if settles, slot == .back, self.settleLens() { return }
             self.applyZoom(ramps: ramps)
         }
@@ -768,7 +790,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         } else if needsOtherBack {
             // Another back camera leaves the front one as it was.
             changesLens = !camerasStopped && active != nil
-            if !changesLens {
+            if changesLens {
+                passOverNewCamera()
+            } else {
                 forgetBackFaces()
             }
             updateExposure { control in
@@ -778,6 +802,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             source.setExposures(exposure.cameras(shownTwice: shownTwice != nil))
             normalizeZoom()
+        } else if isChangingLens {
+            // The new camera of a change on its way has yet to deliver: the change goes on.
+            changesLens = !camerasStopped && active != nil
         }
         request.zoom = shownZoom()
         // With another lens the source zooms from one camera to the other, which `request` tells it where to.
@@ -944,11 +971,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
-    /// Ends a change of the lens, also one that got no picture: the back picture that stood in for the new lens, and
-    /// its face, are from the one before. The new picture can still be held back for its pair.
+    /// Ends a change of the lens, also one that got no picture, and what is drawn over it.
     private func endLensChange() {
+        endGlide()
         guard isChangingLens else { return }
+        lensChanged()
+    }
+
+    /// The back picture that stood in for the new lens, and its face, are from the one before. The new picture can
+    /// still be held back for its pair.
+    private func lensChanged() {
         isChangingLens = false
+        passesOver = false
         latest[driver] = nil
         forgetBackFaces()
     }
@@ -1028,12 +1062,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     func receive(_ frame: CameraFrame) {
         if isChangingLens {
-            // The first back picture after the change ends it.
+            // The first back picture after the change ends it; what is drawn goes on until it has faded in.
             guard !isConfiguring, frame.camera == driver else {
                 keepMoving(frame)
                 return
             }
-            endLensChange()
+            keepLeftPicture()
+            lensChanged()
         }
         guard !isConfiguring, active != nil else { return }
         let time = frame.time.seconds
@@ -1077,13 +1112,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// one is quiet.
     private func keepMoving(_ frame: CameraFrame) {
         guard !isSuspended, active != nil else { return }
-        latest[frame.camera] = frame
         let now = CACurrentMediaTime()
         if frame.camera == driver {
+            if passesOver { return }
+            if newCameraDue {
+                keepLeftPicture()
+            } else if leftPicture == nil {
+                backLatency = min(max(source.now.seconds - frame.time.seconds, 0), 0.3)
+            }
             driverSeen = now
-        } else if now - driverSeen < 2.5 / Double(cappedRate ?? runningRate) {
-            return
         }
+        latest[frame.camera] = frame
+        if frame.camera != driver, now - driverSeen < 2.5 / Double(cappedRate ?? runningRate) { return }
         guard latest[driver] != nil else { return }
         render(at: frame.time, together: false, isNewest: true)
     }
@@ -1216,6 +1256,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if let loss = soundWatch?.meetExternalMicrophone() {
                 shareSound(loss)
             }
+        case let .lensLeaving(leaving):
+            lensLeaving(leaving)
+        case .lensArrived:
+            newCameraDue = true
         }
     }
 
@@ -1296,16 +1340,154 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         delays = ArrivalDelays()
     }
 
+    // MARK: Lens glide
+
+    /// The zoom drawn over the preview during a change of the lens, as shown. Tests read it and `isDrawing` through the
+    /// queue.
+    var drawnZoom: Double? {
+        glide.map { $0.zoom(at: glideTime) }
+    }
+
+    var isDrawing: Bool {
+        glideTimer != nil
+    }
+
+    /// Now on the clock of the pictures, less what the back ones took to arrive.
+    private var glideTime: Double {
+        source.now.seconds - backLatency
+    }
+
+    /// What the back picture is to show once all changes of its lens are through.
+    private var wantedBackZoom: Double? {
+        zoomInfos[.back].map { zoomControl.zoom(for: $0, maySwitch: recorder == nil).factor }
+    }
+
+    private func lensLeaving(_ leaving: LensLeave) {
+        newCameraDue = false
+        // A camera that has shown no picture yet leaves: the drawn zoom goes on as it is.
+        guard isChangingLens, glide == nil || leftPicture != nil, let target = wantedBackZoom else { return }
+        leftPicture = nil
+        glide = LensGlide(leaving: leaving, to: target)
+        startDrawing()
+    }
+
+    /// The standing picture of the camera that left goes under the new one's, which fades in over it.
+    private func keepLeftPicture() {
+        newCameraDue = false
+        guard glide != nil, leftPicture == nil else { return }
+        // Nothing fades while something records.
+        guard recorder == nil, let standing = latest[driver] else {
+            endGlide()
+            return
+        }
+        let section = resolved(layout).panes.first { $0.camera == driver && $0.followsFace == true }
+        leftPicture = LeftPicture(frame: standing, section: section)
+    }
+
+    /// Another exchange starts before the camera of the running one has shown much: the drawn zoom goes on over the
+    /// picture that stands.
+    private func passOverNewCamera() {
+        guard var glide else { return }
+        if let leftPicture {
+            guard glide.opacity(at: glideTime) < 0.5 else { return }
+            latest[driver] = leftPicture.frame
+            self.leftPicture = nil
+            glide.awaitAnother()
+            self.glide = glide
+        }
+        passesOver = true
+    }
+
+    /// What the preview draws of the back camera while that is exchanged; also moves the glide on.
+    private func drawnPictures() -> [CameraPosition: DrawnPicture] {
+        guard var glide else { return [:] }
+        let time = glideTime
+        if let target = wantedBackZoom {
+            glide.turn(to: target, at: time)
+        }
+        var picture = DrawnPicture()
+        if let leftPicture {
+            if latest[driver] != nil {
+                glide.arrive(at: time)
+            }
+            picture.opacity = glide.opacity(at: time)
+            picture.under = DrawnPicture.Under(
+                buffer: leftPicture.frame.buffer,
+                zoom: glide.scale(at: time, ofPictureAt: leftPicture.frame.time.seconds),
+                section: leftPicture.section
+            )
+        } else if let standing = latest[driver] {
+            picture.zoom = glide.scale(at: time, ofPictureAt: standing.time.seconds)
+        }
+        if glide.isOver(at: time) {
+            endGlide()
+            return [:]
+        }
+        self.glide = glide
+        if glide.isMoving(at: time) {
+            startDrawing()
+        }
+        return [driver: picture]
+    }
+
+    private func startDrawing() {
+        guard glideTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1.0 / 60, repeating: 1.0 / 60, leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in self?.drawGlide() }
+        timer.resume()
+        glideTimer = timer
+    }
+
+    private func stopDrawing() {
+        glideTimer?.cancel()
+        glideTimer = nil
+    }
+
+    private func endGlide() {
+        stopDrawing()
+        glide = nil
+        leftPicture = nil
+        newCameraDue = false
+        passesOver = false
+    }
+
+    /// One step of the movement between the pictures of the cameras. The timer ends once nothing moves by itself.
+    private func drawGlide() {
+        redraw()
+        if glide?.isMoving(at: glideTime) != true {
+            stopDrawing()
+        }
+    }
+
+    /// The preview alone, of the pictures there are.
+    private func redraw() {
+        guard let compositor, !isSuspended, active != nil else { return }
+        // A new picture that has shown and waits for its pair again leaves the screen as it is.
+        if latest[driver] == nil, leftPicture == nil || glide?.hasArrived == true { return }
+        let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
+        var request = renderRequest(layout)
+        guard let layer else { return }
+        request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
+        compositor.render(request)
+    }
+
     // MARK: Rendering
+
+    private func renderRequest(_ layout: LayoutState) -> RenderRequest {
+        var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
+        request.mirrorFront = mirrorFront
+        request.mirrorBack = mirrorBack
+        request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
+        request.drawn = drawnPictures()
+        return request
+    }
 
     private func render(at time: CMTime, together: Bool, isNewest: Bool) {
         guard let compositor else { return }
         let (layout, layer) = lock.withLock { (sharedLayout, previewLayer) }
         follow(layout, at: time.seconds)
-        var request = RenderRequest(layout: resolved(layout), buffers: latest.mapValues(\.buffer))
-        request.mirrorFront = mirrorFront
-        request.mirrorBack = mirrorBack
-        request.turns = [.back: orientation.backTurns, .front: orientation.frontTurns]
+        var request = renderRequest(layout)
         if let layer, isNewest {
             request.preview = PreviewTarget(layer: layer, quarterTurns: orientation.displayTurns)
         }

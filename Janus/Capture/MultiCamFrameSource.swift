@@ -116,19 +116,23 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     private var requestedLens = Lens.wide
     private var holdsBackZoom = false
     private var arrivalOutput: ObjectIdentifier?
+    /// Behind `stateLock`: the output of a back camera that has not delivered yet.
+    private var newBackOutput: ObjectIdentifier?
+    /// Behind `stateLock`: when another zoom of the back camera was asked for and when its last pictures came, to time
+    /// the changes of lens a virtual camera makes for it; the lens it uses, and how many changes were timed.
+    private var zoomAsked: CFTimeInterval = 0
+    private var backPictures: [CFTimeInterval] = []
+    private var usedLens: String?
+    private var timedLenses = 0
+    private static let mostTimedLenses = 10
     /// Behind `stateLock`: the change of the back camera that is on its way, the lines that are said once, and the
     /// state last said of each camera under pressure.
     private var change: CameraChange?
     private var logged: Set<String> = []
     private var loggedPressure: [String: String] = [:]
-    /// Session queue only: the shown zoom the next back camera starts at, the handovers so far, and where each camera
-    /// glides to.
-    private var arrivalZoom: Double?
+    /// Session queue only: the handovers so far, and where each camera glides to.
     private var arrivals = 0
     private var rampTargets: [CameraPosition: CGFloat] = [:]
-    /// How long the zoom glides towards another lens before the cameras are exchanged, and on the new one after.
-    private static let leaveTime = 0.2
-    private static let arriveTime = 0.25
     /// Session queue only, by device: what was set last, forgotten with each format change; the tap the camera
     /// has focused for, until it has its defaults back; what it is locked at; and the locks that wait for it.
     private var appliedExposures: [String: CameraExposure] = [:]
@@ -520,7 +524,12 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
         videoConnections[camera] = connection
         outputs[camera] = output
-        stateLock.withLock { outputCameras[ObjectIdentifier(output)] = camera }
+        stateLock.withLock {
+            outputCameras[ObjectIdentifier(output)] = camera
+            if camera == .back {
+                newBackOutput = ObjectIdentifier(output)
+            }
+        }
         return true
     }
 
@@ -577,7 +586,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         appliedKey = nil
         let isWired = wire(.back, device: device, format: format, to: session)
         observeDevices()
-        if !isWired {
+        if isWired {
+            // Only the camera that left was not to take the zoom of another lens.
+            stateLock.withLock { holdsBackZoom = false }
+        } else {
             Diagnostics.shared.log("zoom", "\(device.localizedName) not taken on the running session")
         }
         return isWired
@@ -707,9 +719,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         if let back = inputs[.back]?.device, back.isVirtualDevice {
             // Which lens a virtual camera really uses, once for each.
             let options: NSKeyValueObservingOptions = [.initial, .new]
+            stateLock.withLock { usedLens = nil }
             lensObservers.append(back.observe(\.activePrimaryConstituent, options: options) { [weak self] device, _ in
                 guard let self, let lens = device.activePrimaryConstituent else { return }
                 logOnce("zoom", "\(Self.shortName(device)) uses \(Self.shortName(lens))")
+                timeChange(to: Self.shortName(lens), of: Self.shortName(device))
             })
         }
         if let torch = backDevice(sessionBack), torch.hasTorch, sessionDevices.contains(torch) {
@@ -743,6 +757,28 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 }
                 queue.async { self.sink?.receive(.thermal(level)) }
             })
+        }
+    }
+
+    /// A virtual camera changed its lens: how long after the zoom that asked for it, and how long its pictures stood
+    /// meanwhile, for the first changes of a run.
+    private func timeChange(to lens: String, of camera: String) {
+        let changed = CACurrentMediaTime()
+        let timed: (from: String, asked: CFTimeInterval)? = stateLock.withLock {
+            let from = usedLens
+            usedLens = lens
+            guard let from, from != lens, timedLenses < Self.mostTimedLenses, changed - zoomAsked < 5 else {
+                return nil
+            }
+            timedLenses += 1
+            return (from, zoomAsked)
+        }
+        guard let timed else { return }
+        // A pause can start with the new lens.
+        sessionQueue.asyncAfter(deadline: .now() + 0.5) {
+            let pause = self.stateLock.withLock { PicturePause.longest(self.backPictures, since: timed.asked) }
+            let text = String(format: "%.2f s after the zoom, longest pause %.2f s", changed - timed.asked, pause)
+            Diagnostics.shared.log("zoom", "\(camera): \(timed.from) to \(lens) \(text)")
         }
     }
 
@@ -782,8 +818,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 device.activeColorSpace = colorSpace
             }
             // With the format, so that no picture of it shows without the zoom.
-            let wanted = stateLock.withLock { wantedZoom[camera] }
-            let shown = camera == .back ? arrivalZoom ?? wanted : wanted
+            let shown = stateLock.withLock { wantedZoom[camera] }
             let zoom = shown.map { $0 / baseZoom(camera) } ?? 1
             device.videoZoomFactor = max(1, min(CGFloat(zoom), device.activeFormat.videoMaxZoomFactor))
             device.unlockForConfiguration()
@@ -1247,6 +1282,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     func setZoom(_ factors: [CameraPosition: Double], ramps: Bool) {
         let isWaiting = stateLock.withLock {
             let isWaiting = zoomPending
+            if factors[.back] != wantedZoom[.back] {
+                zoomAsked = CACurrentMediaTime()
+            }
             wantedZoom = factors
             zoomRamps = ramps
             zoomPending = true
@@ -1256,13 +1294,13 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         sessionQueue.async { self.applyZoom() }
     }
 
-    private func applyZoom(backGlides: Bool = false) {
+    private func applyZoom() {
         let (wanted, ramps, holdsBack) = stateLock.withLock {
             zoomPending = false
             return (wantedZoom, zoomRamps, holdsBackZoom)
         }
         for (camera, input) in inputs {
-            // Until the next back camera zooms on from where this one ends, neither is to jump.
+            // The camera that is about to leave must not jump to the zoom of the next lens.
             guard camera != .back || !holdsBack else { continue }
             let device = input.device
             // Outside of what the format takes the device raises an exception.
@@ -1278,9 +1316,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 Diagnostics.shared.log("zoom", "\(device.localizedName) is locked")
                 continue
             }
-            if backGlides, camera == .back, session?.isRunning == true {
-                ramp(device, to: factor, over: MultiCamFrameSource.arriveTime)
-            } else if ramps, session?.isRunning == true {
+            if ramps, session?.isRunning == true {
                 device.ramp(toVideoZoomFactor: factor, withRate: 8)
             } else {
                 device.cancelVideoZoomRamp()
@@ -1307,36 +1343,42 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// Before another back camera takes over, the running camera zooms towards what is wanted while it still delivers:
-    /// the new one then starts where this one ends and carries the movement on.
+    /// Before another back camera takes over, the running camera zooms towards what is wanted while it still delivers.
+    /// The preview carries that on through the exchange, see `LensGlide`, and the new camera starts where it ends.
     private func leave(for camera: BackCamera, on session: AVCaptureSession) {
-        arrivalZoom = nil
         stateLock.withLock { arrivalOutput = nil }
-        guard sessionBack != camera, session.isRunning, let old = inputs[.back]?.device, let new = backDevice(camera)
-        else { return }
+        guard sessionBack != camera, session.isRunning, let old = inputs[.back]?.device else { return }
         let base = baseZoom(.back)
-        let next = baseZoom(.back, back: camera)
         let limits = zoomLimits(of: old)
-        let highest = new.formats.map { Double($0.videoMaxZoomFactor) }.max() ?? 1
-        let handover = ZoomHandover(
-            from: Double(old.videoZoomFactor) * base,
-            to: stateLock.withLock { wantedZoom[.back] } ?? next,
-            old: limits.lowerBound * base ... limits.upperBound * base,
-            new: next ... next * max(1, highest)
+        let current = Double(old.videoZoomFactor) * base
+        let goal = LensGlide.leave(
+            from: current,
+            to: stateLock.withLock { wantedZoom[.back] } ?? current,
+            old: limits.lowerBound * base ... limits.upperBound * base
         )
-        arrivalZoom = handover.arrive
-        let factor = CGFloat(max(limits.lowerBound, min(handover.leave / base, limits.upperBound)))
-        guard abs(factor - old.videoZoomFactor) > 0.01, (try? old.lockForConfiguration()) != nil else { return }
-        ramp(old, to: factor, over: MultiCamFrameSource.leaveTime)
+        let factor = CGFloat(max(limits.lowerBound, min(goal / base, limits.upperBound)))
+        var moves = false
+        if abs(factor - old.videoZoomFactor) > 0.01, (try? old.lockForConfiguration()) != nil {
+            moves = true
+        }
+        let leaving = LensLeave(
+            from: current,
+            to: moves ? Double(factor) * base : current,
+            began: now.seconds,
+            duration: moves ? LensGlide.leaveTime : 0
+        )
+        outputQueue.async { self.sink?.receive(.lensLeaving(leaving)) }
+        guard moves else { return }
+        ramp(old, to: factor, over: LensGlide.leaveTime)
         old.unlockForConfiguration()
         // The exchange stops the pictures for a moment: most of the movement is to be seen before.
-        Thread.sleep(forTimeInterval: MultiCamFrameSource.leaveTime * 0.75)
-        note("zoom out", MultiCamFrameSource.leaveTime * 0.75)
+        Thread.sleep(forTimeInterval: LensGlide.leaveTime * 0.75)
+        note("zoom out", LensGlide.leaveTime * 0.75)
     }
 
-    /// The new back camera zooms on to what is wanted once its first picture is there.
+    /// The change of the back camera is over with its first picture.
     private func awaitArrival() {
-        let isAwaited = arrivalZoom != nil || stateLock.withLock { change != nil }
+        let isAwaited = stateLock.withLock { change != nil }
         guard isAwaited, session?.isRunning == true, let output = outputs[.back] else {
             arrive()
             return
@@ -1354,7 +1396,6 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
 
     private func arrive() {
         arrivals += 1
-        arrivalZoom = nil
         let (wasHeld, change) = stateLock.withLock {
             let held = holdsBackZoom
             holdsBackZoom = false
@@ -1364,10 +1405,15 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             return (held, change)
         }
         if let change {
-            Diagnostics.shared.log("zoom", change.line)
+            let device = inputs[.back]?.device
+            // The lens of a virtual camera settles a moment after its first picture.
+            sessionQueue.asyncAfter(deadline: .now() + 0.5) {
+                let lens = device?.activePrimaryConstituent.map { ", uses \(MultiCamFrameSource.shortName($0))" } ?? ""
+                Diagnostics.shared.log("zoom", change.line + lens)
+            }
         }
         if wasHeld {
-            applyZoom(backGlides: true)
+            applyZoom()
         }
     }
 
@@ -2377,7 +2423,7 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
             Diagnostics.shared.count("captureDrop.oldFormat")
             return
         }
-        let arrives = stateLock.withLock {
+        let (arrives, isNewBack) = stateLock.withLock {
             let isAwaited = arrivalOutput == ObjectIdentifier(output)
             if isAwaited {
                 arrivalOutput = nil
@@ -2385,10 +2431,23 @@ extension MultiCamFrameSource: AVCaptureVideoDataOutputSampleBufferDelegate,
             } else if camera == .front {
                 change?.sawFront(at: CACurrentMediaTime())
             }
-            return isAwaited
+            if camera == .back, timedLenses < Self.mostTimedLenses {
+                backPictures.append(CACurrentMediaTime())
+                if backPictures.count > 90 {
+                    backPictures.removeFirst()
+                }
+            }
+            let isNewBack = newBackOutput == ObjectIdentifier(output)
+            if isNewBack {
+                newBackOutput = nil
+            }
+            return (isAwaited, isNewBack)
         }
         if arrives {
             sessionQueue.async { self.arrive() }
+        }
+        if isNewBack {
+            sink?.receive(.lensArrived)
         }
         sink?.receive(CameraFrame(
             camera: camera,
