@@ -65,8 +65,8 @@ final class CompositorTests: XCTestCase {
         return { x, y in
             let column = min(Int(x * Double(width)), width - 1)
             let row = min(Int(y * Double(height)), height - 1)
-            let pixel = pixels.contents() + row * rowBytes + column * 4
-            let bgra = pixel.assumingMemoryBound(to: UInt8.self)
+            let offset = row * rowBytes + column * 4
+            let bgra = pixels.contents().advanced(by: offset).assumingMemoryBound(to: UInt8.self)
             let (red, green, blue) = (Double(bgra[2]), Double(bgra[1]), Double(bgra[0]))
             return RGB(red: red / 255, green: green / 255, blue: blue / 255)
         }
