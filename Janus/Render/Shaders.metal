@@ -47,22 +47,26 @@ static float4 clipPosition(float2 point) {
     return float4(point.x * 2.0 - 1.0, 1.0 - point.y * 2.0, 0.0, 1.0);
 }
 
+/// Where a place of the upright picture is in the buffer.
+static float2 turned(float2 upright, float turns) {
+    int count = int(turns + 0.5);
+    if (count == 1) {
+        return float2(upright.y, 1.0 - upright.x);
+    } else if (count == 2) {
+        return float2(1.0 - upright.x, 1.0 - upright.y);
+    } else if (count == 3) {
+        return float2(1.0 - upright.y, upright.x);
+    }
+    return upright;
+}
+
 vertex PaneVertex paneVertex(uint vertexID [[vertex_id]], constant PaneUniforms &uniforms [[buffer(0)]]) {
     float2 c = corner(vertexID);
     PaneVertex out;
     out.position = clipPosition(uniforms.frame.xy + c * uniforms.frame.zw);
     float u = uniforms.mirror > 0.5 ? 1.0 - c.x : c.x;
     float2 upright = uniforms.source.xy + float2(u, c.y) * uniforms.source.zw;
-    int turns = int(uniforms.turns + 0.5);
-    if (turns == 1) {
-        out.uv = float2(upright.y, 1.0 - upright.x);
-    } else if (turns == 2) {
-        out.uv = float2(1.0 - upright.x, 1.0 - upright.y);
-    } else if (turns == 3) {
-        out.uv = float2(1.0 - upright.y, upright.x);
-    } else {
-        out.uv = upright;
-    }
+    out.uv = turned(upright, uniforms.turns);
     out.local = c;
     return out;
 }
@@ -110,18 +114,28 @@ fragment float4 paneSurroundFragment(PaneVertex in [[stage_in]],
                                      texture2d<float> surround [[texture(2)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler mirrored(filter::linear, address::mirrored_repeat);
-    float3 color;
-    if (all(in.uv >= 0.0) && all(in.uv <= 1.0)) {
-        color = rgb(luma.sample(s, in.uv).r, chroma.sample(s, in.uv).rg, uniforms.color);
-    } else {
-        // The neighbours smooth the steps of the small copy.
-        float2 step = 0.75 / float2(surround.get_width(), surround.get_height());
-        color = surround.sample(mirrored, in.uv).rgb * 2.0;
-        color += surround.sample(mirrored, in.uv + step).rgb;
-        color += surround.sample(mirrored, in.uv - step).rgb;
-        color += surround.sample(mirrored, in.uv + float2(step.x, -step.y)).rgb;
-        color += surround.sample(mirrored, in.uv - float2(step.x, -step.y)).rgb;
-        color /= 6.0;
+    // The neighbours smooth the steps of the small copy.
+    float2 step = 0.75 / float2(surround.get_width(), surround.get_height());
+    float3 color = surround.sample(mirrored, in.uv).rgb * 2.0;
+    color += surround.sample(mirrored, in.uv + step).rgb;
+    color += surround.sample(mirrored, in.uv - step).rgb;
+    color += surround.sample(mirrored, in.uv + float2(step.x, -step.y)).rgb;
+    color += surround.sample(mirrored, in.uv - float2(step.x, -step.y)).rgb;
+    color /= 6.0;
+
+    // Where the pane reaches past the picture, this blends into its surround over a narrow band inside its edge. The
+    // band grows from nothing with how far the pane reaches, so that it does not appear at once.
+    float2 first = turned(uniforms.source.xy, uniforms.turns);
+    float2 last = turned(uniforms.source.xy + uniforms.source.zw, uniforms.turns);
+    float2 narrowest = float2(0.00001);
+    float2 widest = float2(0.03);
+    float2 before = clamp(-min(first, last), narrowest, widest);
+    float2 beyond = clamp(max(first, last) - 1.0, narrowest, widest);
+    float2 depth = saturate(min(in.uv / before, (1.0 - in.uv) / beyond));
+    float sharp = smoothstep(0.0, 1.0, min(depth.x, depth.y));
+    // Nothing is read outside the picture.
+    if (sharp > 0.0) {
+        color = mix(color, rgb(luma.sample(s, in.uv).r, chroma.sample(s, in.uv).rg, uniforms.color), sharp);
     }
     return float4(color, paneAlpha(in, uniforms) * uniforms.opacity);
 }

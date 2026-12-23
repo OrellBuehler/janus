@@ -135,6 +135,11 @@ final class CompositorTests: XCTestCase {
         for (x, y) in [(0.02, 0.02), (0.5, 0.05), (0.95, 0.5), (0.98, 0.98)] {
             assertColor(color(x, y), darker)
         }
+        // Half way through the band at the edge of the picture, which starts a quarter into the pane.
+        let edge = color(0.2575, 0.5)
+        XCTAssertGreaterThan(edge.blue, darker.blue + 0.05)
+        XCTAssertLessThan(edge.blue, back.blue - 0.05)
+        assertColor(color(0.3, 0.5), .backColor)
 
         let output = try XCTUnwrap(PixelBuffers.make(width: canvas.width, height: canvas.height, range: .sdr))
         request.output = output
