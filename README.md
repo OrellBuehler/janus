@@ -24,7 +24,7 @@ Free on the App Store as [Janus: Dual Camera](https://apps.apple.com/app/id68473
 - Save location, off by default: photos and videos keep where they were taken, in the files, the copy in Photos and later exports. Anyone who gets such a file can see the place.
 - Heat and battery: a lighter preview format while nothing records (a recording switches to the selected format first), cameras that pause after two minutes without a touch and while the library is open, and a hot recording that lowers its frame rate instead of stopping.
 - Single-camera mode for formats that dual capture cannot reach.
-- A torch button for the light beside the back camera, also during a recording, and a self-timer of 3 or 10 seconds before videos and photos.
+- A torch button for the light beside the back camera, also during a recording, and a self-timer before videos and photos: 3, 5 or 10 seconds, or any number of seconds up to a minute.
 - The volume buttons and Camera Control start and stop a recording or take a photo. A grid of thirds and a level can be switched on over the preview; neither shows in what is recorded.
 - The small picture has a resize handle on its corner, shape shortcuts (vertical, square, horizontal), and a configurable look: corner rounding from a rectangle to a circle and a soft, fading edge.
 - Dual photos from one photo output per camera, composed in the layout on screen or saved as two files, independent of the video save mode, in a selectable size (largest, up to 12, 8 or 2 MP).
