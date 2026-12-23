@@ -1405,11 +1405,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             return (held, change)
         }
         if let change {
-            let device = inputs[.back]?.device
             // The lens of a virtual camera settles a moment after its first picture.
             sessionQueue.asyncAfter(deadline: .now() + 0.5) {
-                let lens = device?.activePrimaryConstituent.map { ", uses \(MultiCamFrameSource.shortName($0))" } ?? ""
-                Diagnostics.shared.log("zoom", change.line + lens)
+                let lens = self.inputs[.back]?.device.activePrimaryConstituent
+                let uses = lens.map { ", uses \(MultiCamFrameSource.shortName($0))" } ?? ""
+                Diagnostics.shared.log("zoom", change.line + uses)
             }
         }
         if wasHeld {
