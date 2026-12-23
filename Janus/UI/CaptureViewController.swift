@@ -906,6 +906,7 @@ final class CaptureViewController: UIViewController {
     }
 
     private func presentSelfTimerWheel() {
+        guard !snapshot.isRecording, !snapshot.isStarting else { return }
         let start = SettingsStore.shared.settings.selfTimerWheelStart
         let sheet = SelfTimerViewController(start: start) { [weak self] timer in
             self?.chooseSelfTimer(timer)
@@ -933,10 +934,6 @@ final class CaptureViewController: UIViewController {
             isRecording: snapshot.isRecording
         )
         if case .count = step {
-            // The low-power preview switches formats first: start that now, so the video begins when the time is up.
-            if shot == .video {
-                engine.prepareRecording()
-            }
             countdownTask = Task { @MainActor [weak self] in
                 while true {
                     try? await Task.sleep(for: .seconds(1))
@@ -955,9 +952,16 @@ final class CaptureViewController: UIViewController {
     private func run(_ step: Countdown.Step) {
         switch step {
         case let .count(seconds):
+            // The low-power preview switches formats first: in time for the video to begin when the wait is over, and
+            // not for the whole of a long one.
+            if countdown.shot == .video, seconds <= 5 {
+                engine.prepareRecording()
+            }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             countdownButton.show(seconds, turns: mapping.quarterTurns)
-            UIAccessibility.post(notification: .announcement, argument: String(seconds))
+            if seconds <= 10 || seconds % 10 == 0 {
+                UIAccessibility.post(notification: .announcement, argument: String(seconds))
+            }
         case .takePhoto:
             endCountdown()
             takePhoto()

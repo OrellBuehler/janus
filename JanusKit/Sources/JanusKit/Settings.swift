@@ -297,7 +297,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     /// The waits the menu of the self-timer offers.
     public var selfTimerChoices: [SelfTimer] {
-        SelfTimer.presets + [customSelfTimer].compactMap(\.self)
+        (SelfTimer.presets + [customSelfTimer].compactMap(\.self)).sorted { $0.seconds < $1.seconds }
     }
 
     /// Where the wheel for a wait of one's own starts.

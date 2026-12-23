@@ -189,6 +189,9 @@ struct SelfTimerSettingTests {
         settings.selfTimer = SelfTimer(seconds: 25)
         #expect(settings.selfTimerChoices.map(\.seconds) == [0, 3, 5, 10, 25])
         #expect(settings.selfTimerWheelStart.seconds == 25)
+
+        settings.selfTimer = SelfTimer(seconds: 7)
+        #expect(settings.selfTimerChoices.map(\.seconds) == [0, 3, 5, 7, 10])
     }
 
     @Test func aWaitOfOnesOwnStaysWhileAnotherOneIsPickedAndAcrossLaunches() throws {

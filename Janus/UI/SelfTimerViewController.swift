@@ -51,11 +51,6 @@ final class SelfTimerViewController: UIViewController {
             wheel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
         ])
         wheel.selectRow(start.seconds - 1, inComponent: 0, animated: false)
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self], action: #selector(textSizeChanged))
-    }
-
-    @objc private func textSizeChanged() {
-        wheel.reloadAllComponents()
     }
 
     private func finish() {
@@ -73,17 +68,8 @@ extension SelfTimerViewController: UIPickerViewDataSource, UIPickerViewAccessibi
         SelfTimer.longest
     }
 
-    func pickerView(_: UIPickerView, rowHeightForComponent _: Int) -> CGFloat {
-        UIFontMetrics(forTextStyle: .title2).scaledValue(for: 36)
-    }
-
-    func pickerView(_: UIPickerView, viewForRow row: Int, forComponent _: Int, reusing view: UIView?) -> UIView {
-        let label = view as? UILabel ?? UILabel()
-        label.font = .preferredFont(forTextStyle: .title2)
-        label.textAlignment = .center
-        label.adjustsFontSizeToFitWidth = true
-        label.text = SelfTimer(seconds: row + 1).spoken
-        return label
+    func pickerView(_: UIPickerView, titleForRow row: Int, forComponent _: Int) -> String? {
+        SelfTimer(seconds: row + 1).spoken
     }
 
     func pickerView(_: UIPickerView, accessibilityLabelForComponent _: Int) -> String? {

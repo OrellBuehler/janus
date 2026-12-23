@@ -203,7 +203,7 @@ final class CaptureFlowTests: XCTestCase {
         // The wheel starts at the wait of one's own; leaving it changes nothing.
         timer.tap()
         app.buttons["Custom…"].firstMatch.tap()
-        XCTAssertTrue(waitForValue(wheel) { $0 == "20 seconds" })
+        XCTAssertTrue(waitForValue(wheel) { $0.hasPrefix("20 seconds") })
         app.buttons["capture.selfTimer.cancel"].tap()
         XCTAssertTrue(wheel.waitForNonExistence(timeout: 10))
         XCTAssertTrue(waitForValue(timer) { $0 == "20 seconds" })
