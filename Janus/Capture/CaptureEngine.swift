@@ -808,17 +808,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.zoomInfos[slot]?.lenses[index].zoom = limits
             }
             self.applyZoom()
-            if hasMainBack, self.backCamera != previousCamera {
-                let cost = entry?.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
-                let took = CaptureEngine.seconds(since: began)
-                Diagnostics.shared.log(
-                    "zoom",
-                    "back camera \(previousCamera.name) to \(self.backCamera.name) in \(took), cost \(cost)"
-                )
-            }
             self.orientation = self.normalized(self.source.orientation)
             Diagnostics.shared.set(active: entry)
-            if let entry {
+            // A change of the camera that was known has its line from the source.
+            let saidAlready = self.backCamera != previousCamera && applied?.wasKnown == true
+            if entry == nil {
+                Diagnostics.shared.log("format", "no usable format for \(mode.rawValue)")
+            } else if let entry, !saidAlready {
                 let cost = entry.hardwareCost.map { String(format: "%.2f", $0) } ?? "-"
                 let preview = self.runningPreview ? " preview \(running?.rung.label ?? "-")" : ""
                 let way = applied?.wasKnown == true ? "known" : "measured"
@@ -828,8 +824,6 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                     "\(mode.rawValue) \(entry.rung.label) \(entry.range.rawValue) cost \(cost)\(preview) "
                         + "\(way) in \(took)"
                 )
-            } else {
-                Diagnostics.shared.log("format", "no usable format for \(mode.rawValue)")
             }
             self.applyCanvas()
             self.refreshFreeBytes()

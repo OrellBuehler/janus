@@ -90,7 +90,7 @@ One-time setup: register the App ID `ch.orellbuehler.janus`, create the app in A
 
 ## Diagnostics
 
-Settings → Diagnostics shows what the device reported: the capability tables for SDR and HDR, the active format with its hardware cost, dropped frames and the session log. The log also records what each camera runs, the session cost with and without photo outputs, how long each format switch and the start of a recording took, why the system reported heat, and battery, heat and brightness once a minute. The share button exports it as JSON through the share sheet; it holds the last 500 events of the running app.
+Settings → Diagnostics shows what the device reported: the capability tables for SDR and HDR, the active format with its hardware cost, dropped frames and the session log. The log also records what each camera runs, the session cost with and without photo outputs, how long each format switch and the start of a recording took, which cameras the phone runs together, how long each change of the back camera took and for how long the front picture stood still, why the system reported heat, and battery, heat and brightness once a minute. The share button exports it as JSON through the share sheet; it holds the last 500 events of the running app.
 
 ## License
 
