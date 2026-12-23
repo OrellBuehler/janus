@@ -27,6 +27,15 @@ struct GeometryTests {
         #expect(!rect.contains(LayoutPoint(x: 1.5, y: 1.5)))
     }
 
+    @Test func aSectionOfAnEnlargedPictureShrinksTowardsTheCenterAndGrowsAwayFromIt() {
+        let section = LayoutRect(x: 0.25, y: 0, width: 0.5, height: 1)
+        #expect(section.zoomed(by: 2, around: .center) == LayoutRect(x: 0.375, y: 0.25, width: 0.25, height: 0.5))
+        #expect(section.zoomed(by: 0.5, around: .center) == LayoutRect(x: 0, y: -0.5, width: 1, height: 2))
+        #expect(section.zoomed(by: 1, around: .center) == section)
+        let off = LayoutRect(x: 0, y: 0, width: 0.5, height: 0.5)
+        #expect(off.zoomed(by: 2, around: off.center) == LayoutRect(x: 0.125, y: 0.125, width: 0.25, height: 0.25))
+    }
+
     @Test func canvasAspectAndOrientation() {
         let portrait = Canvas(width: 1080, height: 1920)
         #expect(isClose(portrait.aspect, portraitAspect))
