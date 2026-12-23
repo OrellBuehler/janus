@@ -1365,7 +1365,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         } else {
             let reasons = request.virtual.map { candidates in
                 let name = virtualDevices[candidates.camera].map(Self.shortName) ?? candidates.camera.name
-                let why = switch outcome(of: candidates, request) {
+                let why = switch outcome(of: candidates.limited(to: ideal(request)), request) {
                 case .refuses: "has no such format within the budget"
                 case .takes: "gives less than the lens"
                 case .untried: "was not taken"
@@ -1836,22 +1836,27 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
+    /// All the single lens could be asked for, which a virtual camera has to give as well.
+    private func ideal(_ request: SourceRequest) -> CameraOutput? {
+        let lens = BackCamera(request.lens)
+        return request.plan.first.map { candidate in
+            CameraOutput(
+                candidate,
+                stabilized: stabilizable(candidate, lens, request),
+                photoPixels: photoPixels(candidate, of: lens, limit: request.photoPixelLimit)
+            )
+        }
+    }
+
     /// The back camera for this request as far as that is known, with the formats it is wanted for. Where one is yet
     /// to be tried, its first unknown format is what comes next.
     private func choose(_ request: SourceRequest, without excluded: Set<BackCamera> = []) -> CameraCandidates {
         let lens = request.lensCandidates
         let virtual = request.virtual.filter { !excluded.contains($0.camera) }
         guard !virtual.isEmpty else { return lens }
-        let ideal = lens.plan.first.map { candidate in
-            CameraOutput(
-                candidate,
-                stabilized: stabilizable(candidate, lens.camera, request),
-                photoPixels: photoPixels(candidate, of: lens.camera, limit: request.photoPixelLimit)
-            )
-        }
         let pick = CameraPick.pick(
             virtual: virtual.count,
-            ideal: ideal,
+            ideal: ideal(request),
             virtualOutcome: { index, like in outcome(of: virtual[index].limited(to: like), request) },
             lensOutcome: {
                 request.lens == .wide || canRun(request.lens, mode: request.mode, second: request.second)
