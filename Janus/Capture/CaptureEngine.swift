@@ -149,7 +149,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var newCameraDue = false
     /// Another exchange follows the running one: the pictures in between are passed over.
     private var passesOver = false
-    /// How long after their capture the pictures of the leaving camera arrived.
+    /// How long after their capture the pictures of the leaving camera arrived, as far as the drawing waits for them.
     private var backLatency = 0.0
     /// The source was stopped, or has yet to run: what it showed before is old.
     private var camerasStopped = true
@@ -1118,7 +1118,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if newCameraDue {
                 keepLeftPicture()
             } else if leftPicture == nil {
-                backLatency = min(max(source.now.seconds - frame.time.seconds, 0), 0.3)
+                // No more than this: the drawn zoom would wait as long before it moves. A picture that takes longer is
+                // only enlarged or shrunk more.
+                backLatency = min(max(source.now.seconds - frame.time.seconds, 0), 0.05)
             }
             driverSeen = now
         }
