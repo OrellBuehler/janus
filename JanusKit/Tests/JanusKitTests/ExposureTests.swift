@@ -303,3 +303,19 @@ struct ExposureGestureTests {
         #expect(!sets(layout, from: LayoutPoint(x: 0.2, y: 0.49), spot: LayoutPoint(x: 0.2, y: 0.45)))
     }
 }
+
+struct ExposureCorrectionTests {
+    private let held = LockedExposure(duration: 0.01, iso: 100, bias: 0)
+
+    @Test func theSameLightNeedsNoCorrection() {
+        #expect(held.correction(duration: 0.01, iso: 100, bias: 0) == 0)
+        // Measured with a brighter setting, which the result already has in it.
+        #expect(held.correction(duration: 0.01, iso: 200, bias: 1) == 0)
+    }
+
+    @Test func aBrighterResultIsTakenBack() {
+        #expect(held.correction(duration: 0.01, iso: 200, bias: 0) == -1)
+        #expect(held.correction(duration: 0.005, iso: 100, bias: 0) == 1)
+        #expect(held.correction(duration: 0, iso: 100, bias: 0) == 0)
+    }
+}

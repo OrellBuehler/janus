@@ -152,7 +152,19 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private(set) var exposures: [CameraPosition: CameraExposure] = [:]
     private var torchControl = TorchControl()
     private var isTorchAvailable = true
-    private(set) var zoom: [CameraPosition: Double] = [:]
+    private var shownZoom: [CameraPosition: Double] = [:]
+    /// The device zoom factors the cameras of the last request have for it.
+    var zoom: [CameraPosition: Double] {
+        Dictionary(uniqueKeysWithValues: shownZoom.map { camera, shown in (camera, shown / base(of: camera)) })
+    }
+
+    /// The device behind the main back picture of the last request.
+    private(set) var back = BackCamera.wide
+    /// The virtual cameras of the phone it stands for, and what one costs on top of a single lens; for tests to set
+    /// before the cameras start.
+    var virtualDevices: [BackCamera]
+    var virtualSurcharge = 0.0
+
     /// The back lens of the last request.
     var lens: Lens {
         request?.lens ?? .wide
@@ -166,6 +178,11 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// How many pictures a second the cameras deliver at most, whatever their format says: a simulator composes and
     /// encodes them in software. For tests to set before the cameras start.
     var mostPictures: Int
+    /// How long the back camera is away while it is exchanged for another lens; the front camera goes on. For tests
+    /// to set.
+    var exchangeGap = 0.2
+    private var isExchanging = false
+    private var stops = 0
     private(set) var stabilized: Set<CameraPosition> = []
     private var held: [CameraPosition: [CameraFrame]] = [:]
     private var silent: Set<CameraPosition> = []
@@ -204,9 +221,11 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         demo: DemoPictures? = nil,
         audio: Bool = false,
         voices: Bool = false,
-        mostPictures: Int = .max
+        mostPictures: Int = .max,
+        virtualDevices: [BackCamera] = []
     ) {
         self.queue = queue
+        self.virtualDevices = virtualDevices
         self.demo = demo
         self.voices = voices
         hasAudio = audio
@@ -262,6 +281,10 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         return Lens.allCases.filter { $0 != second.lens }.map { option($0) }
     }
 
+    func virtualCameras(mode: CaptureMode, second: SecondSource) -> [BackCamera] {
+        mode == .dual && second == .same ? [] : virtualDevices
+    }
+
     func probe(second: SecondSource, completion: @escaping @Sendable ([CapabilityEntry]) -> Void) {
         let back = formats(for: .back)
         let front = secondFormats(second)
@@ -293,72 +316,134 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         queue.async {
-            self.timer?.cancel()
-            self.timer = nil
-            self.held = [:]
-            func supports(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
-                self.stabilizationSupport.contains(camera)
-            }
-            func cost(_ candidate: Candidate, _ stabilized: Set<CameraPosition>) -> Double {
-                self.cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : self.stabilizationSurcharge)
-            }
-            /// The order of the tries is that of the real cameras.
-            func usable(
-                _ candidates: [Candidate],
-                like: Set<CameraPosition>? = nil
-            ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
-                for candidate in candidates {
-                    let asked = like ?? StabilizationPolicy.cameras(
-                        wanted: request.stabilizes(candidate),
-                        pair: candidate.pair,
-                        supports: supports
-                    )
-                    for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
-                        if request.mode == .single || cost(candidate, stabilized) <= 1 {
-                            return (candidate, stabilized)
-                        }
-                    }
-                }
-                return nil
-            }
-            func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
-                CapabilityEntry(
-                    mode: request.mode,
-                    range: choice.candidate.pair.range,
-                    rung: choice.candidate.rung,
-                    supported: true,
-                    pair: choice.candidate.pair,
-                    hardwareCost: request.mode == .dual ? cost(choice.candidate, choice.stabilized) : nil,
-                    second: request.second
-                )
-            }
-            guard let target = usable(request.plan) else {
-                self.reportTorch()
-                completion(nil)
+            guard self.exchanges(request), self.exchangeGap > 0 else {
+                self.run(request, completion: completion)
                 return
             }
-            var running = target
-            if let previewPlan = request.previewPlan {
-                let candidates = StabilizationPolicy.previews(
-                    previewPlan(target.candidate),
-                    stabilizing: target.stabilized,
-                    supports: supports
-                )
-                running = usable(candidates, like: target.stabilized) ?? target
+            self.isExchanging = true
+            let stops = self.stops
+            self.queue.asyncAfter(deadline: .now() + self.exchangeGap) {
+                self.isExchanging = false
+                self.run(request, completion: completion)
+                // Stopped meanwhile: a real session stops once the change is made.
+                if stops != self.stops {
+                    self.halt()
+                }
             }
-            self.request = request
-            self.active = running.candidate
-            self.stabilized = running.stabilized
-            self.baseRate = running.candidate.pair.frameRate
-            self.currentFrameRate = running.candidate.pair.frameRate
-            let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: self.period(at: running.candidate.pair.frameRate))
-            timer.setEventHandler { [weak self] in self?.tick() }
-            timer.resume()
-            self.timer = timer
-            self.reportTorch()
-            completion(AppliedFormat(target: entry(target), running: entry(running), stabilized: running.stabilized))
         }
+    }
+
+    /// Whether only the back camera of the running ones is exchanged.
+    private func exchanges(_ next: SourceRequest) -> Bool {
+        guard timer != nil, let request, request.mode == next.mode, request.second == next.second,
+              next.mode == .dual || request.singleCamera == next.singleCamera
+        else { return false }
+        return choose(next).camera != back
+    }
+
+    private func supportsStabilization(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
+        stabilizationSupport.contains(camera)
+    }
+
+    private func cost(of candidate: Candidate, on camera: BackCamera, stabilized: Set<CameraPosition>) -> Double {
+        cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : stabilizationSurcharge)
+            + (camera.isVirtual ? virtualSurcharge : 0)
+    }
+
+    /// The order of the tries is that of the real cameras.
+    private func usable(
+        _ candidates: [Candidate],
+        on camera: BackCamera,
+        for request: SourceRequest,
+        like: Set<CameraPosition>? = nil
+    ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
+        for candidate in candidates {
+            let asked = like ?? StabilizationPolicy.cameras(
+                wanted: request.stabilizes(candidate, on: camera),
+                pair: candidate.pair,
+                supports: supportsStabilization
+            )
+            for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
+                if request.mode == .single || cost(of: candidate, on: camera, stabilized: stabilized) <= 1 {
+                    return (candidate, stabilized)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// The back camera the request runs on, chosen by the rules of the real cameras.
+    private func choose(_ request: SourceRequest) -> CameraCandidates {
+        let lens = request.lensCandidates
+        func outcome(_ candidates: CameraCandidates) -> CameraOutcome {
+            guard let found = usable(candidates.plan, on: candidates.camera, for: request) else { return .refuses }
+            return .takes(CameraOutput(found.candidate, stabilized: found.stabilized, photoPixels: nil))
+        }
+        let pick = CameraPick.pick(
+            virtual: request.virtual.count,
+            ideal: nil,
+            virtualOutcome: { index, like in outcome(request.virtual[index].limited(to: like)) },
+            lensOutcome: { outcome(lens) }
+        )
+        guard case let .virtual(index, like) = pick else { return lens }
+        return request.virtual[index].limited(to: like)
+    }
+
+    private func run(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
+        self.timer?.cancel()
+        self.timer = nil
+        held = [:]
+        let chosen = choose(request)
+        let camera = chosen.camera
+        func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
+            CapabilityEntry(
+                mode: request.mode,
+                range: choice.candidate.pair.range,
+                rung: choice.candidate.rung,
+                supported: true,
+                pair: choice.candidate.pair,
+                hardwareCost: request.mode == .dual
+                    ? cost(of: choice.candidate, on: camera, stabilized: choice.stabilized)
+                    : nil,
+                second: request.second
+            )
+        }
+        guard let target = usable(chosen.plan, on: camera, for: request) else {
+            reportTorch()
+            completion(nil)
+            return
+        }
+        var running = target
+        if let previewPlan = chosen.previewPlan {
+            let candidates = StabilizationPolicy.previews(
+                previewPlan(target.candidate),
+                stabilizing: target.stabilized,
+                supports: supportsStabilization
+            )
+            running = usable(candidates, on: camera, for: request, like: target.stabilized) ?? target
+        }
+        self.request = request
+        back = request.mode == .single && request.singleCamera == .front ? .wide : camera
+        shownZoom = request.zoom
+        active = running.candidate
+        stabilized = running.stabilized
+        baseRate = running.candidate.pair.frameRate
+        currentFrameRate = running.candidate.pair.frameRate
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: period(at: running.candidate.pair.frameRate))
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        self.timer = timer
+        reportTorch()
+        completion(AppliedFormat(
+            target: entry(target),
+            running: entry(running),
+            // In the factors of the device itself, which counts from its widest lens.
+            zoomLimits: back.isVirtual ? [.back: 1 ... 40] : [:],
+            stabilized: running.stabilized,
+            back: back,
+            backFactor: base(of: .back)
+        ))
     }
 
     func capFrameRate(_ rate: Int?) {
@@ -380,13 +465,13 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     func setZoom(_ factors: [CameraPosition: Double], ramps _: Bool) {
-        queue.async { self.zoom = factors }
+        queue.async { self.shownZoom = factors }
     }
 
-    /// What the pattern of a camera is magnified by: its lens and the device zoom on top.
-    private func magnification(of camera: CameraPosition, request: SourceRequest) -> Double {
-        let lens: Lens? = camera == .back ? request.lens : request.second.lens
-        return (lens.flatMap { Self.lensFactors[$0] } ?? 1) * (zoom[camera] ?? 1)
+    /// What a camera of the last request shows at a device zoom of 1.
+    private func base(of camera: CameraPosition) -> Double {
+        let lens = camera == .back ? back.lenses.first : request?.second.lens
+        return lens.flatMap { Self.lensFactors[$0] } ?? 1
     }
 
     func setTorch(_ isOn: Bool) {
@@ -448,12 +533,17 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func stop(completion: (@Sendable () -> Void)?) {
         queue.async {
-            self.timer?.cancel()
-            self.timer = nil
-            self.held = [:]
-            self.reportTorch()
+            self.stops += 1
+            self.halt()
             completion?()
         }
+    }
+
+    private func halt() {
+        timer?.cancel()
+        timer = nil
+        held = [:]
+        reportTorch()
     }
 
     private func tick() {
@@ -462,7 +552,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         let time = CMClockGetTime(CMClockGetHostTimeClock())
         playSound(until: time, into: sink)
         let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
-        for camera in cameras where !silent.contains(camera) {
+        for camera in cameras where !silent.contains(camera) && !(isExchanging && camera == .back) {
             let width = longSide
             let height = shortSide
             let range = active.pair.range
@@ -487,7 +577,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 frame: frame,
                 second: request.second,
                 gain: pow(2, bias),
-                zoom: magnification(of: camera, request: request)
+                // A camera cannot show more than its lens does.
+                zoom: max(shownZoom[camera] ?? base(of: camera), base(of: camera))
             )
             deliver(CameraFrame(camera: camera, buffer: buffer, time: time), to: sink)
         }

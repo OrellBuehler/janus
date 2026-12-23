@@ -1887,6 +1887,50 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1.4 })
     }
 
+    func testTheFrontCameraGoesOnWhileTheBackOneChangesItsLens() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        waitForPictures(engine, source.inner, after: 0.2)
+        // The back camera is away for as long as the test holds the answer.
+        engine.queue.sync {
+            source.holdsFormats = true
+            source.inner.setSilent([.back])
+        }
+        engine.queue.sync {}
+        engine.setZoom(0.5, of: .back, settles: true)
+        let still = try XCTUnwrap(engine.queue.sync { engine.latest[.back]?.time })
+        waitForPictures(engine, source.inner, after: 0.3, of: .front)
+        XCTAssertEqual(engine.queue.sync { engine.latest[.back]?.time }, still)
+        XCTAssertGreaterThan(engine.queue.sync { engine.latest[.front]?.time.seconds ?? 0 }, still.seconds + 0.2)
+
+        engine.queue.sync {
+            source.answer()
+            source.inner.setSilent([])
+        }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        waitForPictures(engine, source.inner, after: 0.2)
+        XCTAssertGreaterThan(engine.queue.sync { engine.latest[.back]?.time.seconds ?? 0 }, still.seconds)
+    }
+
+    func testAZoomMadeWhileTheLensChangesIsKept() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        engine.queue.sync { source.holdsFormats = true }
+        engine.setZoom(0.5, of: .back, settles: true)
+        engine.setZoom(0.7, of: .back, settles: false)
+        engine.queue.sync {}
+        engine.queue.sync { source.answer() }
+        XCTAssertTrue(wait(engine) { _ in
+            engine.queue.sync { source.inner.lens == .ultraWide && source.zoom[.back] == 1.4 }
+        })
+    }
+
     func testARecordingKeepsItsLensAndZoomsIt() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, _) = try makeEngine {
@@ -1912,6 +1956,71 @@ final class EngineTests: XCTestCase {
         assertSaved(engine)
         engine.setZoom(0.5, of: .back, settles: true)
         XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+    }
+
+    private static let ultraWideAndWide = BackCamera(virtual: [.ultraWide, .wide])
+
+    /// A phone whose ultra-wide and wide lens run as one virtual camera, which costs `surcharge` on top.
+    private func makeVirtualEngine(surcharge: Double = 0) throws -> (CaptureEngine, PhotoOutputSource) {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { $0.dual.resolution = .hd720 }
+        let source = try XCTUnwrap(box.source)
+        source.inner.virtualDevices = [Self.ultraWideAndWide]
+        source.inner.virtualSurcharge = surcharge
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        return (engine, source)
+    }
+
+    func testAVirtualCameraChangesItsLensWithoutANewFormat() throws {
+        let (engine, source) = try makeVirtualEngine()
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, Self.ultraWideAndWide)
+        // Its own zoom counts from the ultra-wide lens.
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 2 } })
+        let applied = engine.queue.sync { source.lighterAsked.count }
+
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 1 } })
+        engine.setZoom(2, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 4 } })
+        XCTAssertEqual(engine.queue.sync { source.lighterAsked.count }, applied)
+    }
+
+    func testOnlyALensTheVirtualCameraLacksChangesTheCamera() throws {
+        let (engine, source) = try makeVirtualEngine()
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .telephoto })
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, BackCamera(.telephoto))
+        XCTAssertNil(engine.snapshot.zoom[.back]?.virtual)
+
+        engine.setZoom(1, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.virtual?.lenses == [.ultraWide, .wide] })
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, Self.ultraWideAndWide)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 2 } })
+    }
+
+    func testARecordingZoomsThroughTheLensesOfAVirtualCamera() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let (engine, source) = try makeVirtualEngine()
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 1 } })
+        let info = try XCTUnwrap(engine.snapshot.zoom[.back])
+        let items = engine.zoomControl.zoom(for: info, maySwitch: false).items
+        XCTAssertEqual(items.filter { $0.state == .unavailable }.map(\.factor), [5])
+        waitForPictures(engine, source.inner, after: 0.2)
+        engine.stopRecording()
+        assertSaved(engine)
+    }
+
+    func testAVirtualCameraThatDoesNotFitLeavesTheSingleLens() throws {
+        let (engine, source) = try makeVirtualEngine(surcharge: 0.5)
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, .wide)
+        XCTAssertNil(engine.snapshot.zoom[.back]?.virtual)
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, BackCamera(.ultraWide))
     }
 
     func testTheSecondPictureTakingTheLensInUseBringsTheWideOneBack() throws {
