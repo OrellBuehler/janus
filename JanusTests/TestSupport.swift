@@ -509,6 +509,8 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     /// While set, the photos of an answer cannot be read.
     var garblesPhotos = false
     private var held: [() -> Void] = []
+    /// While set, the present stands here: what is drawn over a change of the lens moves only as the test moves it.
+    var stoppedClock: Double?
     /// What the last request asked to write into the photos.
     private(set) var requestedPosition: Position?
 
@@ -530,6 +532,10 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
     init(queue: DispatchQueue) {
         inner = SyntheticFrameSource(queue: queue)
         self.queue = queue
+    }
+
+    var now: CMTime {
+        stoppedClock.map { CMTime(seconds: $0, preferredTimescale: 1_000_000_000) } ?? inner.now
     }
 
     var sink: FrameSink? {

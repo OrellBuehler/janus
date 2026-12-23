@@ -1344,14 +1344,18 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     // MARK: Lens glide
 
-    /// The zoom drawn over the preview during a change of the lens, as shown. Tests read it and `isDrawing` through the
-    /// queue.
+    /// The zoom drawn over the preview during a change of the lens, as shown. Tests read it and the two below through
+    /// the queue.
     var drawnZoom: Double? {
         glide.map { $0.zoom(at: glideTime) }
     }
 
     var isDrawing: Bool {
         glideTimer != nil
+    }
+
+    var drawnLeave: LensLeave? {
+        glide?.leaving
     }
 
     /// Now on the clock of the pictures, less what the back ones took to arrive.

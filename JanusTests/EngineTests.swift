@@ -1019,7 +1019,8 @@ final class EngineTests: XCTestCase {
         after seconds: Double,
         of camera: CameraPosition = .back
     ) {
-        let target = engine.source.now.seconds + seconds
+        // The cameras' own clock: a test can stop the one the engine reads.
+        let target = source.now.seconds + seconds
         XCTAssertTrue(
             wait(engine, timeout: 60) { _ in engine.queue.sync { source.delivered[camera]?.seconds ?? 0 } > target },
             soundLog(since: began)
@@ -1836,7 +1837,7 @@ final class EngineTests: XCTestCase {
     }
 
     private func mainLens(_ engine: CaptureEngine) -> Lens? {
-        let source = engine.source as? SyntheticFrameSource
+        let source = engine.source.syntheticCameras
         return engine.queue.sync { source?.lens }
     }
 
@@ -1960,57 +1961,83 @@ final class EngineTests: XCTestCase {
         })
     }
 
-    /// An engine whose back camera takes `gap` seconds to come back with another lens.
-    private func makeExchangingEngine(gap: TimeInterval) throws -> CaptureEngine {
-        let (engine, _) = try makeEngine { _ in }
+    /// An engine whose back camera delivers nothing, so that a change of its lens stays on its way, with what is drawn
+    /// over it, until the test lets pictures through. `still` is the time of the back picture that stands.
+    private func makeWaitingEngine() throws -> (engine: CaptureEngine, source: PhotoOutputSource, still: Double) {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
         engine.start()
         XCTAssertTrue(wait(engine) { $0.isReady })
-        let source = try XCTUnwrap(engine.source.syntheticCameras)
-        waitForPictures(engine, source, after: 0.2)
-        engine.queue.sync { source.exchangeGap = gap }
-        return engine
+        let source = try XCTUnwrap(box.source)
+        waitForPictures(engine, source.inner, after: 0.2)
+        engine.queue.sync { source.inner.setSilent([.back]) }
+        engine.queue.sync {}
+        return (engine, source, backTime(engine))
     }
 
-    private func waitForDrawnZoom(_ engine: CaptureEngine, _ condition: (Double) -> Bool) -> Bool {
-        wait(engine) { _ in engine.queue.sync { engine.drawnZoom }.map(condition) == true }
+    /// The capture time of the back picture the engine shows.
+    private func backTime(_ engine: CaptureEngine) -> Double {
+        engine.queue.sync { engine.latest[.back]?.time.seconds ?? 0 }
+    }
+
+    private func drawnZoom(_ engine: CaptureEngine) -> Double {
+        engine.queue.sync { engine.drawnZoom ?? 0 }
+    }
+
+    private func waitForDrawnZoom(_ engine: CaptureEngine, _ target: Double) -> Bool {
+        wait(engine) { _ in abs(drawnZoom(engine) - target) < 0.01 }
     }
 
     private func waitForTheEndOfTheDrawing(_ engine: CaptureEngine) -> Bool {
         wait(engine) { _ in engine.queue.sync { engine.drawnZoom == nil && !engine.isDrawing } }
     }
 
+    /// Where the drawing over a change of the lens started, once it has.
+    private func waitForLeave(_ engine: CaptureEngine) throws -> LensLeave {
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { engine.drawnLeave != nil } })
+        return try XCTUnwrap(engine.queue.sync { engine.drawnLeave })
+    }
+
     func testTheZoomIsDrawnOnWhileTheBackCameraIsExchanged() throws {
-        // Long enough for a busy machine to see the drawing arrive before the camera does.
-        let engine = try makeExchangingEngine(gap: 3)
+        let (engine, source, still) = try makeWaitingEngine()
         engine.setZoom(5, of: .back, settles: true)
-        XCTAssertTrue(waitForDrawnZoom(engine) { abs($0 - 5) < 0.01 })
-        // The drawing got there alone: the old camera is gone and the new one not there yet.
-        XCTAssertEqual(mainLens(engine), .wide)
+        XCTAssertTrue(waitForDrawnZoom(engine, 5))
+        // The drawing got there on the picture that stands.
+        XCTAssertEqual(backTime(engine), still)
+        engine.queue.sync { source.inner.setSilent([]) }
         XCTAssertTrue(waitForTheEndOfTheDrawing(engine))
         XCTAssertEqual(mainLens(engine), .telephoto)
     }
 
     func testAnotherTapGoesOnFromTheZoomThatIsDrawn() throws {
-        let engine = try makeExchangingEngine(gap: 2)
+        let (engine, source, _) = try makeWaitingEngine()
         engine.setZoom(5, of: .back, settles: true)
-        XCTAssertTrue(waitForDrawnZoom(engine) { $0 > 3 })
-        let before = engine.queue.sync { () -> Double in
-            let drawn = engine.drawnZoom ?? 0
-            engine.setZoom(0.5, of: .back, settles: true)
-            return drawn
+        let leave = try waitForLeave(engine)
+        // The clock of the drawing stands part of the way: a slow machine reads what a fast one does.
+        let midway = leave.began + leave.duration + 0.25
+        engine.queue.sync { source.stoppedClock = midway }
+        let before = drawnZoom(engine)
+        XCTAssertGreaterThan(before, leave.to + 0.1)
+        XCTAssertLessThan(before, 4.9)
+
+        engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertEqual(drawnZoom(engine), before, accuracy: 0.001)
+        engine.queue.sync { source.stoppedClock = midway + LensGlide.turnTime / 2 }
+        XCTAssertLessThan(drawnZoom(engine), before - 0.1)
+        XCTAssertGreaterThan(drawnZoom(engine), 0.6)
+
+        engine.queue.sync {
+            source.stoppedClock = nil
+            source.inner.setSilent([])
         }
-        let after = engine.queue.sync { engine.drawnZoom ?? 0 }
-        XCTAssertGreaterThan(after, 1)
-        XCTAssertLessThanOrEqual(after, before)
-        XCTAssertTrue(waitForDrawnZoom(engine) { abs($0 - 0.5) < 0.01 })
         XCTAssertTrue(waitForTheEndOfTheDrawing(engine))
         XCTAssertEqual(mainLens(engine), .ultraWide)
     }
 
     func testLeavingTheAppDuringALensChangeEndsTheDrawing() throws {
-        let engine = try makeExchangingEngine(gap: 2)
+        let (engine, _, _) = try makeWaitingEngine()
         engine.setZoom(5, of: .back, settles: true)
-        XCTAssertTrue(waitForDrawnZoom(engine) { $0 > 1 })
+        _ = try waitForLeave(engine)
         engine.suspend()
         XCTAssertTrue(engine.queue.sync { engine.drawnZoom == nil && !engine.isDrawing })
     }
