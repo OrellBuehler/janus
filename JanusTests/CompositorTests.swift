@@ -1,6 +1,7 @@
 import CoreVideo
 @testable import Janus
 import JanusKit
+import Metal
 import XCTest
 
 final class CompositorTests: XCTestCase {
@@ -24,6 +25,52 @@ final class CompositorTests: XCTestCase {
         request.output = output
         XCTAssertTrue(compositor.render(request, wait: true))
         return output
+    }
+
+    /// The preview of a request, read back from the GPU as the colour at a normalised position.
+    private func preview(_ request: RenderRequest) throws -> (Double, Double) -> RGB {
+        let compositor = try Compositor()
+        compositor.configure(canvas: canvas, range: .sdr)
+        let (width, height) = (canvas.width, canvas.height)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .private
+        let texture = try XCTUnwrap(compositor.device.makeTexture(descriptor: descriptor))
+        XCTAssertTrue(compositor.composePreview(request, into: texture))
+
+        // The simulator wants the rows of a copy from a texture aligned.
+        let rowBytes = (width * 4 + 255) / 256 * 256
+        let length = rowBytes * height
+        let pixels = try XCTUnwrap(compositor.device.makeBuffer(length: length, options: .storageModeShared))
+        let commands = try XCTUnwrap(compositor.device.makeCommandQueue()?.makeCommandBuffer())
+        let blit = try XCTUnwrap(commands.makeBlitCommandEncoder())
+        blit.copy(
+            from: texture,
+            sourceSlice: 0,
+            sourceLevel: 0,
+            sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+            sourceSize: MTLSize(width: width, height: height, depth: 1),
+            to: pixels,
+            destinationOffset: 0,
+            destinationBytesPerRow: rowBytes,
+            destinationBytesPerImage: length
+        )
+        blit.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        return { x, y in
+            let column = min(Int(x * Double(width)), width - 1)
+            let row = min(Int(y * Double(height)), height - 1)
+            let offset = row * rowBytes + column * 4
+            let bgra = pixels.contents().advanced(by: offset).assumingMemoryBound(to: UInt8.self)
+            let (red, green, blue) = (Double(bgra[2]), Double(bgra[1]), Double(bgra[0]))
+            return RGB(red: red / 255, green: green / 255, blue: blue / 255)
+        }
     }
 
     private func solids(_ range: DynamicRange) throws -> [CameraPosition: CVPixelBuffer] {
@@ -75,6 +122,40 @@ final class CompositorTests: XCTestCase {
             let middle = RGB(red: 0.55, green: 0.45, blue: 0.5)
             try assertColor(TestBuffers.color(in: output, x: x, y: pip.center.y), middle, accuracy: 0.08)
         }
+    }
+
+    func testAPictureDrawnSmallerThanItsPaneHasItsDarkenedSurroundInThePreviewOnly() throws {
+        var request = try RenderRequest(layout: .single(.back), buffers: solids(.sdr))
+        request.turns = [.back: 1]
+        request.drawn = [.back: DrawnPicture(zoom: 0.5)]
+        let color = try preview(request)
+        let back = RGB.backColor
+        let darker = RGB(red: back.red * 0.65, green: back.green * 0.65, blue: back.blue * 0.65)
+        assertColor(color(0.5, 0.5), .backColor)
+        for (x, y) in [(0.02, 0.02), (0.5, 0.05), (0.95, 0.5), (0.98, 0.98)] {
+            assertColor(color(x, y), darker)
+        }
+        // Half way through the band at the edge of the picture, which starts a quarter into the pane.
+        let edge = color(0.2575, 0.5)
+        XCTAssertGreaterThan(edge.blue, darker.blue + 0.05)
+        XCTAssertLessThan(edge.blue, back.blue - 0.05)
+        assertColor(color(0.3, 0.5), .backColor)
+
+        let output = try XCTUnwrap(PixelBuffers.make(width: canvas.width, height: canvas.height, range: .sdr))
+        request.output = output
+        let compositor = try Compositor()
+        compositor.configure(canvas: canvas, range: .sdr)
+        XCTAssertTrue(compositor.render(request, wait: true))
+        try assertColor(TestBuffers.color(in: output, x: 0.02, y: 0.02), .backColor)
+    }
+
+    func testAPictureFadesInOverTheOneThatStoodForIt() throws {
+        let buffers = try solids(.sdr)
+        var request = try RenderRequest(layout: .single(.back), buffers: buffers)
+        let stood = try XCTUnwrap(buffers[.front])
+        request.drawn = [.back: DrawnPicture(opacity: 0.5, under: DrawnPicture.Under(buffer: stood, zoom: 1))]
+        let color = try preview(request)
+        assertColor(color(0.5, 0.5), RGB(red: 0.55, green: 0.45, blue: 0.5), accuracy: 0.08)
     }
 
     func testSplitLayoutsTileTheCanvas() throws {

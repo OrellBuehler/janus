@@ -37,6 +37,10 @@ enum SourceEvent {
     case torch(TorchState)
     /// The audio route has a microphone other than the built-in one.
     case externalMicrophone
+    /// The back camera is about to be exchanged: the old one zooms like this while it still delivers.
+    case lensLeaving(LensLeave)
+    /// The pictures of the back camera are those of the new one from the next on.
+    case lensArrived
 }
 
 /// Receives everything on the queue the source was created with.

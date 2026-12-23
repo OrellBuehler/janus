@@ -50,6 +50,17 @@ public struct LayoutRect: Codable, Hashable, Sendable {
     public func contains(_ point: LayoutPoint, margin: Double = 0) -> Bool {
         point.x >= x - margin && point.x <= maxX + margin && point.y >= y - margin && point.y <= maxY + margin
     }
+
+    /// Where this section of a picture reads from it once the picture is enlarged around `center`; below 1 the section
+    /// can reach past its edges.
+    public func zoomed(by zoom: Double, around center: LayoutPoint) -> LayoutRect {
+        LayoutRect(
+            x: center.x + (x - center.x) / zoom,
+            y: center.y + (y - center.y) / zoom,
+            width: width / zoom,
+            height: height / zoom
+        )
+    }
 }
 
 public struct LayoutInsets: Codable, Hashable, Sendable {

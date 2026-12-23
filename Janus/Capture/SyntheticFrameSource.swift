@@ -153,6 +153,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     private var torchControl = TorchControl()
     private var isTorchAvailable = true
     private var shownZoom: [CameraPosition: Double] = [:]
+    /// What was asked for last: a camera that is exchanged starts there.
+    private var wantedZoom: [CameraPosition: Double] = [:]
     /// The device zoom factors the cameras of the last request have for it.
     var zoom: [CameraPosition: Double] {
         Dictionary(uniqueKeysWithValues: shownZoom.map { camera, shown in (camera, shown / base(of: camera)) })
@@ -184,6 +186,9 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// to set.
     var exchangeGap = 0.2
     private var isExchanging = false
+    /// The old back camera on its way out, and whether the next back picture is the first of the new one.
+    private var leaving: LensLeave?
+    private var announcesBack = false
     private var stops = 0
     private(set) var stabilized: Set<CameraPosition> = []
     private var held: [CameraPosition: [CameraFrame]] = [:]
@@ -318,21 +323,40 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         queue.async {
+            self.wantedZoom = request.zoom
             guard self.exchanges(request), self.exchangeGap > 0 else {
                 self.run(request, completion: completion)
                 return
             }
-            self.isExchanging = true
+            // Like a real camera the old one zooms towards the new one while it still delivers.
+            let leaving = self.leave(for: request)
+            self.leaving = leaving
+            self.sink?.receive(.lensLeaving(leaving))
             let stops = self.stops
-            self.queue.asyncAfter(deadline: .now() + self.exchangeGap) {
-                self.isExchanging = false
-                self.run(request, completion: completion)
-                // Stopped meanwhile: a real session stops once the change is made.
-                if stops != self.stops {
-                    self.halt()
+            self.queue.asyncAfter(deadline: .now() + leaving.duration) {
+                self.isExchanging = true
+                self.queue.asyncAfter(deadline: .now() + self.exchangeGap) {
+                    self.isExchanging = false
+                    self.leaving = nil
+                    self.announcesBack = true
+                    self.run(request, completion: completion)
+                    // Stopped meanwhile: a real session stops once the change is made.
+                    if stops != self.stops {
+                        self.halt()
+                    }
                 }
             }
         }
+    }
+
+    private func leave(for next: SourceRequest) -> LensLeave {
+        let lowest = base(of: .back)
+        let current = max(shownZoom[.back] ?? lowest, lowest)
+        let highest = lowest * (back.isVirtual ? 40 : 20)
+        let wanted = next.zoom[.back] ?? current
+        let target = LensGlide.leave(from: current, to: wanted, old: lowest ... highest)
+        let duration = abs(target - current) > 0.01 ? LensGlide.leaveTime : 0
+        return LensLeave(from: current, to: target, began: now.seconds, duration: duration)
     }
 
     /// Whether only the back camera of the running ones is exchanged.
@@ -455,7 +479,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         }
         self.request = request
         back = request.mode == .single && request.singleCamera == .front ? .wide : camera
-        shownZoom = request.zoom
+        shownZoom = wantedZoom
         active = running.candidate
         stabilized = running.stabilized
         baseRate = running.candidate.pair.frameRate
@@ -496,7 +520,10 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     }
 
     func setZoom(_ factors: [CameraPosition: Double], ramps _: Bool) {
-        queue.async { self.shownZoom = factors }
+        queue.async {
+            self.wantedZoom = factors
+            self.shownZoom = factors
+        }
     }
 
     /// What a camera of the last request shows at a device zoom of 1.
@@ -602,6 +629,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 continue
             }
             guard let buffer = nextBuffer(range: range) else { continue }
+            let ramped = camera == .back ? leaving?.zoom(at: time.seconds) : nil
+            let shown = ramped ?? shownZoom[camera] ?? base(of: camera)
             SyntheticPattern.fill(
                 buffer,
                 camera: camera,
@@ -609,7 +638,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
                 second: request.second,
                 gain: pow(2, bias),
                 // A camera cannot show more than its lens does.
-                zoom: max(shownZoom[camera] ?? base(of: camera), base(of: camera))
+                zoom: max(shown, base(of: camera))
             )
             deliver(CameraFrame(camera: camera, buffer: buffer, time: time), to: sink)
         }
@@ -634,6 +663,10 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             next = oldest
         }
         delivered[next.camera] = next.time
+        if next.camera == .back, announcesBack {
+            announcesBack = false
+            sink.receive(.lensArrived)
+        }
         sink.receive(next)
     }
 
