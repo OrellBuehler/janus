@@ -1,13 +1,14 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="no-js">
 <head>
 <meta charset="utf-8">
+<script>document.documentElement.classList.remove('no-js')</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="apple-itunes-app" content="app-id=6847312414">
 <title>Janus: both cameras, one take</title>
-<meta name="description" content="Janus is a native iPhone camera app that records the front and back camera at the same time, as picture in picture, side by side or stacked.">
+<meta name="description" content="Free iPhone camera app that records front and back at once: sound that follows the picture, automatic cuts and a small picture that follows your face.">
 <meta property="og:title" content="Janus: both cameras, one take">
-<meta property="og:description" content="A native iPhone camera app that records the front and back camera at the same time.">
+<meta property="og:description" content="Records the front and back camera at the same time, with sound that follows the picture, automatic cuts and a small picture that follows your face.">
 <meta property="og:image" content="https://orellbuehler.github.io/janus/assets/icon.png">
 <link rel="icon" type="image/png" href="assets/icon.png">
 <link rel="stylesheet" href="site.css">
@@ -20,11 +21,13 @@
     <span>Janus</span>
   </a>
   <nav>
+    <a href="#features">Features</a>
     <a href="#layouts">Layouts</a>
     <a href="#saving">Saving</a>
     <a href="#formats">Formats</a>
     <a href="#inside">Inside</a>
     <a class="gh" href="https://github.com/OrellBuehler/janus">GitHub</a>
+    <a class="store phone-only" href="https://apps.apple.com/app/id6847312414">App Store</a>
   </nav>
 </header>
 
@@ -34,31 +37,31 @@
   <div class="hero-copy">
     <p class="status"><span class="dot"></span>Out now · iPhone 15 Pro and newer · iOS 26</p>
     <h1>Both cameras.<br>One take.</h1>
-    <p class="lead">Janus records what you see and how you look at it, at the same moment. Picture in picture, side by side or stacked, and you can rearrange the frame while the recording runs. The small picture goes wherever you drop it, tall, square or wide.</p>
-    <p class="get"><a class="cta" href="https://apps.apple.com/app/id6847312414">Get it on the App Store</a><span>Free</span></p>
+    <p class="lead">Janus records what you see and how you look at it, at the same moment. Picture in picture, side by side or stacked, and you can rearrange the frame while the recording runs. The sound can follow the large picture, and the small one can follow your face.</p>
+    <p class="get"><a class="cta" href="https://apps.apple.com/app/id6847312414">Get it on the App Store</a><span>Free</span><a href="#features">See what it can do</a></p>
     <div class="legend">
       <span><i class="sw back"></i>Back camera</span>
       <span><i class="sw front"></i>Front camera</span>
     </div>
-    <p class="try">This phone is live. Drag the small picture, double-tap to swap the cameras, or pick a layout.</p>
+    <p class="try">Try it: drag the small picture, double-tap to swap the cameras, or pick a layout. In the app the small picture can also be square or wide.</p>
   </div>
 
-  <div class="stage" id="layouts">
+  <div class="stage" id="layouts" data-pause>
     <div class="phone">
-      <div class="screen" id="screen" role="application" aria-label="Interactive layout demo">
+      <div class="screen" id="screen" role="group" aria-label="Interactive layout demo">
         <div class="feed" id="feed-back" data-cam="back"></div>
         <div class="feed" id="feed-front" data-cam="front"></div>
         <div class="divider" id="divider"><span></span></div>
-        <div class="badge" id="badge">1080p 30 · SDR · Dual</div>
+        <div class="badge" id="badge">4K 30 · SDR · Dual</div>
         <div class="timer" id="timer" hidden>00:00</div>
         <button class="shutter" id="shutter" type="button" aria-label="Start recording"><span></span></button>
       </div>
     </div>
     <div class="panel">
       <div class="seg" role="group" aria-label="Layout">
-        <button type="button" data-preset="pip" class="on">Picture in picture</button>
-        <button type="button" data-preset="sideBySide">Side by side</button>
-        <button type="button" data-preset="topBottom">Top and bottom</button>
+        <button type="button" data-preset="pip" class="on" aria-pressed="true">Picture in picture</button>
+        <button type="button" data-preset="sideBySide" aria-pressed="false">Side by side</button>
+        <button type="button" data-preset="topBottom" aria-pressed="false">Top and bottom</button>
       </div>
       <button type="button" class="swap" id="swap">Swap cameras</button>
       <div class="code">
@@ -68,25 +71,222 @@
         <pre id="events" class="events">Press the red button, then move things.
 Every change is written down with its time.</pre>
       </div>
-      <p class="note">The pictures are drawings, not app footage. The state shown is a shortened form of what the app keeps.</p>
+      <p class="note">Everything drawn on this page is an illustration, not app footage. The state shown is a shortened form of what the app keeps.</p>
     </div>
+  </div>
+</section>
+
+<section class="band" id="features">
+  <div class="head">
+    <h2>It can follow the people in it</h2>
+    <p>The sound, the cuts and the small picture can each keep up with who is there. All of it happens on your iPhone, and all of it is optional.</p>
+  </div>
+
+  <div class="stars">
+    <article class="star">
+      <div class="demo" id="demo-sound" data-pause>
+        <div class="demo-stage">
+          <div class="mini" id="sound-phone" aria-hidden="true"></div>
+          <div class="waves" aria-hidden="true">
+            <p class="wave back"><span>Back sound</span><span class="bars" data-side="back"></span></p>
+            <p class="wave front"><span>Front sound</span><span class="bars" data-side="front"></span></p>
+          </div>
+        </div>
+        <p class="demo-status" id="sound-status" aria-live="polite">The back picture is large: its sound in full, the front low.</p>
+        <div class="seg quad" role="group" aria-label="Sound in the editor">
+          <button type="button" data-mix="follow" class="on" aria-pressed="true">Follows the large picture</button>
+          <button type="button" data-mix="front" aria-pressed="false">Front</button>
+          <button type="button" data-mix="back" aria-pressed="false">Back</button>
+          <button type="button" data-mix="both" aria-pressed="false">Both equally</button>
+        </div>
+        <div class="demo-controls">
+          <button type="button" class="swap" id="sound-swap">Swap the pictures</button>
+        </div>
+      </div>
+      <div class="star-copy">
+        <h3>Sound follows the picture</h3>
+        <p>With front and back sound, the microphone records one sound facing each way. The large picture is heard in full and the other side low; side by side or stacked, both alike. Two separate files get one side each, and the editor (Library, then Edit) lets you choose what plays.</p>
+        <p class="note">Switch it on under Settings → Sound → Microphone. It needs the front and back cameras: with another back lens, one camera shown twice, the mode One picture or an external microphone, the sound comes from all around.</p>
+      </div>
+    </article>
+
+    <article class="star">
+      <div class="demo" id="demo-cuts" data-pause>
+        <div class="demo-stage">
+          <div class="mini" id="cuts-phone" role="img" aria-label="Two people talk in turns, and the picture of whoever speaks becomes the large one."></div>
+          <dl class="who" aria-hidden="true">
+            <dt>Speaking</dt><dd id="cuts-speaker"></dd>
+            <dt>Large picture</dt><dd id="cuts-large"></dd>
+          </dl>
+        </div>
+        <div class="lanes" id="lanes" aria-hidden="true">
+          <span>You</span><div class="lane" data-lane="front"></div>
+          <span>Them</span><div class="lane" data-lane="back"></div>
+          <span>Cuts</span><div class="lane cuts" data-lane="large"></div>
+          <div class="track"><i id="playhead"></i></div>
+        </div>
+        <p class="demo-status" id="cuts-status" aria-live="polite"></p>
+        <div class="seg" role="group" aria-label="Pace of the cuts">
+          <button type="button" data-pace="calm" aria-pressed="false">Calm</button>
+          <button type="button" data-pace="normal" class="on" aria-pressed="true">Normal</button>
+          <button type="button" data-pace="lively" aria-pressed="false">Lively</button>
+        </div>
+        <div class="demo-controls">
+          <button type="button" class="swap" id="cuts-play">Play the example</button>
+        </div>
+      </div>
+      <div class="star-copy">
+        <h3>Cuts to whoever is speaking</h3>
+        <p>One choice in the editor, <b>Auto cut</b>, makes the picture of whoever is speaking the large one: calm, normal or lively. The cuts are ordinary marks on the timeline: change any of them, or remove them again.</p>
+        <p class="note">It works in picture in picture, on a recording saved as two separate files with front and back sound. It goes by loudness alone, so a gust or someone turning away can mislead it.</p>
+      </div>
+    </article>
+
+    <article class="star">
+      <div class="demo" id="demo-face" data-pause>
+        <div class="demo-stage">
+          <figure>
+            <svg class="cam" viewBox="0 0 90 160" role="img" aria-label="The front camera picture, with a face that moves from side to side and a frame around the part the small picture shows.">
+              <defs>
+                <radialGradient id="warm" cx="50%" cy="20%" r="90%"><stop offset="0" stop-color="#ffb08a"/><stop offset=".45" stop-color="#ff6b3d"/><stop offset="1" stop-color="#8f2c10"/></radialGradient>
+                <g id="person">
+                  <path fill="#2a1109" d="M-30 130V44C-30 25 -16 18 0 18S30 25 30 44V130Z"/>
+                  <circle fill="#2a1109" r="15"/>
+                  <circle fill="#ffd9c7" cx="-5" cy="-2" r="1.7"/><circle fill="#ffd9c7" cx="5" cy="-2" r="1.7"/>
+                  <path fill="none" stroke="#ffd9c7" stroke-width="1.6" stroke-linecap="round" d="M-4.5 5.5Q0 8.5 4.5 5.5"/>
+                </g>
+              </defs>
+              <rect width="90" height="160" fill="url(#warm)"/>
+              <use href="#person" class="mover" x="60" y="60"/>
+              <rect id="face-frame" x="33" y="33" width="54" height="54" rx="7" fill="none" stroke="#fff" stroke-width="1.4" stroke-dasharray="4 3"/>
+            </svg>
+            <figcaption>Front camera</figcaption>
+          </figure>
+          <figure>
+            <svg class="cut-out" id="face-small" viewBox="33 33 54 54" role="img" aria-label="The small picture.">
+              <rect width="90" height="160" fill="url(#warm)"/>
+              <use href="#person" class="mover" x="60" y="60"/>
+            </svg>
+            <figcaption>Small picture</figcaption>
+          </figure>
+        </div>
+        <p class="demo-status" id="face-status" aria-live="polite">The small picture follows the face.</p>
+        <div class="demo-controls">
+          <button type="button" class="switch" id="face-follow" aria-pressed="true">Follow the face</button>
+          <button type="button" class="swap" id="face-play">Play the example</button>
+        </div>
+      </div>
+      <div class="star-copy">
+        <h3>The small picture keeps the face</h3>
+        <p>Switch on <b>Follow the face</b> and the small picture keeps the face near its middle. It moves calmly, and drifts back when the face is gone. Use it while you film, or later in the editor on a two-file recording.</p>
+        <p class="note">Settings → Small picture → Follow the face. Or tap the small picture to choose its section, the part of the camera picture it shows, and use the face button there; dragging the section by hand ends it. Faces are only located on the iPhone, nobody is recognised.</p>
+      </div>
+    </article>
+  </div>
+
+  <h2 class="more-title">And the rest of the camera</h2>
+  <div class="more">
+    <article class="tile half zoom-tile">
+      <div class="zoom">
+        <svg viewBox="0 0 400 220" role="img" aria-label="A lake with a cabin on its shore, shown wider or closer by the zoom buttons.">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c3f7a"/><stop offset=".55" stop-color="#4f86d9"/><stop offset=".85" stop-color="#dfeaf7"/></linearGradient>
+          </defs>
+          <g id="zoom-scene">
+            <rect width="400" height="220" fill="url(#sky)"/>
+            <circle cx="306" cy="48" r="22" fill="#fff"/>
+            <path fill="#5d7fb3" d="M0 140 56 82 108 118 172 56 232 112 288 76 352 126 400 96V160H0Z"/>
+            <path fill="#2c4672" d="M0 146 72 122 130 150 196 128 258 156 320 134 400 158V220H0Z"/>
+            <rect y="162" width="400" height="58" fill="#2a5db0"/>
+            <path fill="#6fa8ff" opacity=".4" d="M40 180h16v1H40zM150 196h14v1h-14zM262 188h12v1h-12zM346 204h16v1h-16zM96 208h14v1H96z"/>
+            <path fill="#172740" d="M206 166c14-8 62-9 82 0z"/>
+            <path fill="#f4f1ea" d="M236 154h24v11h-24z"/>
+            <path fill="#ff6b3d" d="M232 155 248 145 264 155Z"/>
+            <path fill="#172740" d="M240 158h5v7h-5zM250 157h5v4h-5z"/>
+            <path fill="#0e1016" d="M218 165 221 148 224 165zM226 165 228.5 153 231 165zM266 165 270 146 274 165z"/>
+            <path fill="#f4f1ea" d="M288 178h18l-3 4h-12zM296 177v-13l8 13z"/>
+          </g>
+        </svg>
+        <div class="pill" role="group" aria-label="Zoom">
+          <button type="button" data-zoom="0.5" aria-pressed="false" aria-label="Zoom 0.5">.5</button>
+          <button type="button" data-zoom="1" class="on" aria-pressed="true" aria-label="Zoom 1">1</button>
+          <button type="button" data-zoom="2" aria-pressed="false" aria-label="Zoom 2">2</button>
+          <button type="button" data-zoom="5" aria-pressed="false" aria-label="Zoom 5">5</button>
+        </div>
+      </div>
+      <div class="tile-copy">
+        <h3>Zoom with the real lenses</h3>
+        <p>Tap 0.5, 1, 2 or the telephoto factor above the shutter, or pinch the large picture. The back camera switches to its ultra-wide or telephoto lens, where your iPhone has one.</p>
+        <p class="note">While recording, a factor may use digital zoom instead of another lens, or be greyed out.</p>
+      </div>
+    </article>
+
+    <article class="tile half">
+      <h3>At the viewfinder</h3>
+      <ul class="tools">
+        <li>
+          <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><path fill="#ffd08a" d="M20 6 32 17H8Z" opacity=".55"/><path fill="#f4f1ea" d="M14 17h12l-2 6v11h-8V23Z"/></svg>
+          <div><b>Torch</b><span>The light beside the back camera, also while recording.</span></div>
+        </li>
+        <li>
+          <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><circle cx="20" cy="22" r="11" fill="none" stroke="#f4f1ea" stroke-width="2.5"/><path fill="none" stroke="#ff6b3d" stroke-width="2.5" stroke-linecap="round" d="M20 22v-7M16 6h8"/></svg>
+          <div><b>Self-timer</b><span>Counts down before a photo or a video: 3, 5 or 10 seconds, or your own wait of up to 60.</span></div>
+        </li>
+        <li>
+          <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><path stroke="#a2a7b3" stroke-width="1.5" d="M15.5 7v26M24.5 7v26M7 15.5h26M7 24.5h26"/><path stroke="#58d39b" stroke-width="2.5" stroke-linecap="round" d="M11 20h18"/></svg>
+          <div><b>Grid and level</b><span>Thirds and a level over the preview. Neither shows in what is recorded.</span></div>
+        </li>
+        <li>
+          <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><rect x="12" y="6" width="17" height="28" rx="4" fill="none" stroke="#f4f1ea" stroke-width="2.5"/><path stroke="#ff6b3d" stroke-width="3" stroke-linecap="round" d="M8 12v5M8 21v5M33 18v8"/></svg>
+          <div><b>Buttons as shutter</b><span>The volume buttons and Camera Control record or take a photo, whichever you choose.</span></div>
+        </li>
+      </ul>
+    </article>
+
+    <article class="tile">
+      <svg class="icon" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><path fill="none" stroke="#ffd08a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M9 15V9h6M25 9h6v6M31 25v6h-6M15 31H9v-6"/><circle cx="20" cy="20" r="4.5" fill="#ffd08a"/></svg>
+      <h3>Focus and exposure</h3>
+      <p>Tap the large picture to focus there, then drag up or down for brighter or darker. Touch and hold locks focus and exposure. The <b>EV</b> button sets the brightness of both cameras.</p>
+    </article>
+    <article class="tile">
+      <svg class="icon" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><path fill="none" stroke="#a2a7b3" stroke-width="2" stroke-linecap="round" d="M7 15q3-7 6.500 0t6.500 0 6.500 0 6.500 0"/><path stroke="#6fa8ff" stroke-width="3" stroke-linecap="round" d="M7 27h26"/></svg>
+      <h3>Steadier videos</h3>
+      <p>Switch on stabilization for filming on the move. The picture gets a little narrower, and a camera or format that cannot take it runs without.</p>
+    </article>
+    <article class="tile">
+      <svg class="icon" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#2a2e39"/><path fill="#ff6b3d" d="M20 34S10 23.5 10 16.500a10 10 0 0 1 20 0C30 23.500 20 34 20 34Z"/><circle cx="20" cy="16.500" r="3.500" fill="#f4f1ea"/></svg>
+      <h3>The place, only if you ask</h3>
+      <p>Photos and videos can keep where they were taken. <b>Save location</b> is off until you switch it on, and anyone you give such a file to can see the place. <a href="privacy.html">Privacy</a></p>
+    </article>
+  </div>
+  <div class="also">
+    <h3>Also in there</h3>
+    <ul>
+      <li><b>Which part the small picture shows.</b> Tap it, then drag and pinch inside.</li>
+      <li><b>Layout over time.</b> Change it in the editor while the video plays, and the change is kept from there.</li>
+      <li><b>Corners and soft edge.</b> From a rectangle to a circle, with a hard or a fading edge.</li>
+      <li><b>Video quality.</b> Five steps, about 15 to 50 Mbit/s for 4K 30 in SDR.</li>
+      <li><b>Photos.</b> A real one from each camera, composed as on screen or kept as two files, in a size you pick.</li>
+      <li><b>Mirrored front camera.</b> On from the start, and you can switch it off.</li>
+      <li><b>Also delete from Photos.</b> Switch it on, and deleting a recording removes its copies too, after iOS asks.</li>
+    </ul>
   </div>
 </section>
 
 <section class="band" id="saving">
   <div class="head">
     <h2>Decide the frame now, or later</h2>
-    <p>Two ways to save a recording. Pick per recording what matters more: a file that is ready to send, or the freedom to change your mind.</p>
+    <p>Two ways to save, under Settings → Saving → Save mode: a file that is ready to send, or the freedom to change your mind.</p>
   </div>
-  <div class="modes">
+  <div class="modes" data-pause>
     <article class="mode">
       <div class="flow">
         <div class="streams"><span class="chip back">back</span><span class="chip front">front</span></div>
         <div class="pipe one"><i></i><i></i></div>
-        <div class="files"><span class="file">Janus_0007.mov</span></div>
+        <div class="files"><span class="file">REC_0007.mov</span></div>
       </div>
-      <h3>One file</h3>
-      <p>Both cameras are composed live into a single HEVC video, exactly as the preview showed it. Ready to share the moment you stop.</p>
+      <h3>One composited file</h3>
+      <p>Both cameras are composed live into a single HEVC video, laid out as the preview showed it. Ready to share the moment you stop.</p>
     </article>
     <article class="mode">
       <div class="flow">
@@ -94,22 +294,22 @@ Every change is written down with its time.</pre>
         <div class="pipe two"><i></i><i></i></div>
         <div class="files"><span class="file back">_back.mov</span><span class="file front">_front.mov</span><span class="file json">.json</span></div>
       </div>
-      <h3>Two files and a sidecar</h3>
-      <p>Each camera keeps its own full-quality file. A small JSON file remembers every layout change with its time, so the same take can be put together again.</p>
+      <h3>Two separate files</h3>
+      <p>Each camera keeps its own full-quality file. A small JSON file beside them, the sidecar, remembers every layout change with its time, so the same take can be put together again.</p>
     </article>
   </div>
 
   <div class="recompose">
     <div class="recompose-copy">
       <h3>Same take, new frame</h3>
-      <p>Export a two-file recording as one video whenever you like: with the layout you used while filming, or with another one. A preview shows the result before you export, and in picture in picture you drag the small picture to where you want it. The originals stay untouched.</p>
+      <p>Export two separate files as one video whenever you like, with the layout from filming or another one. The editor shows the result first, and in picture in picture you drag the small picture where you want it. The originals stay untouched.</p>
       <div class="seg small" role="group" aria-label="Main camera for the export">
-        <button type="button" data-primary="back" class="on">Back as main</button>
-        <button type="button" data-primary="front">Front as main</button>
+        <button type="button" data-primary="back" class="on" aria-pressed="true">Back as main</button>
+        <button type="button" data-primary="front" aria-pressed="false">Front as main</button>
       </div>
     </div>
     <div class="minis" id="minis">
-      <figure><div class="mini" data-preset="pip"></div><figcaption>As recorded</figcaption></figure>
+      <figure><div class="mini" data-preset="pip" data-fixed="back"></div><figcaption>As recorded</figcaption></figure>
       <figure><div class="mini" data-preset="sideBySide"></div><figcaption>Side by side</figcaption></figure>
       <figure><div class="mini" data-preset="topBottom"></div><figcaption>Top and bottom</figcaption></figure>
     </div>
@@ -122,23 +322,23 @@ Every change is written down with its time.</pre>
     <p>Running two cameras at once costs more than the hardware can always give. Janus measures on your device which combination of resolution, frame rate and colour depth fits, and takes the best one that does.</p>
   </div>
   <div class="probe">
-    <div class="ladder" id="ladder" aria-label="Example of a format measurement">
-      <div class="rung" data-cost="1.84"><span class="fmt">4K 60</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="1.31"><span class="fmt">4K 30</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="1.12"><span class="fmt">1080p 60</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="0.78"><span class="fmt">1080p 30</span><span class="bar"><i></i></span><span class="res"></span></div>
+    <div class="ladder" id="ladder" role="group" aria-label="Example of a format measurement">
+      <div class="rung over" data-cost="1.84" style="--w: 92"><span class="fmt">4K 60 HDR</span><span class="bar"><i></i></span><span class="res">cost 1.84 · no</span></div>
+      <div class="rung over" data-cost="1.31" style="--w: 65.5"><span class="fmt">1080p 60 HDR</span><span class="bar"><i></i></span><span class="res">cost 1.31 · no</span></div>
+      <div class="rung over" data-cost="1.12" style="--w: 56"><span class="fmt">4K 60 SDR</span><span class="bar"><i></i></span><span class="res">cost 1.12 · no</span></div>
+      <div class="rung fits" data-cost="0.78" style="--w: 39"><span class="fmt">1080p 60 SDR</span><span class="bar"><i></i></span><span class="res">cost 0.78 · used</span></div>
       <p class="limit">limit 1.0</p>
     </div>
     <div class="probe-copy">
       <ul class="facts">
         <li><b>Nothing is hard-coded.</b> The table of what works is measured once per device and system version, then remembered.</li>
-        <li><b>HDR when you want it.</b> The default is 4K at 30 frames in SDR, which the phone can hold. Choose 10-bit HLG or 60 frames in Settings; if both cameras cannot carry it together, the app falls back to SDR at the same size.</li>
+        <li><b>HDR when you want it.</b> The default is 4K at 30 frames in SDR, which the phone can hold. Choose 10-bit HLG or 60 frames in Settings. If both cameras cannot carry that, the app takes a smaller size, and drops HDR only when no size has it. A size you set yourself stays.</li>
         <li><b>Settings that cannot work are greyed out</b> and say why, instead of failing after you tap record.</li>
-        <li><b>One camera, full power.</b> Single-camera mode reaches the formats that two cameras cannot.</li>
+        <li><b>One camera, full power.</b> The mode <b>One picture</b> records a single camera, in formats that two cannot reach.</li>
         <li><b>Not only the selfie camera.</b> The second picture can also come from the ultra-wide or telephoto lens on the back, where the phone can run it next to the main camera, or be a zoomed crop of the same camera.</li>
       </ul>
       <button type="button" class="swap" id="rerun">Run the example again</button>
-      <p class="note">Example with invented numbers. The real values come from your iPhone and show up under Settings → Diagnostics.</p>
+      <p class="note">The example asks two cameras for 60 frames in HDR, with invented numbers. The real values come from your iPhone and show up under Settings → Diagnostics.</p>
     </div>
   </div>
 </section>
@@ -148,9 +348,9 @@ Every change is written down with its time.</pre>
     <h2>Made for the moments that go wrong</h2>
   </div>
   <div class="grid">
-    <article><span class="glyph heat"></span><h3>Gets warm, slows down</h3><p>A hot recording lowers its frame rate and tells you, instead of stopping. While nothing records the cameras run a lighter format, and they pause after two minutes without a touch.</p></article>
+    <article><span class="glyph heat"></span><h3>Gets warm, slows down</h3><p>A hot recording lowers its frame rate and tells you. Only a phone too hot for its camera stops it, and then it is saved. While nothing records the cameras run a lighter format, and they pause after two minutes without a touch.</p></article>
     <article><span class="glyph call"></span><h3>A call comes in</h3><p>Whatever interrupts the camera, the recording is closed properly. What you filmed up to then plays.</p></article>
-    <article><span class="glyph photo"></span><h3>Photos too</h3><p>One tap takes a real photo with each camera and composes them in the layout on screen, with the lens details of the main picture.</p></article>
+    <article><span class="glyph photo"></span><h3>Leaving right after a photo</h3><p>If you leave the app before the photo is there, Janus saves the frame from the video at the moment you pressed: smaller, but not lost.</p></article>
     <article><span class="glyph lock"></span><h3>Stays on the phone</h3><p>No account, no tracking, no network code. Recordings go to the app's library and, if you allow it, to Photos.</p></article>
   </div>
 </section>
@@ -163,12 +363,12 @@ Every change is written down with its time.</pre>
   <ol class="pipeline">
     <li><b>Capture</b><span>One multi-camera session, both sensors, buffers left in sensor orientation</span></li>
     <li><b>Compose</b><span>A Metal shader places, crops, rotates and rounds each picture in its own colour encoding</span></li>
-    <li><b>Show</b><span>The same frame goes to the preview, so what you see is what is written</span></li>
+    <li><b>Show</b><span>The preview is drawn from the same pictures and layout, so what you see is what gets written</span></li>
     <li><b>Write</b><span>HEVC in a .mov, 8-bit SDR or 10-bit HLG, with sound</span></li>
   </ol>
   <div class="numbers">
     <div><b>0</b><span>dependencies</span></div>
-    <div><b>255</b><span>logic tests, run on Linux</span></div>
+    <div><b>680+</b><span>logic tests, run on Linux</span></div>
     <div><b>1</b><span>layout model for preview, recording and export</span></div>
     <div><b>2</b><span>languages: English and German</span></div>
   </div>
