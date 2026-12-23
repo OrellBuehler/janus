@@ -1887,6 +1887,34 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in deviceZoom(engine)[.back] == 1.4 })
     }
 
+    func testTheFrontCameraGoesOnWhileTheBackOneChangesItsLens() throws {
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { _ in }
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        let source = try XCTUnwrap(box.source)
+        waitForPictures(engine, source.inner, after: 0.2)
+        // The back camera is away for as long as the test holds the answer.
+        engine.queue.sync {
+            source.holdsFormats = true
+            source.inner.setSilent([.back])
+        }
+        engine.queue.sync {}
+        engine.setZoom(0.5, of: .back, settles: true)
+        let still = try XCTUnwrap(engine.queue.sync { engine.latest[.back]?.time })
+        waitForPictures(engine, source.inner, after: 0.3, of: .front)
+        XCTAssertEqual(engine.queue.sync { engine.latest[.back]?.time }, still)
+        XCTAssertGreaterThan(engine.queue.sync { engine.latest[.front]?.time.seconds ?? 0 }, still.seconds + 0.2)
+
+        engine.queue.sync {
+            source.answer()
+            source.inner.setSilent([])
+        }
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.running == .ultraWide })
+        waitForPictures(engine, source.inner, after: 0.2)
+        XCTAssertGreaterThan(engine.queue.sync { engine.latest[.back]?.time.seconds ?? 0 }, still.seconds)
+    }
+
     func testARecordingKeepsItsLensAndZoomsIt() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, _) = try makeEngine {

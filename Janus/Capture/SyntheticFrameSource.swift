@@ -166,6 +166,11 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// How many pictures a second the cameras deliver at most, whatever their format says: a simulator composes and
     /// encodes them in software. For tests to set before the cameras start.
     var mostPictures: Int
+    /// How long the back camera is away while it is exchanged for another lens; the front camera goes on. For tests
+    /// to set.
+    var exchangeGap = 0.2
+    private var isExchanging = false
+    private var stops = 0
     private(set) var stabilized: Set<CameraPosition> = []
     private var held: [CameraPosition: [CameraFrame]] = [:]
     private var silent: Set<CameraPosition> = []
@@ -293,72 +298,97 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func apply(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
         queue.async {
-            self.timer?.cancel()
-            self.timer = nil
-            self.held = [:]
-            func supports(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
-                self.stabilizationSupport.contains(camera)
-            }
-            func cost(_ candidate: Candidate, _ stabilized: Set<CameraPosition>) -> Double {
-                self.cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : self.stabilizationSurcharge)
-            }
-            /// The order of the tries is that of the real cameras.
-            func usable(
-                _ candidates: [Candidate],
-                like: Set<CameraPosition>? = nil
-            ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
-                for candidate in candidates {
-                    let asked = like ?? StabilizationPolicy.cameras(
-                        wanted: request.stabilizes(candidate),
-                        pair: candidate.pair,
-                        supports: supports
-                    )
-                    for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
-                        if request.mode == .single || cost(candidate, stabilized) <= 1 {
-                            return (candidate, stabilized)
-                        }
-                    }
-                }
-                return nil
-            }
-            func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
-                CapabilityEntry(
-                    mode: request.mode,
-                    range: choice.candidate.pair.range,
-                    rung: choice.candidate.rung,
-                    supported: true,
-                    pair: choice.candidate.pair,
-                    hardwareCost: request.mode == .dual ? cost(choice.candidate, choice.stabilized) : nil,
-                    second: request.second
-                )
-            }
-            guard let target = usable(request.plan) else {
-                self.reportTorch()
-                completion(nil)
+            guard self.exchanges(request), self.exchangeGap > 0 else {
+                self.run(request, completion: completion)
                 return
             }
-            var running = target
-            if let previewPlan = request.previewPlan {
-                let candidates = StabilizationPolicy.previews(
-                    previewPlan(target.candidate),
-                    stabilizing: target.stabilized,
+            self.isExchanging = true
+            let stops = self.stops
+            self.queue.asyncAfter(deadline: .now() + self.exchangeGap) {
+                self.isExchanging = false
+                self.run(request, completion: completion)
+                // Stopped meanwhile: a real session stops once the change is made.
+                if stops != self.stops {
+                    self.halt()
+                }
+            }
+        }
+    }
+
+    /// Whether only the back lens of the running cameras changes.
+    private func exchanges(_ next: SourceRequest) -> Bool {
+        guard timer != nil, let request, request.mode == next.mode, request.second == next.second,
+              next.mode == .dual || request.singleCamera == next.singleCamera
+        else { return false }
+        return request.lens != next.lens
+    }
+
+    private func run(_ request: SourceRequest, completion: @escaping @Sendable (AppliedFormat?) -> Void) {
+        self.timer?.cancel()
+        self.timer = nil
+        held = [:]
+        func supports(_ camera: CameraPosition, _: FormatDescriptor) -> Bool {
+            stabilizationSupport.contains(camera)
+        }
+        func cost(_ candidate: Candidate, _ stabilized: Set<CameraPosition>) -> Double {
+            self.cost(of: candidate.rung) + (stabilized.isEmpty ? 0 : stabilizationSurcharge)
+        }
+        /// The order of the tries is that of the real cameras.
+        func usable(
+            _ candidates: [Candidate],
+            like: Set<CameraPosition>? = nil
+        ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
+            for candidate in candidates {
+                let asked = like ?? StabilizationPolicy.cameras(
+                    wanted: request.stabilizes(candidate),
+                    pair: candidate.pair,
                     supports: supports
                 )
-                running = usable(candidates, like: target.stabilized) ?? target
+                for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
+                    if request.mode == .single || cost(candidate, stabilized) <= 1 {
+                        return (candidate, stabilized)
+                    }
+                }
             }
-            self.request = request
-            self.active = running.candidate
-            self.stabilized = running.stabilized
-            self.baseRate = running.candidate.pair.frameRate
-            self.currentFrameRate = running.candidate.pair.frameRate
-            let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: self.period(at: running.candidate.pair.frameRate))
-            timer.setEventHandler { [weak self] in self?.tick() }
-            timer.resume()
-            self.timer = timer
-            self.reportTorch()
-            completion(AppliedFormat(target: entry(target), running: entry(running), stabilized: running.stabilized))
+            return nil
         }
+        func entry(_ choice: (candidate: Candidate, stabilized: Set<CameraPosition>)) -> CapabilityEntry {
+            CapabilityEntry(
+                mode: request.mode,
+                range: choice.candidate.pair.range,
+                rung: choice.candidate.rung,
+                supported: true,
+                pair: choice.candidate.pair,
+                hardwareCost: request.mode == .dual ? cost(choice.candidate, choice.stabilized) : nil,
+                second: request.second
+            )
+        }
+        guard let target = usable(request.plan) else {
+            reportTorch()
+            completion(nil)
+            return
+        }
+        var running = target
+        if let previewPlan = request.previewPlan {
+            let candidates = StabilizationPolicy.previews(
+                previewPlan(target.candidate),
+                stabilizing: target.stabilized,
+                supports: supports
+            )
+            running = usable(candidates, like: target.stabilized) ?? target
+        }
+        self.request = request
+        active = running.candidate
+        stabilized = running.stabilized
+        baseRate = running.candidate.pair.frameRate
+        currentFrameRate = running.candidate.pair.frameRate
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: period(at: running.candidate.pair.frameRate))
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        self.timer = timer
+        reportTorch()
+        completion(AppliedFormat(target: entry(target), running: entry(running), stabilized: running.stabilized))
     }
 
     func capFrameRate(_ rate: Int?) {
@@ -448,12 +478,17 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
 
     func stop(completion: (@Sendable () -> Void)?) {
         queue.async {
-            self.timer?.cancel()
-            self.timer = nil
-            self.held = [:]
-            self.reportTorch()
+            self.stops += 1
+            self.halt()
             completion?()
         }
+    }
+
+    private func halt() {
+        timer?.cancel()
+        timer = nil
+        held = [:]
+        reportTorch()
     }
 
     private func tick() {
@@ -462,7 +497,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         let time = CMClockGetTime(CMClockGetHostTimeClock())
         playSound(until: time, into: sink)
         let cameras: [CameraPosition] = request.mode == .dual ? [.back, .front] : [request.singleCamera]
-        for camera in cameras where !silent.contains(camera) {
+        for camera in cameras where !silent.contains(camera) && !(isExchanging && camera == .back) {
             let width = longSide
             let height = shortSide
             let range = active.pair.range

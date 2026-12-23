@@ -131,6 +131,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var appliedCeiling = ThermalCeiling.none
     private var isConfiguring = false
     private var needsConfigure = false
+    /// Only the back camera is being exchanged: the pictures stay, and the front camera keeps them moving.
+    private var isChangingLens = false
+    /// When the last picture of the driving camera came during such a change.
+    private var driverSeen: CFTimeInterval = 0
+    /// The source was stopped, or has yet to run: what it showed before is old.
+    private var camerasStopped = true
     /// The session runs the lighter preview format, not the one in `active`.
     private var runningPreview = false
     private var startPending = false
@@ -315,6 +321,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// cameras is measured the first time it is wanted.
     private func probe(_ second: SecondSource, then next: @escaping @Sendable () -> Void) {
         isConfiguring = true
+        isChangingLens = false
+        camerasStopped = true
         publish { $0.isReady = false }
         let started = Date()
         source.probe(second: second) { rows in
@@ -355,7 +363,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             self.publish { $0.isStarting = false }
             self.finishRecording(reason: .interrupted, then: completion)
-            self.source.stop(completion: nil)
+            self.stopCameras()
         }
     }
 
@@ -407,6 +415,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         isSuspended = true
         startPrepared = false
+        stopCameras()
+    }
+
+    private func stopCameras() {
+        camerasStopped = true
+        isChangingLens = false
         source.stop(completion: nil)
     }
 
@@ -681,20 +695,20 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         zoomInfos = Dictionary(uniqueKeysWithValues: slots.map { slot in
             (slot, zoomInfo(for: slot, mode: mode, second: second, shownTwice: shownTwice, lens: lens))
         })
+        var changesLens = false
         if cameras != cameraSet {
             // The tapped place and the faces belong to the cameras before: the new ones must not start with them.
             // Another back lens leaves the front camera as it was.
             var withThisLens = cameraSet
             withThisLens?.lens = cameras.lens
             let onlyLens = withThisLens == cameras
+            changesLens = onlyLens && !camerasStopped && active != nil
             cameraSet = cameras
-            if onlyLens {
-                faces.reset(.back)
-            } else {
+            if !onlyLens {
                 faces.reset()
-            }
-            if !onlyLens || faceCamera(of: layout) == .back {
                 lock.withLock { sharedFaceAim = nil }
+            } else if !changesLens {
+                forgetBackFaces()
             }
             updateExposure { control in
                 if !onlyLens || control.spot?.camera == .back {
@@ -707,7 +721,13 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         applyZoom()
         let previousLens = runningLens
         runningLens = lens
-        latest = [:]
+        if isChangingLens, !changesLens {
+            endLensChange()
+        }
+        isChangingLens = changesLens
+        if !changesLens {
+            latest = [:]
+        }
         let began = CACurrentMediaTime()
         source.apply(request) { applied in
             if applied == nil, lens != .wide {
@@ -727,6 +747,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
             let running = applied?.running
             self.isConfiguring = false
+            self.camerasStopped = applied == nil || self.isSuspended
+            if applied == nil {
+                self.isChangingLens = false
+            }
             self.mode = mode
             self.second = second
             self.shownTwice = shownTwice
@@ -840,6 +864,19 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
+    /// What was found in the picture of one back lens says nothing about another.
+    private func forgetBackFaces() {
+        faces.reset(.back)
+        if faceCamera(of: layout) == .back {
+            lock.withLock { sharedFaceAim = nil }
+        }
+    }
+
+    private func endLensChange() {
+        isChangingLens = false
+        forgetBackFaces()
+    }
+
     /// While nothing records the camera runs a lighter format; a recording or a photo needs the full one.
     private var holdsFullFormat: Bool {
         startPending || startPrepared || (photoPending && !photoViaOutputs && !photoWaits)
@@ -909,6 +946,14 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     // MARK: FrameSink
 
     func receive(_ frame: CameraFrame) {
+        if isChangingLens {
+            // The first back picture after the change ends it.
+            guard !isConfiguring, frame.camera == driver else {
+                keepMoving(frame)
+                return
+            }
+            endLensChange()
+        }
         guard !isConfiguring, active != nil else { return }
         let time = frame.time.seconds
         if reportsArrival {
@@ -945,6 +990,21 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             finishRecording(reason: stopping?.reason)
         }
         dropUnpairedStabilization()
+    }
+
+    /// While the back camera is exchanged its last picture stays, and the front camera draws the screen once the back
+    /// one is quiet.
+    private func keepMoving(_ frame: CameraFrame) {
+        guard !isSuspended, active != nil else { return }
+        latest[frame.camera] = frame
+        let now = CACurrentMediaTime()
+        if frame.camera == driver {
+            driverSeen = now
+        } else if now - driverSeen < 2.5 / Double(cappedRate ?? runningRate) {
+            return
+        }
+        guard latest[driver] != nil else { return }
+        render(at: frame.time, together: false, isNewest: true)
     }
 
     /// The pairing bridges a few frames only. Cameras further apart run without stabilization, which is remembered
@@ -1049,6 +1109,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             Diagnostics.shared.log("session", "interruption ended")
         case let .failed(message):
             Diagnostics.shared.log("session", "runtime error: \(message)")
+            camerasStopped = true
+            isChangingLens = false
             // A runtime error leaves the session stopped: bring it back, but not in a loop. A restart that
             // works needs no message.
             let restarting = !isSuspended && restarts.take(at: CACurrentMediaTime())
@@ -1114,7 +1176,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             if let photo = takePending() {
                 takePhoto(photo, from: pictures(of: photo))
             }
-            source.stop(completion: nil)
+            stopCameras()
             isSuspended = true
             stoppedForHeat = true
         }
@@ -1382,6 +1444,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func beginRecording() {
         guard recorder == nil, let active, let pair = active.pair else { return }
+        // The picture that stands in for the new camera is not to get into the files or a photo.
+        if isChangingLens {
+            latest[driver] = nil
+            endLensChange()
+        }
         // The recording runs on this lens: a switch that was asked for and not done yet is off.
         if zoomInfos[.back]?.isShownTwice == false {
             wantedLens = runningLens
@@ -1673,7 +1740,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     /// The photo is taken from the first frame at the full format; the lighter preview format comes back after.
     private func takePhotoWhenReady() {
-        guard photoPending, !photoViaOutputs, !photoWaits, !isConfiguring, active != nil else { return }
+        // The back picture that stands during a change of the lens is from before it.
+        guard photoPending, !photoViaOutputs, !photoWaits, !isConfiguring, !isChangingLens, active != nil
+        else { return }
         if recorder == nil, runningPreview { return }
         guard hasEveryPicture(latest), let photo = takePending() else { return }
         takePhoto(photo, from: latest)
