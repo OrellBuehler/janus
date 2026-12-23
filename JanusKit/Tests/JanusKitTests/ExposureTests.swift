@@ -73,16 +73,20 @@ struct ExposureLockTests {
     @Test func aLockedPlaceOutlivesTheSceneButNotTheNextTap() {
         var control = ExposureControl()
         control.tap(.back, at: .center)
+        #expect(!control.isLocked(.back))
         control.sceneChanged()
         #expect(control.spot == nil)
 
         control.tap(.back, at: .center, locks: true)
+        #expect(control.isLocked(.back))
+        #expect(!control.isLocked(.front))
         control.sceneChanged()
         #expect(control.spot?.isLocked == true)
         #expect(control.cameras(shownTwice: false)[.back]?.isLocked == true)
         #expect(control.cameras(shownTwice: false)[.front] == .auto)
 
         control.tap(.front, at: .center)
+        #expect(!control.isLocked(.front))
         #expect(control.spot?.isLocked == false)
         #expect(control.cameras(shownTwice: false)[.back] == .auto)
     }
@@ -301,5 +305,21 @@ struct ExposureGestureTests {
     @Test func theDividerKeepsItsDrag() {
         let layout = LayoutState.preset(.topBottom, canvasAspect: portraitAspect)
         #expect(!sets(layout, from: LayoutPoint(x: 0.2, y: 0.49), spot: LayoutPoint(x: 0.2, y: 0.45)))
+    }
+}
+
+struct ExposureCorrectionTests {
+    private let held = LockedExposure(duration: 0.01, iso: 100, bias: 0)
+
+    @Test func theSameLightNeedsNoCorrection() {
+        #expect(held.correction(duration: 0.01, iso: 100, bias: 0) == 0)
+        // Measured with a brighter setting, which the result already has in it.
+        #expect(held.correction(duration: 0.01, iso: 200, bias: 1) == 0)
+    }
+
+    @Test func aBrighterResultIsTakenBack() {
+        #expect(held.correction(duration: 0.01, iso: 200, bias: 0) == -1)
+        #expect(held.correction(duration: 0.005, iso: 100, bias: 0) == 1)
+        #expect(held.correction(duration: 0, iso: 100, bias: 0) == 0)
     }
 }

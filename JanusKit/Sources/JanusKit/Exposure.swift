@@ -70,6 +70,14 @@ public struct LockedExposure: Hashable, Sendable {
         let iso = (light / time).clamped(limits.iso.lowerBound, limits.iso.upperBound)
         return ((light / iso).clamped(limits.duration.lowerBound, limits.duration.upperBound), iso)
     }
+
+    /// For a camera that cannot be set by hand and was locked again, at `duration` and `iso` with `bias` set: what to
+    /// add to a wanted bias for it to give the light of the first lock.
+    public func correction(duration: Double, iso: Double, bias: Double) -> Double {
+        let measured = duration * iso
+        guard measured > 0 else { return 0 }
+        return bias - self.bias + log2(self.duration * self.iso / measured)
+    }
 }
 
 /// The exposure as set on the camera screen. The dial holds for every camera until it is moved again. A tap on a
@@ -104,6 +112,10 @@ public struct ExposureControl: Hashable, Sendable {
     public mutating func tap(_ camera: CameraPosition, at point: LayoutPoint, locks: Bool = false) {
         taps += 1
         spot = Spot(camera: camera, point: point, tap: taps, isLocked: locks)
+    }
+
+    public func isLocked(_ camera: CameraPosition) -> Bool {
+        spot?.camera == camera && spot?.isLocked == true
     }
 
     public mutating func adjustSpot(by delta: Double) {

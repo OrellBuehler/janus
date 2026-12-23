@@ -75,6 +75,38 @@ struct AppliedFormat {
     var zoomLimits: [CameraPosition: ClosedRange<Double>] = [:]
     /// The cameras the running format stabilizes: their frames arrive later than they were captured.
     var stabilized: Set<CameraPosition> = []
+    /// The device behind the main back picture.
+    var back = BackCamera.wide
+    /// What that shows at a device zoom of 1, relative to the wide lens.
+    var backFactor = 1.0
+}
+
+/// A back camera with the formats wanted of it.
+struct CameraCandidates {
+    var camera: BackCamera
+    var plan: [Candidate]
+    /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
+    var previewPlan: (@Sendable (Candidate) -> [Candidate])?
+    /// What `previewPlan` is while nothing records and no lock holds the format: a camera is chosen for that too.
+    var idlePlan: (@Sendable (Candidate) -> [Candidate])?
+
+    /// Whether a lighter format with the same stabilization can run after `target` while nothing records.
+    func idlesLighter(
+        after target: Candidate,
+        stabilizing: Set<CameraPosition>,
+        supports: (CameraPosition, FormatDescriptor) -> Bool
+    ) -> Bool {
+        guard let candidates = idlePlan?(target) else { return false }
+        return !StabilizationPolicy.previews(candidates, stabilizing: stabilizing, supports: supports).isEmpty
+    }
+
+    /// Only the formats for the same pictures as `output`; nil keeps all.
+    func limited(to output: CameraOutput?) -> CameraCandidates {
+        guard let output else { return self }
+        var copy = self
+        copy.plan = plan.filter(output.isSameFormat)
+        return copy
+    }
 }
 
 struct SourceRequest {
@@ -84,18 +116,40 @@ struct SourceRequest {
     var plan: [Candidate]
     /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
     var previewPlan: (@Sendable (Candidate) -> [Candidate])?
+    var idlePlan: (@Sendable (Candidate) -> [Candidate])?
     /// The most pixels a photo may have; none asks for the largest the format offers.
     var photoPixelLimit: Int? = PhotoResolution.mp12.pixelLimit
     /// The sound a recording will ask for: the session is wired for it beforehand.
     var sound = SoundSource.everything
     /// The back lens in the main picture.
     var lens = Lens.wide
+    /// The virtual cameras that reach that lens, best first: one runs in its place where nothing is given up for it.
+    var virtual: [CameraCandidates] = []
+    /// Each lens those reach, alone: a virtual camera is to give all that any of them could be asked for.
+    var lenses: [Lens: CameraCandidates] = [:]
     var stabilization = false
     /// Two cameras too far apart run without it at the frame rates it was found for.
     var unpairable = UnpairableCameras()
+    /// The zoom of each picture as it is shown, for the cameras of this request.
+    var zoom: [CameraPosition: Double] = [:]
 
-    func stabilizes(_ candidate: Candidate) -> Bool {
-        stabilization && !(mode == .dual && unpairable.includes(second, lens: lens, at: candidate.rung.frameRate))
+    /// The single lens with its formats.
+    var lensCandidates: CameraCandidates {
+        CameraCandidates(camera: BackCamera(lens), plan: plan, previewPlan: previewPlan, idlePlan: idlePlan)
+    }
+
+    /// The wide lens alone, which the virtual cameras are compared with, whichever lens is wanted.
+    var reference: CameraCandidates {
+        lenses[.wide] ?? lensCandidates
+    }
+
+    /// Each lens of a virtual camera alone, the wide one first.
+    func singles(of camera: BackCamera) -> [CameraCandidates] {
+        (camera.lenses.filter { $0 == .wide } + camera.lenses.filter { $0 != .wide }).compactMap { lenses[$0] }
+    }
+
+    func stabilizes(_ candidate: Candidate, on camera: BackCamera) -> Bool {
+        stabilization && !(mode == .dual && unpairable.includes(second, camera: camera, at: candidate.rung.frameRate))
     }
 }
 
@@ -109,8 +163,10 @@ protocol FrameSource: AnyObject, Sendable {
     /// The formats of the device behind the second picture: the front camera, a back lens, or the back camera again.
     func secondFormats(_ second: SecondSource) -> [FormatDescriptor]
     func availability(of second: SecondSource) -> SecondAvailability
-    /// The formats of a back lens in the main picture; `formats(for: .back)` are those of the wide one.
-    func formats(lens: Lens) -> [FormatDescriptor]
+    /// The formats of a back camera in the main picture; `formats(for: .back)` are those of the wide lens.
+    func formats(of camera: BackCamera) -> [FormatDescriptor]
+    /// The virtual cameras of the back that can run in the main picture of this setup.
+    func virtualCameras(mode: CaptureMode, second: SecondSource) -> [BackCamera]
     /// The lenses the picture of a slot can run, widest first.
     func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption]
     /// The dual rows of the back camera paired with `second`.
@@ -139,8 +195,8 @@ protocol FrameSource: AnyObject, Sendable {
     func capFrameRate(_ rate: Int?)
     /// Brightness, focus and metering of each camera, on the running session. Kept across format changes.
     func setExposures(_ exposures: [CameraPosition: CameraExposure])
-    /// The device zoom factor of each camera, on the running session, gliding there when `ramps`. Kept across format
-    /// changes.
+    /// The zoom of each picture as it is shown, relative to the wide lens, on the running session, gliding there when
+    /// `ramps`. Kept across format changes.
     func setZoom(_ factors: [CameraPosition: Double], ramps: Bool)
     /// The light of the back camera. Kept across format changes, gone with `stop`; how it stands comes back as an
     /// event.
@@ -179,8 +235,12 @@ extension FrameSource {
 
     func setTorch(_: Bool) {}
 
-    func formats(lens _: Lens) -> [FormatDescriptor] {
+    func formats(of _: BackCamera) -> [FormatDescriptor] {
         formats(for: .back)
+    }
+
+    func virtualCameras(mode _: CaptureMode, second _: SecondSource) -> [BackCamera] {
+        []
     }
 
     /// One lens that does not zoom: there is nothing to offer.

@@ -569,8 +569,12 @@ final class PhotoOutputSource: FrameSource, @unchecked Sendable {
         inner.probe(second: second, completion: completion)
     }
 
-    func formats(lens: Lens) -> [FormatDescriptor] {
-        inner.formats(lens: lens)
+    func formats(of camera: BackCamera) -> [FormatDescriptor] {
+        inner.formats(of: camera)
+    }
+
+    func virtualCameras(mode: CaptureMode, second: SecondSource) -> [BackCamera] {
+        inner.virtualCameras(mode: mode, second: second)
     }
 
     func lensOptions(for slot: CameraPosition, mode: CaptureMode, second: SecondSource) -> [LensOption] {

@@ -72,14 +72,27 @@ struct KnownFormatsTests {
                 second: .front,
                 photoPixelLimit: nil,
                 candidate: format,
-                lens: lens
+                camera: BackCamera(lens)
             )
         }
         #expect(lensKey(.wide) == key(format))
         #expect(lensKey(.ultraWide) != key(format))
         #expect(lensKey(.telephoto) != lensKey(.ultraWide))
         #expect(lensKey(.ultraWide, mode: .single, camera: .front) == lensKey(.wide, mode: .single, camera: .front))
+        var virtual = key(format)
+        virtual.virtual = [.ultraWide, .wide]
+        let dualWide = FormatKey(
+            mode: .dual,
+            singleCamera: .back,
+            second: .front,
+            photoPixelLimit: nil,
+            candidate: format,
+            camera: BackCamera(virtual: [.ultraWide, .wide])
+        )
+        #expect(dualWide == virtual)
+        #expect(dualWide != key(format))
         let stored = try #require(String(data: JSONEncoder().encode(lensKey(.wide)), encoding: .utf8))
+        #expect(!stored.contains("virtual"))
         #expect(!stored.contains("lens"))
         #expect(try JSONDecoder().decode(FormatKey.self, from: Data(stored.utf8)) == key(format))
     }

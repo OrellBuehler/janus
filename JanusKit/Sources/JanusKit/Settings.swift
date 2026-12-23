@@ -191,7 +191,16 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var grid: Bool
     public var level: Bool
     public var volumeButtons: VolumeButtonAction
-    public var selfTimer: SelfTimer
+    public var selfTimer: SelfTimer {
+        didSet {
+            if !selfTimer.isPreset {
+                customSelfTimer = selfTimer
+            }
+        }
+    }
+
+    /// The last wait that was none of the presets: it keeps its line in the menu while another one is picked.
+    public private(set) var customSelfTimer: SelfTimer?
     public var sound: SoundSource
     /// New layouts start with a small picture that follows the face in it.
     public var followFace: Bool
@@ -244,6 +253,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.level = level
         self.volumeButtons = volumeButtons
         self.selfTimer = selfTimer
+        customSelfTimer = selfTimer.isPreset ? nil : selfTimer
         self.sound = sound
         self.followFace = followFace
         self.stabilization = stabilization
@@ -253,7 +263,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
         case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera, deleteFromPhotos
-        case grid, level, volumeButtons, selfTimer, sound, followFace, stabilization, location
+        case grid, level, volumeButtons, selfTimer, customSelfTimer, sound, followFace, stabilization, location
     }
 
     public init(from decoder: Decoder) throws {
@@ -277,10 +287,22 @@ public struct AppSettings: Codable, Hashable, Sendable {
         level = (try? container.decodeIfPresent(Bool.self, forKey: .level)) ?? false
         volumeButtons = (try? container.decodeIfPresent(VolumeButtonAction.self, forKey: .volumeButtons)) ?? .video
         selfTimer = (try? container.decodeIfPresent(SelfTimer.self, forKey: .selfTimer)) ?? .off
+        let custom = try? container.decodeIfPresent(SelfTimer.self, forKey: .customSelfTimer)
+        customSelfTimer = selfTimer.isPreset ? custom.flatMap { $0.isPreset ? nil : $0 } : selfTimer
         sound = (try? container.decodeIfPresent(SoundSource.self, forKey: .sound)) ?? .everything
         followFace = (try? container.decodeIfPresent(Bool.self, forKey: .followFace)) ?? false
         stabilization = (try? container.decodeIfPresent(Bool.self, forKey: .stabilization)) ?? false
         location = (try? container.decodeIfPresent(Bool.self, forKey: .location)) ?? false
+    }
+
+    /// The waits the menu of the self-timer offers.
+    public var selfTimerChoices: [SelfTimer] {
+        (SelfTimer.presets + [customSelfTimer].compactMap(\.self)).sorted { $0.seconds < $1.seconds }
+    }
+
+    /// Where the wheel for a wait of one's own starts.
+    public var selfTimerWheelStart: SelfTimer {
+        customSelfTimer ?? SelfTimer(seconds: 15)
     }
 
     public var showsOneCameraTwice: Bool {

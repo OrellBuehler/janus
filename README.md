@@ -10,7 +10,7 @@ Free on the App Store as [Janus: Dual Camera](https://apps.apple.com/app/id68473
 
 - Dual capture with `AVCaptureMultiCamSession`. The app asks the device which formats it can run on both cameras at once (resolution, frame rate, SDR or 10-bit HLG) and never assumes a table.
 - Three layouts, each movable and resizable, also while recording. The small picture can be tall, square or wide, a square or wide one up to the full width, and stays where it is dropped; near an edge it attaches to the margin.
-- Zoom with the buttons above the shutter (0.5, 1, 2 and the telephoto factor of the phone) or with a pinch on the large picture. The back camera switches to its ultra-wide or telephoto lens for it, except while recording: a recording keeps its lens and zooms it digitally. Each camera keeps its own zoom through a swap. With one camera shown twice the large picture is cropped instead.
+- Zoom with the buttons above the shutter (0.5, 1, 2 and the telephoto factor of the phone) or with a pinch on the large picture. The back camera switches to its ultra-wide or telephoto lens for it. Where the phone runs several of these lenses as one camera, also beside the second one, the zoom goes from one to the next without a gap, during a recording too. Otherwise a recording keeps its lens and zooms it digitally. Each camera keeps its own zoom through a swap. With one camera shown twice the large picture is cropped instead.
 - A tap on the small picture chooses which part of its camera it shows: drag and pinch inside it, or jump to the top, the center or the bottom (left and right when the phone is held sideways).
 - The small picture can follow the face in it: it keeps the face near its middle, moves calmly, and drifts back when the face is gone. Settings > Small picture > Follow the face switches it on; the face button where the section is chosen switches it for the layout on screen, also afterwards in the editor, which then looks for the face in the file. Dragging the section by hand ends it.
 - Exposure like in the system camera: a tap on a picture focuses and measures the light there, and a drag up or down makes it brighter or darker until the scene changes. Touch and hold locks focus and exposure there, also through the start of a recording, until the next tap. The EV button opens a dial from -2 to +2 that holds for both cameras, also while recording.
@@ -24,7 +24,7 @@ Free on the App Store as [Janus: Dual Camera](https://apps.apple.com/app/id68473
 - Save location, off by default: photos and videos keep where they were taken, in the files, the copy in Photos and later exports. Anyone who gets such a file can see the place.
 - Heat and battery: a lighter preview format while nothing records (a recording switches to the selected format first), cameras that pause after two minutes without a touch and while the library is open, and a hot recording that lowers its frame rate instead of stopping.
 - Single-camera mode for formats that dual capture cannot reach.
-- A torch button for the light beside the back camera, also during a recording, and a self-timer of 3 or 10 seconds before videos and photos.
+- A torch button for the light beside the back camera, also during a recording, and a self-timer before videos and photos: 3, 5 or 10 seconds, or any number of seconds up to a minute.
 - The volume buttons and Camera Control start and stop a recording or take a photo. A grid of thirds and a level can be switched on over the preview; neither shows in what is recorded.
 - The small picture has a resize handle on its corner, shape shortcuts (vertical, square, horizontal), and a configurable look: corner rounding from a rectangle to a circle and a soft, fading edge.
 - Dual photos from one photo output per camera, composed in the layout on screen or saved as two files, independent of the video save mode, in a selectable size (largest, up to 12, 8 or 2 MP).
@@ -90,7 +90,7 @@ One-time setup: register the App ID `ch.orellbuehler.janus`, create the app in A
 
 ## Diagnostics
 
-Settings → Diagnostics shows what the device reported: the capability tables for SDR and HDR, the active format with its hardware cost, dropped frames and the session log. The log also records what each camera runs, the session cost with and without photo outputs, how long each format switch and the start of a recording took, why the system reported heat, and battery, heat and brightness once a minute. The share button exports it as JSON through the share sheet; it holds the last 500 events of the running app.
+Settings → Diagnostics shows what the device reported: the capability tables for SDR and HDR, the active format with its hardware cost, dropped frames and the session log. The log also records what each camera runs, the session cost with and without photo outputs, how long each format switch and the start of a recording took, which cameras the phone runs together, how long each change of the back camera took and for how long the front picture stood still, why the system reported heat, and battery, heat and brightness once a minute. The share button exports it as JSON through the share sheet; it holds the last 500 events of the running app.
 
 ## License
 

@@ -50,12 +50,15 @@ enum AppEnvironment {
             // Composing in software starves the simulator while a UI test drives it. The app that only hosts the
             // unit tests shows its cameras to nobody, and the tests have engines of their own to run.
             let mostPictures = isUITest ? 15 : NSClassFromString("XCTestCase") != nil ? 1 : Int.max
+            // Stands for a phone whose ultra-wide and wide lens run as one virtual camera.
+            let virtual = arguments.contains("-virtual") ? [BackCamera(virtual: [.ultraWide, .wide])] : []
             return SyntheticFrameSource(
                 queue: queue,
                 demo: demo,
                 audio: value(after: "-sound") != nil,
                 voices: arguments.contains("-voices"),
-                mostPictures: mostPictures
+                mostPictures: mostPictures,
+                virtualDevices: virtual
             )
         }
         return MultiCamFrameSource(outputQueue: queue)

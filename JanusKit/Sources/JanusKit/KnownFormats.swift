@@ -5,8 +5,11 @@ public struct FormatKey: Codable, Hashable, Sendable {
     public var second: SecondSource
     public var photoPixelLimit: Int?
     public var candidate: Candidate
-    /// The back lens in the main picture; nil for the wide one, as in caches from before there was a choice.
+    /// The back lens in the main picture; nil for the wide one, as in caches from before there was a choice, and for a
+    /// virtual camera.
     public var lens: Lens?
+    /// The lenses of a virtual camera there; nil for a single lens.
+    public var virtual: [Lens]?
     /// The cameras asked to run stabilized; nil for none, as in formats stored without it.
     public var stabilizing: Set<CameraPosition>?
 
@@ -16,15 +19,17 @@ public struct FormatKey: Codable, Hashable, Sendable {
         second: SecondSource,
         photoPixelLimit: Int?,
         candidate: Candidate,
-        lens: Lens = .wide,
+        camera: BackCamera = .wide,
         stabilizing: Set<CameraPosition> = []
     ) {
         self.mode = mode
-        // The camera only matters in single mode, the second picture only in dual mode, the lens only where the back
+        // The camera only matters in single mode, the second picture only in dual mode, the device only where the back
         // camera runs.
         self.singleCamera = mode == .single ? singleCamera : .back
         self.second = mode == .dual ? second : .front
-        self.lens = lens == .wide || (mode == .single && singleCamera == .front) ? nil : lens
+        let hasBack = mode == .dual || singleCamera == .back
+        lens = camera.isVirtual || camera == .wide || !hasBack ? nil : camera.lenses.first
+        virtual = camera.isVirtual && hasBack ? camera.lenses : nil
         self.photoPixelLimit = photoPixelLimit
         self.candidate = candidate
         self.stabilizing = stabilizing.isEmpty ? nil : stabilizing

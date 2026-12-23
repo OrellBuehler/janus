@@ -40,6 +40,14 @@ struct CountdownTests {
         #expect(steps == (1 ... 9).reversed().map { .count($0) } + [.takePhoto])
     }
 
+    @Test func aWaitOfOnesOwnCountsEverySecond() {
+        var countdown = Countdown()
+        let first = countdown.press(.video, timer: SelfTimer(seconds: SelfTimer.longest), isRecording: false)
+        #expect(first == .count(60))
+        let steps = (0 ..< 60).compactMap { _ in countdown.tick(isRecording: false) }
+        #expect(steps == (1 ... 59).reversed().map { .count($0) } + [.startRecording])
+    }
+
     @Test(arguments: [Shot.photo, .video])
     func aSecondPressOfEitherButtonCancels(shot: Shot) {
         var countdown = Countdown()
@@ -86,7 +94,7 @@ struct CountdownTests {
         #expect(!countdown.isRunning)
     }
 
-    @Test func theSecondsAreTheStoredValue() {
-        #expect(SelfTimer.allCases.map(\.rawValue) == [0, 3, 10])
+    @Test func theMenuAlwaysOffersTheseWaits() {
+        #expect(SelfTimer.presets.map(\.seconds) == [0, 3, 5, 10])
     }
 }
