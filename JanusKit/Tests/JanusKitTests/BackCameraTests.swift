@@ -90,19 +90,19 @@ struct CameraPickTests {
     }
 
     /// Each virtual camera gives what it has, whatever is wanted of it.
-    private func pick(_ cameras: [CameraOutcome], lens: CameraOutcome, asked: [CameraOutput]? = nil) -> CameraPick {
+    private func pick(_ cameras: [CameraOutcome], wide: CameraOutcome, asked: [CameraOutput]? = nil) -> CameraPick {
         CameraPick.pick(
             virtual: cameras.count,
             asked: { _ in asked ?? [output()] },
             virtualOutcome: { index, _ in cameras[index] },
-            lensOutcome: { lens }
+            referenceOutcome: { wide }
         )
     }
 
-    @Test func aVirtualCameraThatGivesEverythingNeedsNoLens() {
-        #expect(pick([.takes(output())], lens: .untried) == .virtual(0, like: output()))
-        #expect(pick([.untried], lens: .untried) == .tryVirtual(0, like: output()))
-        #expect(pick([.refuses, .takes(output())], lens: .untried) == .virtual(1, like: output()))
+    @Test func aVirtualCameraThatGivesEverythingNeedsNoComparison() {
+        #expect(pick([.takes(output())], wide: .untried) == .virtual(0, like: output()))
+        #expect(pick([.untried], wide: .untried) == .tryVirtual(0, like: output()))
+        #expect(pick([.refuses, .takes(output())], wide: .untried) == .virtual(1, like: output()))
     }
 
     @Test func nothingIsGivenUpForAVirtualCamera() {
@@ -116,26 +116,26 @@ struct CameraPickTests {
             output(photo: 8_000_000),
             output(lighter: false),
         ] {
-            #expect(pick([.takes(less)], lens: .untried) == .tryLens)
-            #expect(pick([.takes(less)], lens: .takes(output())) == .lens)
+            #expect(pick([.takes(less)], wide: .untried) == .tryReference)
+            #expect(pick([.takes(less)], wide: .takes(output())) == .lens)
         }
         // Another format of the back camera is as good, and so is more than was asked for.
-        #expect(pick([.takes(output(back: 7))], lens: .untried) == .virtual(0, like: output()))
+        #expect(pick([.takes(output(back: 7))], wide: .untried) == .virtual(0, like: output()))
         let more = output(stabilized: [.back, .front], photo: 48_000_000)
-        #expect(pick([.takes(more)], lens: .untried) == .virtual(0, like: output()))
+        #expect(pick([.takes(more)], wide: .untried) == .virtual(0, like: output()))
     }
 
     @Test func everyLensOfAVirtualCameraCounts() {
         let wanted = output()
         for other in [output(stabilized: [.back, .front]), output(photo: 48_000_000)] {
-            // What another lens could be asked for is missing, whichever of the two is wanted.
-            #expect(pick([.takes(wanted)], lens: .takes(wanted), asked: [wanted, other]) == .lens)
-            #expect(pick([.takes(wanted)], lens: .takes(other), asked: [other, wanted]) == .lens)
-            #expect(pick([.takes(other)], lens: .untried, asked: [wanted, other]) == .virtual(0, like: other))
-            #expect(pick([.takes(other)], lens: .untried, asked: [other, wanted]) == .virtual(0, like: other))
+            // What another lens could be asked for is missing, whichever of the two is the wide one.
+            #expect(pick([.takes(wanted)], wide: .takes(wanted), asked: [wanted, other]) == .lens)
+            #expect(pick([.takes(wanted)], wide: .takes(other), asked: [other, wanted]) == .lens)
+            #expect(pick([.takes(other)], wide: .untried, asked: [wanted, other]) == .virtual(0, like: other))
+            #expect(pick([.takes(other)], wide: .untried, asked: [other, wanted]) == .virtual(0, like: other))
         }
         let still = output(lighter: false)
-        #expect(pick([.takes(still)], lens: .takes(still), asked: [still, output()]) == .lens)
+        #expect(pick([.takes(still)], wide: .takes(still), asked: [still, output()]) == .lens)
     }
 
     @Test func theFormatIsOneThatHasThePicturesOfEveryLens() {
@@ -146,25 +146,25 @@ struct CameraPickTests {
         let faster = output(Rung(.hd1080, 60))
         #expect(CameraOutput.covering([output(), faster]) == nil)
         #expect(CameraOutput.covering([]) == nil)
-        #expect(pick([.untried], lens: .untried, asked: [output(), faster]) == .tryLens)
+        #expect(pick([.untried], wide: .untried, asked: [output(), faster]) == .tryReference)
     }
 
-    @Test func whatTheLensCannotGiveIsNotAskedOfTheVirtualCamera() {
+    @Test func whatTheWideLensCannotGiveIsNotAskedOfTheVirtualCamera() {
         let large = output(photo: 48_000_000)
         for less in [output(stabilized: []), output(Rung(.hd1080, 30)), output()] {
-            #expect(pick([.takes(less)], lens: .takes(less), asked: [large, large]) == .virtual(0, like: less))
+            #expect(pick([.takes(less)], wide: .takes(less), asked: [large, large]) == .virtual(0, like: less))
         }
-        // Without its stabilization the wanted lens asks none for the others either.
+        // Without its stabilization the wide lens asks none for the others either.
         let still = output(stabilized: [])
-        #expect(pick([.takes(still)], lens: .takes(still), asked: [output(), output()]) == .virtual(0, like: still))
+        #expect(pick([.takes(still)], wide: .takes(still), asked: [output(), output()]) == .virtual(0, like: still))
     }
 
-    @Test func aLensThatCannotRunLeavesItToAnyVirtualCamera() {
+    @Test func withNothingToCompareWithAnyVirtualCameraWillDo() {
         let smaller = output(Rung(.hd1080, 30))
-        #expect(pick([.takes(smaller)], lens: .refuses) == .virtual(0, like: nil))
-        #expect(pick([.refuses], lens: .refuses) == .lens)
-        #expect(pick([], lens: .takes(output())) == .lens)
-        #expect(pick([], lens: .untried) == .tryLens)
+        #expect(pick([.takes(smaller)], wide: .refuses) == .virtual(0, like: nil))
+        #expect(pick([.refuses], wide: .refuses) == .lens)
+        #expect(pick([], wide: .takes(output())) == .lens)
+        #expect(pick([], wide: .untried) == .lens)
     }
 
     @Test func aCandidateOfAnotherCameraIsForTheSamePictures() {

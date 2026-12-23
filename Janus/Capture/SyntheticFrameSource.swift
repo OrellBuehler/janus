@@ -164,6 +164,8 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// before the cameras start.
     var virtualDevices: [BackCamera]
     var virtualSurcharge = 0.0
+    /// The pixels of the photos of back cameras: the most one has, and what the budget leaves of that.
+    var photoSizes: [BackCamera: (most: Int, affordable: Int)] = [:]
 
     /// The back lens of the last request.
     var lens: Lens {
@@ -386,30 +388,33 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         func output(
             _ candidates: CameraCandidates,
             _ candidate: Candidate,
-            _ stabilized: Set<CameraPosition>
+            _ stabilized: Set<CameraPosition>,
+            _ photoPixels: Int?
         ) -> CameraOutput {
             let lighter = candidates.idlesLighter(
                 after: candidate,
                 stabilizing: stabilized,
                 supports: supportsStabilization
             )
-            return CameraOutput(candidate, stabilized: stabilized, photoPixels: nil, idlesLighter: lighter)
+            return CameraOutput(candidate, stabilized: stabilized, photoPixels: photoPixels, idlesLighter: lighter)
         }
         func outcome(_ candidates: CameraCandidates) -> CameraOutcome {
             guard let found = usable(candidates.plan, on: candidates.camera, for: request) else { return .refuses }
-            return .takes(output(candidates, found.candidate, found.stabilized))
+            let photo = photoSizes[candidates.camera]?.affordable
+            return .takes(output(candidates, found.candidate, found.stabilized, photo))
         }
         let pick = CameraPick.pick(
             virtual: request.virtual.count,
             asked: { index in
                 request.singles(of: request.virtual[index].camera).compactMap { single in
                     single.plan.first.map { candidate in
-                        output(single, candidate, stabilizable(candidate, on: single.camera, for: request))
+                        let stabilized = stabilizable(candidate, on: single.camera, for: request)
+                        return output(single, candidate, stabilized, photoSizes[single.camera]?.most)
                     }
                 }
             },
             virtualOutcome: { index, like in outcome(request.virtual[index].limited(to: like)) },
-            lensOutcome: { outcome(lens) }
+            referenceOutcome: { outcome(request.reference) }
         )
         guard case let .virtual(index, like) = pick else { return lens }
         return request.virtual[index].limited(to: like)

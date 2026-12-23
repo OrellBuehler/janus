@@ -91,9 +91,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// Session queue only: what earlier tries found out, and the format the session runs now.
     private var known = CapabilityCache.loadFormats() ?? KnownFormats()
     private var appliedKey: FormatKey?
-    /// Session queue only: virtual cameras that could not be wired or set. Trying them again at every change of the
-    /// format would take the session apart each time.
+    /// Session queue only: back cameras that could not be wired or set. Trying them again at every change of the
+    /// format would take the session apart each time. Forgotten when nothing at all runs: the cause was not theirs.
     private var unusable: Set<BackCamera> = []
+    /// Session queue only: the cameras are to be set again, whatever they read as: an error can have reset them.
+    private var setsAnew = false
     /// Session queue only: a format tried on the running session was over the hardware budget, which the session
     /// reports as an error of its own.
     private var wasOverBudget = false
@@ -667,6 +669,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             sessionQueue.async {
                 // The state of a failed session is not to be trusted: the restart goes through every step.
                 self.appliedKey = nil
+                self.setsAnew = true
                 // After a format that was tried and over budget the slow way has started the cameras again.
                 let wasTried = self.wasOverBudget && self.session?.isRunning == true
                 self.wasOverBudget = false
@@ -799,13 +802,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
         }
         activeRate = pair.frameRate
+        setsAnew = false
         return true
     }
 
     /// Whether a camera already is as `set` would leave it, its zoom aside. A new input has no override of the frame
     /// duration yet, so a camera that was just added never is.
     private func runs(_ camera: CameraPosition, as pair: FormatPair, stabilized: Bool) -> Bool {
-        guard let descriptor = pair.format(for: camera),
+        guard !setsAnew, let descriptor = pair.format(for: camera),
               let device = captureDevice(camera, second: sessionSecond),
               device.formats.indices.contains(descriptor.index),
               let input = inputs[camera], let output = outputs[camera], let settings = output.videoSettings
@@ -1893,7 +1897,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// All that each lens of a virtual camera could be asked for, the wanted one first. A lens that cannot run alone
+    /// All that each lens of a virtual camera could be asked for, the wide one first. A lens that cannot run alone
     /// gives up nothing in it.
     private func asked(of camera: BackCamera, _ request: SourceRequest) -> [CameraOutput] {
         request.singles(of: camera).compactMap { single in
@@ -1916,20 +1920,25 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let lens = request.lensCandidates
         let virtual = request.virtual.filter { !unusable.contains($0.camera) }
         guard !virtual.isEmpty else { return lens }
+        let reference = request.reference
         let pick = CameraPick.pick(
             virtual: virtual.count,
             asked: { asked(of: virtual[$0].camera, request) },
             virtualOutcome: { index, like in outcome(of: virtual[index].limited(to: like), request) },
-            lensOutcome: {
+            referenceOutcome: {
+                // A lens that runs only as a part of a virtual camera takes any of them that has a format.
                 request.lens == .wide || canRun(request.lens, mode: request.mode, second: request.second)
-                    ? outcome(of: lens, request)
+                    ? outcome(of: reference, request)
                     : .refuses
             }
         )
         switch pick {
         case let .virtual(index, like), let .tryVirtual(index, like):
             return virtual[index].limited(to: like)
-        case .lens, .tryLens:
+        case .tryReference:
+            // Where it could not be measured the wanted lens runs.
+            return unusable.contains(reference.camera) ? lens : reference
+        case .lens:
             return lens
         }
     }
@@ -2234,12 +2243,16 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 }
             }
             result = self.applyMeasured(request)
+            if result == nil {
+                self.unusable = []
+            }
         }
     }
 
-    /// The session for the request, stopped, with the back camera that is to run it: virtual cameras nothing is known
-    /// about yet are measured for that. Session queue.
+    /// The session for the request, stopped, with the back camera that is to run it: cameras nothing is known about
+    /// yet are measured for that, where the choice depends on them. Session queue.
     private func stoppedSession(_ request: SourceRequest) -> (AVCaptureSession, CameraCandidates)? {
+        let wanted = request.lensCandidates.camera
         while true {
             let chosen = choose(request)
             let format = chosen.plan.first?.pair.back
@@ -2265,7 +2278,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 )
             }
             guard let session = current else {
-                guard chosen.camera.isVirtual else { return nil }
+                guard chosen.camera != wanted else { return nil }
                 leaveOut(chosen.camera)
                 continue
             }
@@ -2275,7 +2288,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             _ = firstUsable(chosen.plan, on: session, request: request)
             if outcome(of: chosen, request) == .untried {
                 // A format it did not take at all leaves nothing to remember.
-                guard chosen.camera.isVirtual else { return (session, chosen) }
+                guard chosen.camera != wanted else { return (session, chosen) }
                 leaveOut(chosen.camera)
             }
         }
@@ -2330,6 +2343,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         sessionQueue.async {
             self.known = KnownFormats()
             self.appliedKey = nil
+            self.unusable = []
             self.stateLock.withLock { self.logged = [] }
         }
     }
