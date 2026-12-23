@@ -782,6 +782,11 @@ final class CaptureViewController: UIViewController {
             }
             return
         }
+        // A step of VoiceOver must not reach past the lens of a video, see `maySwitchLens`.
+        var factor = factor
+        if !maySwitchLens, let info = snapshot.zoom[slot] {
+            factor = ZoomPolicy.zoom(factor, info: info, maySwitch: false).factor
+        }
         engine.setZoom(factor, of: slot, settles: settles, ramps: ramps)
         updateZoom()
         layoutReticle()

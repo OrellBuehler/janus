@@ -45,6 +45,8 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
     let orientation = SourceOrientation()
     /// Once set, the source has photo outputs, which deliver these.
     var photos: [CameraPosition: Data]?
+    /// The cameras the next format stabilizes, whose pictures the engine pairs.
+    var stabilized: Set<CameraPosition> = []
 
     private let queue: DispatchQueue
     private let synthetic: SyntheticFrameSource
@@ -109,7 +111,12 @@ private final class ManualSource: FrameSource, @unchecked Sendable {
                 return
             }
             let running = request.previewPlan?(target).first ?? target
-            completion(AppliedFormat(target: entry(target), running: entry(running)))
+            completion(AppliedFormat(
+                target: entry(target),
+                running: entry(running),
+                stabilized: self.stabilized,
+                back: BackCamera(request.lens)
+            ))
         }
     }
 
@@ -327,11 +334,56 @@ final class FaceTests: XCTestCase {
         XCTAssertNotNil(rig.engine.faceAim)
         rig.engine.setZoom(0.5, of: .back, settles: true)
         XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
-        XCTAssertNil(rig.engine.faceAim)
+        // The picture of the lens before stands until the first new one, and its face with it.
+        XCTAssertNotNil(rig.engine.faceAim)
         rig.step()
         XCTAssertNil(rig.engine.faceAim)
         rig.step(30)
         XCTAssertNotNil(rig.engine.faceAim)
+    }
+
+    func testAPauseInTheMiddleOfALensChangeForgetsTheFace() throws {
+        let rig = try makeRig { _ in }
+        change(rig) { $0.swap() }
+        rig.step(30)
+        rig.engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
+        rig.engine.suspend()
+        rig.engine.resume()
+        // The resume asks for the format, the second turn has its answer.
+        rig.engine.queue.sync {}
+        rig.engine.queue.sync {}
+        rig.step()
+        XCTAssertNil(rig.engine.faceAim)
+    }
+
+    func testTheFrontCameraIsStillDrawnWhileTheBackOneChangesItsLens() throws {
+        let rig = try makeRig { _ in }
+        rig.step(30)
+        let searched = rig.detector.count
+        rig.engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
+        rig.engine.queue.sync {}
+        // Only the drawing of a picture searches it for a face.
+        for _ in 0 ..< 30 {
+            rig.advance()
+            rig.send(.front)
+        }
+        XCTAssertGreaterThan(rig.detector.count, searched)
+    }
+
+    func testTheFirstPictureOfANewLensWaitsForItsPairWithoutTheOldOne() throws {
+        let rig = try makeRig { _ in }
+        rig.step(30)
+        rig.engine.queue.sync { rig.source.stabilized = [.back, .front] }
+        rig.engine.setZoom(0.5, of: .back, settles: true)
+        XCTAssertTrue(wait { rig.engine.snapshot.zoom[.back]?.running == .ultraWide })
+        rig.engine.queue.sync {}
+        rig.advance()
+        rig.send(.back)
+        XCTAssertNil(rig.engine.queue.sync { rig.engine.latest[.back] })
+        rig.send(.front)
+        XCTAssertNotNil(rig.engine.queue.sync { rig.engine.latest[.back] })
     }
 
     /// The photo switches to the full format first, and the back camera can deliver before the front one does.

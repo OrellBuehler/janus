@@ -12,10 +12,11 @@ private func back(_ lenses: [LensOption], running: Lens = .wide) -> ZoomInfo {
 private let allLenses = [option(.ultraWide, 0.5), option(.wide, 1), option(.telephoto, 5)]
 
 /// The lenses of `allLenses` with a virtual camera of `covering` in place of a single one. Its device zoom counts from
-/// the ultra-wide.
+/// its widest lens.
 private func virtual(_ covering: [Lens], running: Lens = .wide) -> ZoomInfo {
     var info = back(allLenses, running: running)
-    info.virtual = VirtualZoom(lenses: covering, factor: 0.5, zoom: 1 ... 100)
+    let factor = allLenses.first { $0.lens == covering.first }?.factor ?? 1
+    info.virtual = VirtualZoom(lenses: covering, factor: factor, zoom: 1 ... 100)
     return info
 }
 
@@ -208,6 +209,17 @@ struct VirtualZoomTests {
         let dual = virtual([.wide, .telephoto], running: .telephoto)
         #expect(!ZoomPolicy.zoom(1, info: dual, maySwitch: true).switches)
         #expect(ZoomPolicy.zoom(0.5, info: dual, maySwitch: true).switches)
+    }
+
+    @Test func aCameraWithoutTheUltraWideCountsFromTheWideLens() {
+        let dual = virtual([.wide, .telephoto])
+        for wanted in [1.0, 2, 5, 7] {
+            #expect(ZoomPolicy.zoom(wanted, info: dual, maySwitch: true).deviceFactor == wanted)
+        }
+        let recording = ZoomPolicy.zoom(0.5, info: dual, maySwitch: false)
+        #expect(recording.factor == 1)
+        #expect(recording.deviceFactor == 1)
+        #expect(unavailable(recording) == [0.5])
     }
 
     @Test func aSingleLensNeedsAnotherCameraForTheNext() {

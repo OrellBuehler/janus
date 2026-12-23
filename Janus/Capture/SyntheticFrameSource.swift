@@ -350,6 +350,18 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
             + (camera.isVirtual ? virtualSurcharge : 0)
     }
 
+    private func stabilizable(
+        _ candidate: Candidate,
+        on camera: BackCamera,
+        for request: SourceRequest
+    ) -> Set<CameraPosition> {
+        StabilizationPolicy.cameras(
+            wanted: request.stabilizes(candidate, on: camera),
+            pair: candidate.pair,
+            supports: supportsStabilization
+        )
+    }
+
     /// The order of the tries is that of the real cameras.
     private func usable(
         _ candidates: [Candidate],
@@ -358,11 +370,7 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
         like: Set<CameraPosition>? = nil
     ) -> (candidate: Candidate, stabilized: Set<CameraPosition>)? {
         for candidate in candidates {
-            let asked = like ?? StabilizationPolicy.cameras(
-                wanted: request.stabilizes(candidate, on: camera),
-                pair: candidate.pair,
-                supports: supportsStabilization
-            )
+            let asked = like ?? stabilizable(candidate, on: camera, for: request)
             for stabilized in StabilizationPolicy.attempts(asked) where like == nil || stabilized == asked {
                 if request.mode == .single || cost(of: candidate, on: camera, stabilized: stabilized) <= 1 {
                     return (candidate, stabilized)
@@ -375,13 +383,31 @@ final class SyntheticFrameSource: FrameSource, @unchecked Sendable {
     /// The back camera the request runs on, chosen by the rules of the real cameras.
     private func choose(_ request: SourceRequest) -> CameraCandidates {
         let lens = request.lensCandidates
+        func output(
+            _ candidates: CameraCandidates,
+            _ candidate: Candidate,
+            _ stabilized: Set<CameraPosition>
+        ) -> CameraOutput {
+            let lighter = candidates.idlesLighter(
+                after: candidate,
+                stabilizing: stabilized,
+                supports: supportsStabilization
+            )
+            return CameraOutput(candidate, stabilized: stabilized, photoPixels: nil, idlesLighter: lighter)
+        }
         func outcome(_ candidates: CameraCandidates) -> CameraOutcome {
             guard let found = usable(candidates.plan, on: candidates.camera, for: request) else { return .refuses }
-            return .takes(CameraOutput(found.candidate, stabilized: found.stabilized, photoPixels: nil))
+            return .takes(output(candidates, found.candidate, found.stabilized))
         }
         let pick = CameraPick.pick(
             virtual: request.virtual.count,
-            ideal: nil,
+            asked: { index in
+                request.singles(of: request.virtual[index].camera).compactMap { single in
+                    single.plan.first.map { candidate in
+                        output(single, candidate, stabilizable(candidate, on: single.camera, for: request))
+                    }
+                }
+            },
             virtualOutcome: { index, like in outcome(request.virtual[index].limited(to: like)) },
             lensOutcome: { outcome(lens) }
         )

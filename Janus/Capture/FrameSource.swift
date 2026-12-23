@@ -87,6 +87,18 @@ struct CameraCandidates {
     var plan: [Candidate]
     /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
     var previewPlan: (@Sendable (Candidate) -> [Candidate])?
+    /// What `previewPlan` is while nothing records and no lock holds the format: a camera is chosen for that too.
+    var idlePlan: (@Sendable (Candidate) -> [Candidate])?
+
+    /// Whether a lighter format with the same stabilization can run after `target` while nothing records.
+    func idlesLighter(
+        after target: Candidate,
+        stabilizing: Set<CameraPosition>,
+        supports: (CameraPosition, FormatDescriptor) -> Bool
+    ) -> Bool {
+        guard let candidates = idlePlan?(target) else { return false }
+        return !StabilizationPolicy.previews(candidates, stabilizing: stabilizing, supports: supports).isEmpty
+    }
 
     /// Only the formats for the same pictures as `output`; nil keeps all.
     func limited(to output: CameraOutput?) -> CameraCandidates {
@@ -104,6 +116,7 @@ struct SourceRequest {
     var plan: [Candidate]
     /// The lighter candidates to run instead of the first usable one of `plan`; none keeps that one.
     var previewPlan: (@Sendable (Candidate) -> [Candidate])?
+    var idlePlan: (@Sendable (Candidate) -> [Candidate])?
     /// The most pixels a photo may have; none asks for the largest the format offers.
     var photoPixelLimit: Int? = PhotoResolution.mp12.pixelLimit
     /// The sound a recording will ask for: the session is wired for it beforehand.
@@ -112,6 +125,8 @@ struct SourceRequest {
     var lens = Lens.wide
     /// The virtual cameras that reach that lens, best first: one runs in its place where nothing is given up for it.
     var virtual: [CameraCandidates] = []
+    /// Each lens those reach, alone: a virtual camera is to give all that any of them could be asked for.
+    var lenses: [Lens: CameraCandidates] = [:]
     var stabilization = false
     /// Two cameras too far apart run without it at the frame rates it was found for.
     var unpairable = UnpairableCameras()
@@ -120,7 +135,12 @@ struct SourceRequest {
 
     /// The single lens with its formats.
     var lensCandidates: CameraCandidates {
-        CameraCandidates(camera: BackCamera(lens), plan: plan, previewPlan: previewPlan)
+        CameraCandidates(camera: BackCamera(lens), plan: plan, previewPlan: previewPlan, idlePlan: idlePlan)
+    }
+
+    /// Each lens of a virtual camera alone, the wanted one first.
+    func singles(of camera: BackCamera) -> [CameraCandidates] {
+        [lensCandidates] + camera.lenses.filter { $0 != lens }.compactMap { lenses[$0] }
     }
 
     func stabilizes(_ candidate: Candidate, on camera: BackCamera) -> Bool {
