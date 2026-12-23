@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="no-js">
 <head>
 <meta charset="utf-8">
+<script>document.documentElement.classList.remove('no-js')</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="apple-itunes-app" content="app-id=6847312414">
 <title>Janus: both cameras, one take</title>
@@ -26,6 +27,7 @@
     <a href="#formats">Formats</a>
     <a href="#inside">Inside</a>
     <a class="gh" href="https://github.com/OrellBuehler/janus">GitHub</a>
+    <a class="store phone-only" href="https://apps.apple.com/app/id6847312414">App Store</a>
   </nav>
 </header>
 
@@ -182,7 +184,7 @@ Every change is written down with its time.</pre>
     </article>
   </div>
 
-  <h3 class="more-title">And the rest of the camera</h3>
+  <h2 class="more-title">And the rest of the camera</h2>
   <div class="more">
     <article class="tile half zoom-tile">
       <div class="zoom">
@@ -320,11 +322,11 @@ Every change is written down with its time.</pre>
     <p>Running two cameras at once costs more than the hardware can always give. Janus measures on your device which combination of resolution, frame rate and colour depth fits, and takes the best one that does.</p>
   </div>
   <div class="probe">
-    <div class="ladder" id="ladder" aria-label="Example of a format measurement">
-      <div class="rung" data-cost="1.84"><span class="fmt">4K 60 HDR</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="1.31"><span class="fmt">1080p 60 HDR</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="1.12"><span class="fmt">4K 60 SDR</span><span class="bar"><i></i></span><span class="res"></span></div>
-      <div class="rung" data-cost="0.78"><span class="fmt">1080p 60 SDR</span><span class="bar"><i></i></span><span class="res"></span></div>
+    <div class="ladder" id="ladder" role="group" aria-label="Example of a format measurement">
+      <div class="rung over" data-cost="1.84" style="--w: 92"><span class="fmt">4K 60 HDR</span><span class="bar"><i></i></span><span class="res">cost 1.84 · no</span></div>
+      <div class="rung over" data-cost="1.31" style="--w: 65.5"><span class="fmt">1080p 60 HDR</span><span class="bar"><i></i></span><span class="res">cost 1.31 · no</span></div>
+      <div class="rung over" data-cost="1.12" style="--w: 56"><span class="fmt">4K 60 SDR</span><span class="bar"><i></i></span><span class="res">cost 1.12 · no</span></div>
+      <div class="rung fits" data-cost="0.78" style="--w: 39"><span class="fmt">1080p 60 SDR</span><span class="bar"><i></i></span><span class="res">cost 0.78 · used</span></div>
       <p class="limit">limit 1.0</p>
     </div>
     <div class="probe-copy">
