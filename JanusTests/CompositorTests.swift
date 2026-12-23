@@ -43,7 +43,8 @@ final class CompositorTests: XCTestCase {
         let texture = try XCTUnwrap(compositor.device.makeTexture(descriptor: descriptor))
         XCTAssertTrue(compositor.composePreview(request, into: texture))
 
-        let rowBytes = width * 4
+        // The simulator wants the rows of a copy from a texture aligned.
+        let rowBytes = (width * 4 + 255) / 256 * 256
         let length = rowBytes * height
         let pixels = try XCTUnwrap(compositor.device.makeBuffer(length: length, options: .storageModeShared))
         let commands = try XCTUnwrap(compositor.device.makeCommandQueue()?.makeCommandBuffer())
