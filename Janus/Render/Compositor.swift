@@ -9,8 +9,8 @@ struct PreviewTarget: @unchecked Sendable {
     var fill = false
 }
 
-/// How the preview draws a camera while its back camera is exchanged, see `LensGlide`: enlarged around its middle or
-/// smaller than its pane, and fading in over the picture that stands for it.
+/// How the preview draws a camera while its back camera is exchanged, see `LensGlide`: enlarged around its middle,
+/// and fading in over the picture that stands for it.
 struct DrawnPicture {
     struct Under {
         var buffer: CVPixelBuffer
@@ -92,10 +92,6 @@ private struct BlitUniforms {
 
 private enum Stage: Hashable {
     case pane
-    /// A pane whose picture is smaller than itself.
-    case paneSurround
-    /// The small copy of a picture that shows around it then.
-    case surround
     case blit
     case paneLuma
     case paneChroma
@@ -131,9 +127,6 @@ final class Compositor: @unchecked Sendable {
     private static let maxPreviewInFlight = 2
     /// The canvas as the preview shows it, at the size it has on screen.
     private var previewTexture: MTLTexture?
-    private var surroundTexture: MTLTexture?
-    /// Small enough to be a strong blur when drawn over a whole pane.
-    private static let surroundWidth = 32
     private(set) var canvas = Canvas(width: 0, height: 0)
     private(set) var range = DynamicRange.sdr
 
@@ -163,8 +156,6 @@ final class Compositor: @unchecked Sendable {
         // Compile now, not inside the first frame and the first recorded frame.
         let isHLG = range == .hlg
         _ = pipeline(.pane, format: Compositor.drawableFormat(for: range))
-        _ = pipeline(.paneSurround, format: Compositor.drawableFormat(for: range))
-        _ = pipeline(.surround, format: Compositor.drawableFormat(for: range))
         _ = pipeline(.blit, format: Compositor.drawableFormat(for: range))
         _ = pipeline(.paneLuma, format: isHLG ? .r16Unorm : .r8Unorm)
         _ = pipeline(.paneChroma, format: isHLG ? .rg16Unorm : .rg8Unorm)
@@ -336,12 +327,6 @@ final class Compositor: @unchecked Sendable {
         commandBuffer: MTLCommandBuffer,
         retained: inout [CVMetalTexture]
     ) -> Bool {
-        let pictures = layers(of: request, drawn: drawn)
-        // Before the pass into `target` begins: one cannot be encoded inside another.
-        let smaller = pictures.first { reachesPast($0, request: request) }
-        let surround = smaller.flatMap { layer in
-            smallCopy(of: layer.buffer, commandBuffer: commandBuffer, retained: &retained)
-        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -351,8 +336,8 @@ final class Compositor: @unchecked Sendable {
             let state = pipeline(stage, format: target.pixelFormat),
             let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
         else { return false }
-        let surrounded = surround == nil ? nil : pipeline(.paneSurround, format: target.pixelFormat)
-        for layer in pictures {
+        encoder.setRenderPipelineState(state)
+        for layer in layers(of: request, drawn: drawn) {
             let buffer = layer.buffer
             let pane = layer.pane
             guard
@@ -381,12 +366,6 @@ final class Compositor: @unchecked Sendable {
                 target: ColorUniforms(coding),
                 opacity: Float(layer.opacity)
             )
-            if let surrounded, reachesPast(layer, request: request) {
-                encoder.setRenderPipelineState(surrounded)
-                encoder.setFragmentTexture(surround, index: 2)
-            } else {
-                encoder.setRenderPipelineState(state)
-            }
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<PaneUniforms>.stride, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PaneUniforms>.stride, index: 0)
             encoder.setFragmentTexture(luma, index: 0)
@@ -428,52 +407,6 @@ final class Compositor: @unchecked Sendable {
         // Around the middle, as a lens does it; a followed face stays in the middle of its section.
         let center = layer.section.followsFace == true ? source.center : .center
         return source.zoomed(by: layer.zoom, around: center)
-    }
-
-    /// Whether a layer shows more than its picture has.
-    private func reachesPast(_ layer: Layer, request: RenderRequest) -> Bool {
-        guard layer.zoom < 0.999 else { return false }
-        let source = sourceRect(of: layer, turns: quarterTurns(of: layer.pane.camera, in: request))
-        let first = LayoutPoint(x: source.x, y: source.y)
-        let last = LayoutPoint(x: source.maxX, y: source.maxY)
-        return !LayoutRect.full.contains(first, margin: 0.001) || !LayoutRect.full.contains(last, margin: 0.001)
-    }
-
-    /// A small, darkened copy of a picture as its buffer lies. Drawn large around the picture, mirrored, it is a strong
-    /// blur of its edge.
-    private func smallCopy(
-        of buffer: CVPixelBuffer,
-        commandBuffer: MTLCommandBuffer,
-        retained: inout [CVMetalTexture]
-    ) -> MTLTexture? {
-        guard
-            let bufferRange = PixelBuffers.range(of: buffer),
-            let luma = texture(from: buffer, plane: 0, range: bufferRange, retained: &retained),
-            let chroma = texture(from: buffer, plane: 1, range: bufferRange, retained: &retained)
-        else { return nil }
-        let height = max(Compositor.surroundWidth * luma.height / max(luma.width, 1), 1)
-        let format = Compositor.drawableFormat(for: range)
-        if surroundTexture?.height != height || surroundTexture?.pixelFormat != format {
-            surroundTexture = canvasTexture(width: Compositor.surroundWidth, height: height, format: format)
-        }
-        guard let small = surroundTexture, let state = pipeline(.surround, format: format) else { return nil }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = small
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        // The whole buffer as it lies.
-        let mapping = ViewMapping(viewWidth: 1, viewHeight: 1, canvas: canvas)
-        var uniforms = BlitUniforms(corners: mapping.canvasCorners)
-        var color = ColorUniforms(ColorCoding(range: bufferRange))
-        encoder.setRenderPipelineState(state)
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<BlitUniforms>.stride, index: 0)
-        encoder.setFragmentBytes(&color, length: MemoryLayout<ColorUniforms>.stride, index: 0)
-        encoder.setFragmentTexture(luma, index: 0)
-        encoder.setFragmentTexture(chroma, index: 1)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-        encoder.endEncoding()
-        return small
     }
 
     private func canvasTexture(width: Int, height: Int, format: MTLPixelFormat) -> MTLTexture? {
@@ -573,12 +506,6 @@ final class Compositor: @unchecked Sendable {
         case .pane:
             descriptor.vertexFunction = library.makeFunction(name: "paneVertex")
             descriptor.fragmentFunction = library.makeFunction(name: "paneFragment")
-        case .paneSurround:
-            descriptor.vertexFunction = library.makeFunction(name: "paneVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "paneSurroundFragment")
-        case .surround:
-            descriptor.vertexFunction = library.makeFunction(name: "blitVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "surroundFragment")
         case .blit:
             descriptor.vertexFunction = library.makeFunction(name: "blitVertex")
             descriptor.fragmentFunction = library.makeFunction(name: "blitFragment")
@@ -591,7 +518,7 @@ final class Compositor: @unchecked Sendable {
         }
         let attachment = descriptor.colorAttachments[0]
         attachment?.pixelFormat = format
-        if stage != .blit, stage != .surround {
+        if stage != .blit {
             attachment?.isBlendingEnabled = true
             attachment?.sourceRGBBlendFactor = .sourceAlpha
             attachment?.destinationRGBBlendFactor = .oneMinusSourceAlpha

@@ -51,8 +51,7 @@ public struct LayoutRect: Codable, Hashable, Sendable {
         point.x >= x - margin && point.x <= maxX + margin && point.y >= y - margin && point.y <= maxY + margin
     }
 
-    /// Where this section of a picture reads from it once the picture is enlarged around `center`; below 1 the section
-    /// can reach past its edges.
+    /// Where this section of a picture reads from it once the picture is enlarged around `center`.
     public func zoomed(by zoom: Double, around center: LayoutPoint) -> LayoutRect {
         LayoutRect(
             x: center.x + (x - center.x) / zoom,
