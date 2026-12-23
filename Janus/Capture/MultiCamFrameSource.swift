@@ -1893,7 +1893,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// All that each lens of a virtual camera could be asked for, the wanted one first. A lens that cannot run alone
+    /// All that each lens of a virtual camera could be asked for, the wide one first. A lens that cannot run alone
     /// gives up nothing in it.
     private func asked(of camera: BackCamera, _ request: SourceRequest) -> [CameraOutput] {
         request.singles(of: camera).compactMap { single in
@@ -1916,20 +1916,25 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let lens = request.lensCandidates
         let virtual = request.virtual.filter { !unusable.contains($0.camera) }
         guard !virtual.isEmpty else { return lens }
+        let reference = request.reference
         let pick = CameraPick.pick(
             virtual: virtual.count,
             asked: { asked(of: virtual[$0].camera, request) },
             virtualOutcome: { index, like in outcome(of: virtual[index].limited(to: like), request) },
-            lensOutcome: {
+            referenceOutcome: {
+                // A lens that runs only as a part of a virtual camera takes any of them that has a format.
                 request.lens == .wide || canRun(request.lens, mode: request.mode, second: request.second)
-                    ? outcome(of: lens, request)
+                    ? outcome(of: reference, request)
                     : .refuses
             }
         )
         switch pick {
         case let .virtual(index, like), let .tryVirtual(index, like):
             return virtual[index].limited(to: like)
-        case .lens, .tryLens:
+        case .tryReference:
+            // Where it could not be measured the wanted lens runs.
+            return unusable.contains(reference.camera) ? lens : reference
+        case .lens:
             return lens
         }
     }
@@ -2237,9 +2242,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    /// The session for the request, stopped, with the back camera that is to run it: virtual cameras nothing is known
-    /// about yet are measured for that. Session queue.
+    /// The session for the request, stopped, with the back camera that is to run it: cameras nothing is known about
+    /// yet are measured for that, where the choice depends on them. Session queue.
     private func stoppedSession(_ request: SourceRequest) -> (AVCaptureSession, CameraCandidates)? {
+        let wanted = request.lensCandidates.camera
         while true {
             let chosen = choose(request)
             let format = chosen.plan.first?.pair.back
@@ -2265,7 +2271,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 )
             }
             guard let session = current else {
-                guard chosen.camera.isVirtual else { return nil }
+                guard chosen.camera != wanted else { return nil }
                 leaveOut(chosen.camera)
                 continue
             }
@@ -2275,7 +2281,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             _ = firstUsable(chosen.plan, on: session, request: request)
             if outcome(of: chosen, request) == .untried {
                 // A format it did not take at all leaves nothing to remember.
-                guard chosen.camera.isVirtual else { return (session, chosen) }
+                guard chosen.camera != wanted else { return (session, chosen) }
                 leaveOut(chosen.camera)
             }
         }

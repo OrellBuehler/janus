@@ -117,23 +117,27 @@ public enum CameraOutcome: Hashable, Sendable {
 }
 
 /// Which camera the main back picture runs: a virtual one where that costs nothing, else the single lens. A virtual
-/// one is chosen for all its lenses, as the zoom alone changes between them.
+/// one is chosen for all its lenses, as the zoom alone changes between them, and so it does not depend on which one is
+/// wanted.
 public enum CameraPick: Hashable, Sendable {
     /// The virtual camera at `index` of those offered, with formats for the same pictures as `like`; nil takes any.
     case virtual(Int, like: CameraOutput?)
     case lens
     /// Nothing is known about this one yet: it has to be tried.
     case tryVirtual(Int, like: CameraOutput?)
-    case tryLens
+    /// Nothing is known yet about the wide lens, which the virtual cameras are compared with.
+    case tryReference
 
     /// `asked` is all that each lens of the virtual camera at an index could be asked for (format, stabilization, size
-    /// of photos, a lighter format while idle), the wanted lens first. `lensOutcome` is that of the wanted lens alone.
+    /// of photos, a lighter format while idle), the wide lens first. `referenceOutcome` is that of the wide lens alone:
+    /// what it cannot have is not asked of the others either. Where it `refuses`, any virtual camera will do.
     public static func pick(
         virtual count: Int,
         asked: (Int) -> [CameraOutput],
         virtualOutcome: (Int, CameraOutput?) -> CameraOutcome,
-        lensOutcome: () -> CameraOutcome
+        referenceOutcome: () -> CameraOutcome
     ) -> CameraPick {
+        guard count > 0 else { return .lens }
         func first(_ wanted: CameraOutput?, at index: Int) -> CameraPick? {
             switch virtualOutcome(index, wanted) {
             case let .takes(output) where wanted.map(output.isAsGood) ?? true:
@@ -144,15 +148,15 @@ public enum CameraPick: Hashable, Sendable {
                 nil
             }
         }
-        // One that gives all that is asked for needs no lens to compare with.
+        // One that gives all that is asked for needs nothing to compare with.
         for index in 0 ..< count {
             if let wanted = CameraOutput.covering(asked(index)), let pick = first(wanted, at: index) {
                 return pick
             }
         }
-        switch lensOutcome() {
+        switch referenceOutcome() {
         case .untried:
-            return .tryLens
+            return .tryReference
         case let .takes(output):
             for index in 0 ..< count {
                 let all = asked(index)

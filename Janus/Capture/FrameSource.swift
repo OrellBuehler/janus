@@ -138,9 +138,14 @@ struct SourceRequest {
         CameraCandidates(camera: BackCamera(lens), plan: plan, previewPlan: previewPlan, idlePlan: idlePlan)
     }
 
-    /// Each lens of a virtual camera alone, the wanted one first.
+    /// The wide lens alone, which the virtual cameras are compared with, whichever lens is wanted.
+    var reference: CameraCandidates {
+        lenses[.wide] ?? lensCandidates
+    }
+
+    /// Each lens of a virtual camera alone, the wide one first.
     func singles(of camera: BackCamera) -> [CameraCandidates] {
-        [lensCandidates] + camera.lenses.filter { $0 != lens }.compactMap { lenses[$0] }
+        (camera.lenses.filter { $0 == .wide } + camera.lenses.filter { $0 != .wide }).compactMap { lenses[$0] }
     }
 
     func stabilizes(_ candidate: Candidate, on camera: BackCamera) -> Bool {
