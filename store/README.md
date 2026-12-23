@@ -32,6 +32,8 @@ Each folder in `demo/` is a scene: `back.jpg` is what the back camera sees, `fro
 
 Every picture in a screenshot needs its rights cleared for the App Store. A recognisable person has to agree, whatever the licence of the photo says. That is why the front camera sees a dog.
 
+The face search finds people, not dogs: `05-follow-face` shows the buttons with "Follow the face" switched on, and the small picture keeps its own section. A photo of someone who agrees to it as `front.jpg` of that scene would show it following.
+
 All photos come from Wikimedia Commons and are dedicated to the public domain ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)). They were cropped and scaled.
 
 | File | Source | Photographer |
