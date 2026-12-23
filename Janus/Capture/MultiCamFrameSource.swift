@@ -91,9 +91,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
     /// Session queue only: what earlier tries found out, and the format the session runs now.
     private var known = CapabilityCache.loadFormats() ?? KnownFormats()
     private var appliedKey: FormatKey?
-    /// Session queue only: virtual cameras that could not be wired or set. Trying them again at every change of the
-    /// format would take the session apart each time.
+    /// Session queue only: back cameras that could not be wired or set. Trying them again at every change of the
+    /// format would take the session apart each time. Forgotten when nothing at all runs: the cause was not theirs.
     private var unusable: Set<BackCamera> = []
+    /// Session queue only: the cameras are to be set again, whatever they read as: an error can have reset them.
+    private var setsAnew = false
     /// Session queue only: a format tried on the running session was over the hardware budget, which the session
     /// reports as an error of its own.
     private var wasOverBudget = false
@@ -667,6 +669,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             sessionQueue.async {
                 // The state of a failed session is not to be trusted: the restart goes through every step.
                 self.appliedKey = nil
+                self.setsAnew = true
                 // After a format that was tried and over budget the slow way has started the cameras again.
                 let wasTried = self.wasOverBudget && self.session?.isRunning == true
                 self.wasOverBudget = false
@@ -799,13 +802,14 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
             }
         }
         activeRate = pair.frameRate
+        setsAnew = false
         return true
     }
 
     /// Whether a camera already is as `set` would leave it, its zoom aside. A new input has no override of the frame
     /// duration yet, so a camera that was just added never is.
     private func runs(_ camera: CameraPosition, as pair: FormatPair, stabilized: Bool) -> Bool {
-        guard let descriptor = pair.format(for: camera),
+        guard !setsAnew, let descriptor = pair.format(for: camera),
               let device = captureDevice(camera, second: sessionSecond),
               device.formats.indices.contains(descriptor.index),
               let input = inputs[camera], let output = outputs[camera], let settings = output.videoSettings
@@ -2239,6 +2243,9 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
                 }
             }
             result = self.applyMeasured(request)
+            if result == nil {
+                self.unusable = []
+            }
         }
     }
 
@@ -2336,6 +2343,7 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         sessionQueue.async {
             self.known = KnownFormats()
             self.appliedKey = nil
+            self.unusable = []
             self.stateLock.withLock { self.logged = [] }
         }
     }
