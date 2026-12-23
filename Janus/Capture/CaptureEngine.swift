@@ -150,7 +150,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var unsaved: [UnsavedPhoto] = []
     /// Entered while the fallback of a photo is rendered and encoded.
     private let makingFallbacks = DispatchGroup()
-    private var photoPending: Bool {
+    var photoPending: Bool {
         pendingPhoto != nil
     }
 
@@ -327,7 +327,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// cameras is measured the first time it is wanted.
     private func probe(_ second: SecondSource, then next: @escaping @Sendable () -> Void) {
         isConfiguring = true
-        isChangingLens = false
+        endLensChange()
         camerasStopped = true
         publish { $0.isReady = false }
         let started = Date()
@@ -426,7 +426,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
 
     private func stopCameras() {
         camerasStopped = true
-        isChangingLens = false
+        endLensChange()
         source.stop(completion: nil)
     }
 
@@ -786,7 +786,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
         let previousCamera = backCamera
         runningLens = lens
-        if isChangingLens, !changesLens {
+        if !changesLens {
             endLensChange()
         }
         isChangingLens = changesLens
@@ -814,7 +814,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             self.isConfiguring = false
             self.camerasStopped = applied == nil || self.isSuspended
             if applied == nil {
-                self.isChangingLens = false
+                self.endLensChange()
             }
             self.backCamera = applied?.back ?? .wide
             self.mode = mode
@@ -928,6 +928,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.configure()
             }
             self.followLock()
+            // A lens tapped while this went on may have counted on a virtual camera that does not run any more.
+            if let info = self.zoomInfos[.back], !info.covered.contains(self.wantedLens) {
+                _ = self.settleLens()
+            }
             self.takeWaitingPhoto()
         }
     }
@@ -940,8 +944,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         }
     }
 
+    /// Ends a change of the lens, also one that got no picture: the back picture that stood in for the new lens, and
+    /// its face, are from the one before. The new picture can still be held back for its pair.
     private func endLensChange() {
+        guard isChangingLens else { return }
         isChangingLens = false
+        latest[driver] = nil
         forgetBackFaces()
     }
 
@@ -1183,7 +1191,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         case let .failed(message):
             Diagnostics.shared.log("session", "runtime error: \(message)")
             camerasStopped = true
-            isChangingLens = false
+            endLensChange()
             // A runtime error leaves the session stopped: bring it back, but not in a loop. A restart that
             // works needs no message.
             let restarting = !isSuspended && restarts.take(at: CACurrentMediaTime())
@@ -1518,10 +1526,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private func beginRecording() {
         guard recorder == nil, let active, let pair = active.pair else { return }
         // The picture that stands in for the new camera is not to get into the files or a photo.
-        if isChangingLens {
-            latest[driver] = nil
-            endLensChange()
-        }
+        endLensChange()
         // The recording runs on this camera: a switch that was asked for and not done yet is off.
         if let info = zoomInfos[.back], !info.isShownTwice, !info.covered.contains(wantedLens) {
             wantedLens = runningLens
