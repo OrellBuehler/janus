@@ -133,7 +133,7 @@ final class StoreScreenshots: XCTestCase {
         XCTAssertTrue(follow.waitForExistence(timeout: 10))
         follow.tap()
         let isOn = language == "de" ? "Ein" : "On"
-        XCTAssertTrue(waitFor(follow) { $0.value as? String == isOn })
+        XCTAssertTrue(waitFor(follow) { $0.value as? String == isOn && $0.yellowShare > 0.01 })
         try shoot("05-follow-face")
     }
 

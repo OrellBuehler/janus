@@ -700,7 +700,7 @@ final class CaptureViewController: UIViewController {
         let text = ExposureText.stops(bias)
         exposureButton.accessibilityValue = text
         exposureButton.configuration?.title = text
-        exposureButton.configuration?.baseForegroundColor = bias == 0 ? .white : .systemYellow
+        exposureButton.configuration?.colorGlass(bias == 0 ? nil : .systemYellow)
     }
 
     @objc private func openExposure() {
@@ -864,7 +864,7 @@ final class CaptureViewController: UIViewController {
             systemName: isOn ? "flashlight.on.fill" : "flashlight.off.fill",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 44 * 0.4, weight: .medium)
         )
-        torchButton.configuration?.baseForegroundColor = isOn ? .systemYellow : .white
+        torchButton.configuration?.colorGlass(isOn ? .systemYellow : nil)
         torchButton.accessibilityValue = L10n.tr(isOn ? "capture.torch.on" : "capture.torch.off")
     }
 
@@ -901,7 +901,7 @@ final class CaptureViewController: UIViewController {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: isOff ? 44 * 0.4 : 13, weight: .medium)
         )
         selfTimerButton.configuration?.title = isOff ? nil : title(of: selected)
-        selfTimerButton.configuration?.baseForegroundColor = isOff ? .white : .systemYellow
+        selfTimerButton.configuration?.colorGlass(isOff ? nil : .systemYellow)
         selfTimerButton.accessibilityValue = isOff ? title(of: selected) : selected.spoken
     }
 

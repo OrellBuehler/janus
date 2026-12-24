@@ -14,6 +14,7 @@ final class SectionBar: UIView {
     private var sections: [UIButton] = []
     private var follow: UIButton?
     private var axis: CropAxis?
+    private var follows: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -37,7 +38,7 @@ final class SectionBar: UIView {
         self.follow = follow
         let done = makeButton(identifier: "capture.section.done")
         done.configuration?.image = Self.image("checkmark")
-        done.configuration?.baseForegroundColor = .systemYellow
+        done.configuration?.colorGlass(.systemYellow)
         done.accessibilityLabel = L10n.tr("capture.section.done")
         done.addAction(UIAction { [weak self] _ in self?.onDone?() }, for: .touchUpInside)
         show(axis: .vertical, quarterTurns: 0, follows: false)
@@ -51,8 +52,12 @@ final class SectionBar: UIView {
     /// Without an axis the picture shows everything and there is no section to jump to. The symbols turn with the
     /// canvas, like the picture on the screen.
     func show(axis: CropAxis?, quarterTurns: Int, follows: Bool) {
-        follow?.configuration?.baseForegroundColor = follows ? .systemYellow : .white
-        follow?.accessibilityValue = L10n.tr(follows ? "common.on" : "common.off")
+        // Called with every layout: the button is drawn again only when it changes.
+        if follows != self.follows {
+            self.follows = follows
+            follow?.configuration?.colorGlass(follows ? .systemYellow : nil)
+            follow?.accessibilityValue = L10n.tr(follows ? "common.on" : "common.off")
+        }
         if axis != self.axis {
             self.axis = axis
             let symbols: [(String, String)] = axis == .horizontal

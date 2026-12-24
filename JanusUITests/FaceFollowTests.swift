@@ -83,8 +83,9 @@ final class FaceFollowTests: XCTestCase {
         let follow = app.buttons["capture.section.face"]
         XCTAssertTrue(follow.waitForExistence(timeout: 10))
         XCTAssertEqual(follow.value as? String, "Off")
+        XCTAssertLessThan(follow.yellowShare, 0.01)
         follow.tap()
-        XCTAssertTrue(wait { value(of: follow) == "On" })
+        XCTAssertTrue(wait { value(of: follow) == "On" && follow.yellowShare > 0.01 })
         // Zoomed a little, the section has moved to the face on the left.
         XCTAssertTrue(wait {
             guard let shown = section(preview) else { return false }
@@ -100,7 +101,7 @@ final class FaceFollowTests: XCTestCase {
             thenHoldForDuration: 0.1
         )
         // Dragged by hand: no longer following, and the zoom stays as it was on the screen.
-        XCTAssertTrue(wait { value(of: follow) == "Off" })
+        XCTAssertTrue(wait { value(of: follow) == "Off" && follow.yellowShare < 0.01 })
         XCTAssertTrue(wait {
             guard let shown = section(preview) else { return false }
             return shown.zoom == 1.15 && shown.x > 0.47
