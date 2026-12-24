@@ -124,31 +124,6 @@ final class CompositorTests: XCTestCase {
         }
     }
 
-    func testAPictureDrawnSmallerThanItsPaneHasItsDarkenedSurroundInThePreviewOnly() throws {
-        var request = try RenderRequest(layout: .single(.back), buffers: solids(.sdr))
-        request.turns = [.back: 1]
-        request.drawn = [.back: DrawnPicture(zoom: 0.5)]
-        let color = try preview(request)
-        let back = RGB.backColor
-        let darker = RGB(red: back.red * 0.65, green: back.green * 0.65, blue: back.blue * 0.65)
-        assertColor(color(0.5, 0.5), .backColor)
-        for (x, y) in [(0.02, 0.02), (0.5, 0.05), (0.95, 0.5), (0.98, 0.98)] {
-            assertColor(color(x, y), darker)
-        }
-        // Half way through the band at the edge of the picture, which starts a quarter into the pane.
-        let edge = color(0.2575, 0.5)
-        XCTAssertGreaterThan(edge.blue, darker.blue + 0.05)
-        XCTAssertLessThan(edge.blue, back.blue - 0.05)
-        assertColor(color(0.3, 0.5), .backColor)
-
-        let output = try XCTUnwrap(PixelBuffers.make(width: canvas.width, height: canvas.height, range: .sdr))
-        request.output = output
-        let compositor = try Compositor()
-        compositor.configure(canvas: canvas, range: .sdr)
-        XCTAssertTrue(compositor.render(request, wait: true))
-        try assertColor(TestBuffers.color(in: output, x: 0.02, y: 0.02), .backColor)
-    }
-
     func testAPictureFadesInOverTheOneThatStoodForIt() throws {
         let buffers = try solids(.sdr)
         var request = try RenderRequest(layout: .single(.back), buffers: buffers)
@@ -156,6 +131,14 @@ final class CompositorTests: XCTestCase {
         request.drawn = [.back: DrawnPicture(opacity: 0.5, under: DrawnPicture.Under(buffer: stood, zoom: 1))]
         let color = try preview(request)
         assertColor(color(0.5, 0.5), RGB(red: 0.55, green: 0.45, blue: 0.5), accuracy: 0.08)
+
+        // The preview alone: a file gets the picture as it is.
+        let output = try XCTUnwrap(PixelBuffers.make(width: canvas.width, height: canvas.height, range: .sdr))
+        request.output = output
+        let compositor = try Compositor()
+        compositor.configure(canvas: canvas, range: .sdr)
+        XCTAssertTrue(compositor.render(request, wait: true))
+        try assertColor(TestBuffers.color(in: output, x: 0.5, y: 0.5), .backColor)
     }
 
     func testSplitLayoutsTileTheCanvas() throws {

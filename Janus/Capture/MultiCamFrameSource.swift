@@ -1356,9 +1356,10 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         let base = baseZoom(.back)
         let limits = zoomLimits(of: old)
         let current = Double(old.videoZoomFactor) * base
+        let wanted = stateLock.withLock { wantedZoom[.back] } ?? current
         let goal = LensGlide.leave(
             from: current,
-            to: stateLock.withLock { wantedZoom[.back] } ?? current,
+            to: wanted,
             old: limits.lowerBound * base ... limits.upperBound * base
         )
         let factor = CGFloat(max(limits.lowerBound, min(goal / base, limits.upperBound)))
@@ -1379,10 +1380,11 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         ramp(old, to: factor, over: LensGlide.leaveTime)
         old.unlockForConfiguration()
         // The exchange stops the pictures for a moment: most of the movement is to be seen before.
-        Thread.sleep(forTimeInterval: LensGlide.leaveTime * 0.75)
+        let waits = LensGlide.wait(for: leaving.to, wanted: wanted)
+        Thread.sleep(forTimeInterval: waits)
         // The system may smooth the ramp: where it really was when the exchange began, and where it was to go.
         let reached = Double(old.videoZoomFactor) * base
-        let step = String(format: "zoom out %.2f to %.1f of %.1f", LensGlide.leaveTime * 0.75, reached, leaving.to)
+        let step = String(format: "zoom out %.2f to %.1f of %.1f", waits, reached, leaving.to)
         stateLock.withLock { change?.note(step) }
     }
 
