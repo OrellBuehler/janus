@@ -59,17 +59,30 @@ jobs:
   # before a macOS runner is free, and with the Swift version of the pinned Xcode.
   core-tests:
     runs-on: ubuntu-latest
-    # The official image through the AWS mirror: anonymous pulls from Docker Hub
-    # are rate limited on shared runners.
-    container: public.ecr.aws/docker/library/swift:6.4
     timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The official image. Anonymous pulls are limited per address on both Docker
+      # Hub and its AWS mirror, and the runners share their addresses: where one
+      # refuses, the other is asked.
+      - name: Pull the Swift image
+        run: |
+          for image in public.ecr.aws/docker/library/swift:6.4 docker.io/library/swift:6.4; do
+            for wait in 5 15; do
+              if docker pull --quiet "$image"; then
+                echo "SWIFT_IMAGE=$image" >> "$GITHUB_ENV"
+                exit 0
+              fi
+              sleep "$wait"
+            done
+          done
+          echo "::error::Neither registry delivered the Swift image."
+          exit 1
+
       - name: Test JanusKit
-        working-directory: JanusKit
-        run: swift test
+        run: docker run --rm -v "$PWD/JanusKit:/src" -w /src "$SWIFT_IMAGE" swift test
 
   # Runners with the Xcode image are scarce, and the website, the brand masters, the
   # store images and the Markdown files in the root cannot change the app: a change
