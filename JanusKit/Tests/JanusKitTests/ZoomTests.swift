@@ -197,6 +197,23 @@ struct VirtualZoomTests {
         #expect(active(far) == 2)
     }
 
+    @Test func aRecordingOffersAMissingLensByEnlargingWhereThatIsChosen() {
+        let two = virtual([.ultraWide, .wide])
+        let near = ZoomPolicy.zoom(1, info: two, maySwitch: false, digital: true)
+        #expect(unavailable(near).isEmpty)
+        #expect(active(near) == 1)
+        let far = ZoomPolicy.zoom(5, info: two, maySwitch: false, digital: true)
+        #expect(active(far) == 5)
+        #expect(!far.switches)
+        #expect(far.deviceFactor == 10)
+
+        // No enlarging makes a picture wider, and a camera goes only as far as its own zoom.
+        let tele = ZoomPolicy.zoom(5, info: virtual([.wide, .telephoto]), maySwitch: false, digital: true)
+        #expect(unavailable(tele) == [0.5])
+        let short = back([option(.ultraWide, 0.5), option(.wide, 1, 1 ... 3), option(.telephoto, 5)])
+        #expect(unavailable(ZoomPolicy.zoom(1, info: short, maySwitch: false, digital: true)) == [0.5, 5])
+    }
+
     @Test func onlyALensItDoesNotCoverNeedsAnotherCamera() {
         let two = virtual([.ultraWide, .wide])
         #expect(!ZoomPolicy.zoom(0.5, info: two, maySwitch: true).switches)

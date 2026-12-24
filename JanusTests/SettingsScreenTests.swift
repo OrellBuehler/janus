@@ -125,6 +125,37 @@ final class SettingsScreenTests: XCTestCase {
         engine.suspend()
     }
 
+    func testTheDigitalZoomIsOfferedWhereTheCamerasHaveATelephotoLens() throws {
+        let stored = SettingsStore.shared.settings
+        defer { SettingsStore.shared.settings = stored }
+        SettingsStore.shared.settings = AppSettings()
+        let queue = DispatchQueue(label: "settings-tests")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "settings-tests-\(UUID().uuidString)"))
+        let engine = try CaptureEngine(
+            source: SyntheticFrameSource(queue: queue),
+            queue: queue,
+            library: Library(root: temporaryDirectory()),
+            store: SettingsStore(defaults: defaults)
+        )
+        engine.start()
+        defer { engine.suspend() }
+        let deadline = Date().addingTimeInterval(20)
+        while engine.snapshot.zoom[.back] == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        let screen = SettingsViewController(engine: engine)
+        screen.loadViewIfNeeded()
+        let zoom = try row("settings.digitalZoom", in: "settings.section.video", of: screen)
+        let content = try XCTUnwrap(zoom.cell.contentConfiguration as? UIListContentConfiguration)
+        XCTAssertEqual(content.text, L10n.format("settings.digitalZoom", "5"))
+        XCTAssertTrue(zoom.footer.contains(L10n.format("settings.digitalZoom.footer", "5")))
+        let toggle = try XCTUnwrap(zoom.cell.accessoryView as? UISwitch)
+        XCTAssertFalse(toggle.isOn)
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertTrue(SettingsStore.shared.settings.digitalZoom)
+    }
+
     /// A row of a section and the footer under that section.
     private func row(
         _ identifier: String,

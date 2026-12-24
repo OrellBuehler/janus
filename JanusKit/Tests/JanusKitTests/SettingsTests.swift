@@ -376,6 +376,16 @@ struct SecondSourceTests {
         #expect(try !JSONDecoder().decode(AppSettings.self, from: old).followFace)
     }
 
+    @Test func theDigitalZoomIsOffUntilItIsChosen() throws {
+        #expect(!AppSettings().digitalZoom)
+        let data = try JSONEncoder().encode(AppSettings(digitalZoom: true))
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data).digitalZoom)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["digitalZoom"] = nil
+        let old = try JSONSerialization.data(withJSONObject: object)
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: old).digitalZoom)
+    }
+
     @Test func anUnknownStoredSecondSourceFallsBackToFront() throws {
         var object = try #require(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings())) as? [String: Any]

@@ -208,6 +208,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var stabilization: Bool
     /// Photos and videos carry where they were taken.
     public var location: Bool
+    /// A recording also offers the zoom of a lens its camera does not have, by enlarging the picture.
+    public var digitalZoom: Bool
 
     public init(
         dual: CaptureSettings = .auto,
@@ -232,7 +234,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         sound: SoundSource = .everything,
         followFace: Bool = false,
         stabilization: Bool = false,
-        location: Bool = false
+        location: Bool = false,
+        digitalZoom: Bool = false
     ) {
         self.dual = dual
         self.single = single
@@ -258,12 +261,14 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.followFace = followFace
         self.stabilization = stabilization
         self.location = location
+        self.digitalZoom = digitalZoom
     }
 
     enum CodingKeys: String, CodingKey {
         case dual, single, mode, singleCamera, saveMode, defaultLayout, mirrorFront, secondSource, lowPowerPreview
         case photoResolution, photoSaveMode, pipStyle, videoQuality, sameCamera, deleteFromPhotos
         case grid, level, volumeButtons, selfTimer, customSelfTimer, sound, followFace, stabilization, location
+        case digitalZoom
     }
 
     public init(from decoder: Decoder) throws {
@@ -293,6 +298,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         followFace = (try? container.decodeIfPresent(Bool.self, forKey: .followFace)) ?? false
         stabilization = (try? container.decodeIfPresent(Bool.self, forKey: .stabilization)) ?? false
         location = (try? container.decodeIfPresent(Bool.self, forKey: .location)) ?? false
+        digitalZoom = (try? container.decodeIfPresent(Bool.self, forKey: .digitalZoom)) ?? false
     }
 
     /// The waits the menu of the self-timer offers.

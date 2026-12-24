@@ -767,7 +767,10 @@ final class CaptureViewController: UIViewController {
     /// The zoom of the picture in a slot. One camera shown twice zooms by the crop of the picture.
     private func zoom(of slot: CameraPosition) -> Zoom? {
         guard let info = snapshot.zoom[slot] else { return nil }
-        guard info.isShownTwice else { return engine.zoomControl.zoom(for: info, maySwitch: maySwitchLens) }
+        guard info.isShownTwice else {
+            let digital = SettingsStore.shared.settings.digitalZoom
+            return engine.zoomControl.zoom(for: info, maySwitch: maySwitchLens, digital: digital)
+        }
         let layout = engine.layout
         return layout.paneIndex(for: slot).map { index in
             ZoomPolicy.zoom(layout.panes[index].cropZoom, info: info, maySwitch: true)
@@ -1158,6 +1161,8 @@ final class CaptureViewController: UIViewController {
     private func cover(_ covered: Bool) {
         isCovered = covered
         updateViewfinder()
+        // The settings decide which lenses a recording offers.
+        updateZoom()
     }
 
     private func setChoosingLayout(_ choosing: Bool) {
