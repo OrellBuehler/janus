@@ -40,6 +40,21 @@ public struct BackCamera: Codable, Hashable, Sendable {
             }
             .sorted { rank($0) < rank($1) }
     }
+
+    /// The camera to go back to at `factor`, as shown: at 1x and wider the ultra-wide lens is to be within reach of the
+    /// zoom alone, so that a recording started there has it too. Nil where the running one does, or where that would
+    /// cost lenses.
+    public static func home(
+        _ cameras: [BackCamera],
+        at factor: Double,
+        without second: Lens?,
+        running: BackCamera
+    ) -> BackCamera? {
+        guard running.isVirtual, !running.lenses.contains(.ultraWide), (factor * 10).rounded() <= 10 else { return nil }
+        return offered(cameras, for: .wide, without: second, running: running).first { camera in
+            camera.lenses.contains(.ultraWide) && camera.lenses.count >= running.lenses.count
+        }
+    }
 }
 
 /// What a camera gives for a format.

@@ -7,6 +7,13 @@ public struct LensLeave: Hashable, Sendable {
     public var to: Double
     public var began: Double
     public var duration: Double
+    /// Where the camera said it was, in the order of time.
+    private var seen: [Sighting] = []
+
+    private struct Sighting: Hashable {
+        var time: Double
+        var zoom: Double
+    }
 
     public init(from: Double, to: Double, began: Double, duration: Double) {
         self.from = from
@@ -15,8 +22,36 @@ public struct LensLeave: Hashable, Sendable {
         self.duration = duration
     }
 
-    /// Where a camera that ramps at a steady rate is at `time`.
+    /// The camera is on its way to a wider picture.
+    public var widens: Bool {
+        to < from * 0.999
+    }
+
+    /// The system may smooth the ramp: where the camera really was at `time`.
+    public mutating func saw(_ zoom: Double, at time: Double) {
+        guard zoom > 0, time > seen.last?.time ?? -.infinity else { return }
+        seen.append(Sighting(time: time, zoom: zoom))
+    }
+
+    /// Where the camera is at `time`: where it was seen, as far as that is behind the ramp it was asked for, else where
+    /// that ramp is.
     public func zoom(at time: Double) -> Double {
+        let steady = ramp(at: time)
+        guard let seen = seenZoom(at: time) else { return steady }
+        let late = ramp(at: time - LensGlide.lastPictures)
+        return seen.clamped(min(steady, late), max(steady, late))
+    }
+
+    private func seenZoom(at time: Double) -> Double? {
+        guard let next = seen.firstIndex(where: { $0.time >= time }) else { return seen.last?.zoom }
+        guard next > 0 else { return seen[next].zoom }
+        let (before, after) = (seen[next - 1], seen[next])
+        let progress = (time - before.time) / (after.time - before.time)
+        return before.zoom * pow(after.zoom / before.zoom, progress)
+    }
+
+    /// A ramp at a steady rate.
+    private func ramp(at time: Double) -> Double {
         let progress = duration > 0 ? ((time - began) / duration).clamped(0, 1) : 1
         return from * pow(to / from, progress)
     }
@@ -24,8 +59,9 @@ public struct LensLeave: Hashable, Sendable {
 
 /// What the preview draws while the back camera is exchanged and its pictures stand. Zooming in, the last picture of
 /// the old camera is enlarged on to the wanted factor, where the new camera starts, which then fades in. Zooming out,
-/// it stands as wide as it is, and the pictures of the new camera, enlarged as far, carry the movement on. Nothing is
-/// ever drawn wider than a camera took it. Factors as shown, times in seconds on the clock of the pictures.
+/// the old camera is at its widest at once, but its pictures are drawn enlarged and widen only as fast as the exchange
+/// takes; those of the new camera, enlarged as far, carry the movement on. Nothing is ever drawn wider than a camera
+/// took it. Factors as shown, times in seconds on the clock of the pictures.
 public struct LensGlide: Hashable, Sendable {
     public static let leaveTime = 0.2
     public static let glideTime = 0.6
@@ -34,12 +70,16 @@ public struct LensGlide: Hashable, Sendable {
     public static let fadeTime = 0.2
     /// From the picture that stood to a wider factor, on the pictures of the new camera.
     public static let widenTime = 0.5
+    /// How long the pictures stop for an exchange, until one was measured.
+    public static let usualPause = 0.6
+    /// How much longer than the exchange the movement out would take: it is not to slow down to a stop before.
+    public static let spareTime = 0.15
     /// What the last pictures of a ramp take to arrive.
     public static let lastPictures = 0.1
     /// The most the last picture of the old camera is enlarged on the way to the wanted factor.
     public static let maxCrop = 2.5
 
-    public let leaving: LensLeave
+    public private(set) var leaving: LensLeave
     public private(set) var target: Double
     /// The drawn zoom goes from `start` at `began` to `goal` within `duration`, slowing down towards the end. Before
     /// the
@@ -49,17 +89,28 @@ public struct LensGlide: Hashable, Sendable {
     private var began: Double
     private var duration = LensGlide.glideTime
     private var easing = 2.0
+    /// How fast the movement of `widens` starts: 0 from a standstill, 2 slows down evenly.
+    private var push = 0.0
     /// Until another factor is asked for, the drawn zoom is that of the camera before `began`.
     private var follows = true
     private var arrived: Double?
     /// The new camera's pictures carry the zoom to a wider factor.
     private var widens = false
 
-    /// `enlarged` is by how much the pictures of the camera that leaves were still enlarged for the movement before.
-    public init(leaving: LensLeave, to target: Double, enlarged: Double = 1) {
+    /// `enlarged` is by how much the pictures of the camera that leaves were still enlarged for the movement before,
+    /// `pause` how long the pictures stopped for the last exchange.
+    public init(leaving: LensLeave, to target: Double, enlarged: Double = 1, pause: Double = LensGlide.usualPause) {
         self.leaving = leaving
         self.target = target
         goal = max(target, leaving.to)
+        guard !leaving.widens else {
+            start = leaving.from * max(enlarged, 1)
+            began = leaving.began
+            duration = Self.wait(for: leaving.to, from: leaving.from) + pause.clamped(0.3, 0.9) + Self.spareTime
+            easing = 1.5
+            follows = false
+            return
+        }
         guard enlarged < 1.001 else {
             start = leaving.from * enlarged
             began = leaving.began
@@ -86,11 +137,25 @@ public struct LensGlide: Hashable, Sendable {
         return goal.clamped(min(old.lowerBound, current), max(old.upperBound, current))
     }
 
-    /// How long the exchange waits once the old camera is on its way to `goal`. Its pictures stop with it: where the
-    /// new
-    /// camera shows more, the widest one is to be there before.
-    public static func wait(for goal: Double, wanted: Double) -> Double {
-        goal > wanted * 1.001 ? leaveTime + lastPictures : leaveTime * 0.75
+    /// How long the exchange waits once the old camera is on its way to `goal`. Its pictures stop with it: zooming out
+    /// the widest one is to be there before.
+    public static func wait(for goal: Double, from current: Double) -> Double {
+        goal < current ? leaveTime + lastPictures : leaveTime * 0.75
+    }
+
+    /// How long the pictures stopped for this exchange, once it is through.
+    public var pause: Double? {
+        arrived.map { time in
+            let waited = leaving.duration > 0 ? Self.wait(for: leaving.to, from: leaving.from) : 0
+            return max(time - leaving.began - waited, 0)
+        }
+    }
+
+    /// Where the old camera really was: its pictures are enlarged by what they lack. Zooming in they are drawn as they
+    /// come.
+    public mutating func saw(_ zoom: Double, at time: Double) {
+        guard leaving.widens else { return }
+        leaving.saw(zoom, at: time)
     }
 
     /// The drawn zoom at `time`.
@@ -99,9 +164,16 @@ public struct LensGlide: Hashable, Sendable {
             return leaving.zoom(at: time)
         }
         let progress = duration > 0 ? ((time - began) / duration).clamped(0, 1) : 1
-        // From a standstill the movement starts gently: the picture that stood is still to be seen then.
-        let way = widens ? progress * progress * (3 - 2 * progress) : 1 - pow(1 - progress, easing)
+        let way = widens
+            ? progress * progress * (3 - 2 * progress) + push * progress * (1 - progress) * (1 - progress)
+            : 1 - pow(1 - progress, easing)
         return start * pow(goal / start, way)
+    }
+
+    /// How fast the drawn zoom gets wider, in powers of two a second.
+    private func wideningSpeed(at time: Double) -> Double {
+        let step = 0.001
+        return max(log2(zoom(at: time) / zoom(at: time + step)) / step, 0)
     }
 
     /// What a picture the old camera took at `captured` shows at `time`: never more than it has.
@@ -146,10 +218,15 @@ public struct LensGlide: Hashable, Sendable {
         arrived = time
         let shown = zoom(at: time, ofPictureAt: captured)
         guard shown > target * 1.001 else { return }
+        // A picture that stood starts gently, as it is still to be seen then. One that moved goes on as fast.
+        let stood = shown > zoom(at: time) * 1.001
+        let speed = stood ? 0 : wideningSpeed(at: time)
+        let way = log2(shown / target)
         start = shown
         began = time
         goal = target
-        duration = Self.widenTime
+        duration = speed > 0 ? min(Self.widenTime, 2 * way / speed) : Self.widenTime
+        push = speed * duration / way
         follows = false
         widens = true
     }

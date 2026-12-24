@@ -39,6 +39,8 @@ enum SourceEvent {
     case externalMicrophone
     /// The back camera is about to be exchanged: the old one zooms like this while it still delivers.
     case lensLeaving(LensLeave)
+    /// Where that zoom was at a time on the clock of the pictures, as shown.
+    case lensSeen(zoom: Double, time: Double)
     /// The pictures of the back camera are those of the new one from the next on.
     case lensArrived
 }
