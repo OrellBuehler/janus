@@ -131,7 +131,7 @@ final class CaptureFlowTests: XCTestCase {
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(waitForValue(torch) { $0 == "Off" })
         torch.tap()
-        XCTAssertTrue(waitForValue(torch) { $0 == "On" })
+        XCTAssertTrue(waitForValue(torch) { $0 == "On" && torch.yellowShare > 0.01 })
         shutter.tap()
         XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
         XCTAssertEqual(torch.value as? String, "On")
@@ -152,7 +152,7 @@ final class CaptureFlowTests: XCTestCase {
         // Long enough that the tap which cancels cannot come too late.
         timer.tap()
         app.buttons["10 s"].firstMatch.tap()
-        XCTAssertTrue(waitForValue(timer) { $0 == "10 seconds" })
+        XCTAssertTrue(waitForValue(timer) { $0 == "10 seconds" && timer.yellowShare > 0.01 })
         shutter.tap()
         XCTAssertTrue(countdown.waitForExistence(timeout: 5))
         countdown.tap()
@@ -480,7 +480,7 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(waitForValue(dial) { $0.hasPrefix("+") })
         let value = dial.value as? String
         app.buttons["capture.exposure.close"].tap()
-        XCTAssertTrue(waitForValue(button) { $0 == value && button.isHittable })
+        XCTAssertTrue(waitForValue(button) { $0 == value && button.isHittable && button.yellowShare > 0.01 })
         XCTAssertFalse(dial.exists)
     }
 

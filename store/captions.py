@@ -29,19 +29,31 @@ SLIDES = {
         "en": ("Rearrange it\nwhile you film", "Swap, drag and resize during a recording"),
         "de": ("Umstellen,\nwährend du filmst", "Tauschen, ziehen und vergrössern beim Filmen"),
     }),
-    "04-exposure-lock": ("snow", {
-        "en": ("Focus and light,\nlocked in place", "Touch and hold, then drag for the brightness"),
-        "de": ("Fokus und Licht,\nfest eingestellt", "Finger halten, dann ziehen für die Helligkeit"),
+    "04-automatic-cuts": ("snow", {
+        "en": ("Cuts to whoever\nis speaking", "Automatic cuts: calm, normal or lively"),
+        "de": ("Gross im Bild\nist, wer spricht", "Automatische Schnitte: ruhig, normal, lebhaft"),
     }),
-    "05-editor": ("lake", {
+    "05-follow-face": ("shore", {
+        "en": ("Your face stays\nin the picture", "The small picture can follow it as you move"),
+        "de": ("Dein Gesicht\nbleibt im Bild", "Das kleine Bild kann ihm folgen"),
+    }),
+    "06-front-and-back-sound": ("road", {
+        "en": ("Sound from\nfront and back", "It follows the large picture, or you choose"),
+        "de": ("Ton von vorne\nund hinten", "Er folgt dem grossen Bild, oder du wählst"),
+    }),
+    "07-editor": ("lake", {
         "en": ("Same take,\nnew frame", "Keep both videos, change the layout later"),
         "de": ("Gleiche Aufnahme,\nneues Bild", "Beide Videos behalten, Layout später ändern"),
     }),
-    "06-library": ("road", {
+    "08-exposure-lock": ("snow", {
+        "en": ("Focus and light,\nlocked in place", "Touch and hold, then drag for the brightness"),
+        "de": ("Fokus und Licht,\nfest eingestellt", "Finger halten, dann ziehen für die Helligkeit"),
+    }),
+    "09-library": ("road", {
         "en": ("Every take,\nready to share", "Photos and videos, as one file or as two"),
         "de": ("Jede Aufnahme,\nbereit zum Teilen", "Fotos und Videos, als eine Datei oder zwei"),
     }),
-    "07-settings": ("shore", {
+    "10-settings": ("shore", {
         "en": ("4K, HDR,\nyour call", "Janus measures what your iPhone can do"),
         "de": ("4K, HDR,\ndu entscheidest", "Janus misst, was dein iPhone kann"),
     }),
