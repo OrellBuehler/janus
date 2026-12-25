@@ -34,6 +34,24 @@ struct OfferedCameraTests {
         #expect(offered(.ultraWide, without: .ultraWide).isEmpty)
     }
 
+    @Test func atOneAndWiderTheCameraWithTheUltraWideLensIsHome() {
+        func home(
+            _ factor: Double,
+            _ cameras: [BackCamera] = [dual, dualWide],
+            running: BackCamera = dual,
+            without second: Lens? = nil
+        ) -> BackCamera? {
+            BackCamera.home(cameras, at: factor, without: second, running: running)
+        }
+        #expect(home(1) == dualWide)
+        #expect(home(1.04) == dualWide)
+        #expect(home(1.1) == nil && home(2) == nil)
+        #expect(home(1, running: dualWide) == nil && home(1, running: triple) == nil)
+        #expect(home(1, running: .wide) == nil)
+        #expect(home(1, [dual]) == nil)
+        #expect(home(1, without: .ultraWide) == nil)
+    }
+
     @Test func singleLensesAreNotOffered() {
         #expect(offered(.wide, [.wide]).isEmpty)
         #expect(triple.name == "ultraWide+wide+telephoto")

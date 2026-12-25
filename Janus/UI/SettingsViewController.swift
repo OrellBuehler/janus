@@ -13,6 +13,7 @@ final class SettingsViewController: UITableViewController {
         case videoQuality
         case sound
         case stabilization
+        case digitalZoom
         case lowPower
         case saveMode
         case photoSize
@@ -114,6 +115,14 @@ final class SettingsViewController: UITableViewController {
         activeMode == .dual && settings.showsOneCameraTwice
     }
 
+    /// What the telephoto lens shows, where a recording with two cameras can be without it; nil without such a lens.
+    private var telephotoFactor: String? {
+        guard activeMode == .dual,
+              let lens = engine.snapshot.zoom[.back]?.lenses.first(where: { $0.lens == .telephoto })
+        else { return nil }
+        return ZoomText.number(lens.factor, separator: Locale.current.decimalSeparator ?? ".")
+    }
+
     private var isRecording: Bool {
         engine.snapshot.isRecording
     }
@@ -172,6 +181,12 @@ final class SettingsViewController: UITableViewController {
         if settings.stabilization, engine.snapshot.stabilizationUnavailable {
             videoFooter.append("settings.stabilization.unavailable")
         }
+        var videoRows: [Row] = [.resolution, .frameRate, .dynamicRange, .videoQuality, .stabilization]
+        var zoomNote: String?
+        if let telephotoFactor {
+            videoRows.append(.digitalZoom)
+            zoomNote = L10n.format("settings.digitalZoom.footer", telephotoFactor)
+        }
 
         var result = [
             group(
@@ -182,7 +197,8 @@ final class SettingsViewController: UITableViewController {
             group(
                 "settings.section.video",
                 footer: videoFooter,
-                rows: [.resolution, .frameRate, .dynamicRange, .videoQuality, .stabilization]
+                note: zoomNote,
+                rows: videoRows
             ),
             group("settings.section.sound", footer: soundFooter, rows: [.sound]),
             group(
@@ -212,8 +228,8 @@ final class SettingsViewController: UITableViewController {
         groups = result
     }
 
-    private func group(_ header: String, footer: [String], rows: [Row]) -> Group {
-        let text = footer.map { L10n.tr($0) }.joined(separator: "\n\n")
+    private func group(_ header: String, footer: [String], note: String? = nil, rows: [Row]) -> Group {
+        let text = (footer.map { L10n.tr($0) } + [note].compactMap(\.self)).joined(separator: "\n\n")
         return Group(header: L10n.tr(header), footer: text.isEmpty ? nil : text, rows: rows)
     }
 
@@ -246,7 +262,7 @@ final class SettingsViewController: UITableViewController {
             activeMode == .dual && !settings.secondSource.isMirrored
                 && !(showsOneCameraTwice && settings.sameCamera == .front)
         case .saveMode, .layout, .diagnostics, .version, .pipRoundness, .pipFeather, .deleteFromPhotos, .location,
-             .grid, .level, .volumeButtons, .followFace:
+             .grid, .level, .volumeButtons, .followFace, .digitalZoom:
             false
         }
     }
@@ -254,7 +270,7 @@ final class SettingsViewController: UITableViewController {
     private func isSelectable(_ row: Row) -> Bool {
         switch row {
         case .mirror, .lowPower, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
-             .deleteFromPhotos, .location, .grid, .level, .followFace:
+             .deleteFromPhotos, .location, .grid, .level, .followFace, .digitalZoom:
             false
         case .mode, .secondSource, .camera, .resolution, .frameRate, .dynamicRange, .sound, .saveMode, .layout,
              .diagnostics, .photoSize, .photoSaveMode, .volumeButtons:
@@ -274,6 +290,7 @@ final class SettingsViewController: UITableViewController {
         case .videoQuality: "slider.horizontal.3"
         case .sound: "mic"
         case .stabilization: "hand.raised"
+        case .digitalZoom: "plus.magnifyingglass"
         case .photoSize: "photo"
         case .saveMode, .photoSaveMode: "square.and.arrow.down"
         case .layout: "pip"
@@ -304,6 +321,7 @@ final class SettingsViewController: UITableViewController {
         case .videoQuality: L10n.tr("settings.videoQuality")
         case .sound: L10n.tr("settings.sound")
         case .stabilization: L10n.tr("settings.stabilization")
+        case .digitalZoom: L10n.format("settings.digitalZoom", telephotoFactor ?? "")
         case .lowPower: L10n.tr("settings.lowPower")
         case .saveMode: L10n.tr("settings.saveMode")
         case .photoSize: L10n.tr("settings.photoSize")
@@ -334,6 +352,7 @@ final class SettingsViewController: UITableViewController {
         case .videoQuality: "settings.videoQuality"
         case .sound: "settings.sound"
         case .stabilization: "settings.stabilization"
+        case .digitalZoom: "settings.digitalZoom"
         case .lowPower: "settings.lowPower"
         case .saveMode: "settings.saveMode"
         case .photoSize: "settings.photoSize"
@@ -374,7 +393,7 @@ final class SettingsViewController: UITableViewController {
         case .volumeButtons: return label(current.volumeButtons)
         case .version: return versionText
         case .mirror, .lowPower, .stabilization, .diagnostics, .pipRoundness, .pipFeather, .deleteFromPhotos,
-             .location, .grid, .level, .followFace:
+             .location, .grid, .level, .followFace, .digitalZoom:
             return nil
         }
     }
@@ -630,7 +649,7 @@ final class SettingsViewController: UITableViewController {
                 ))
             }
         case .mirror, .lowPower, .diagnostics, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
-             .deleteFromPhotos, .location, .grid, .level, .followFace:
+             .deleteFromPhotos, .location, .grid, .level, .followFace, .digitalZoom:
             break
         }
         return result
@@ -976,6 +995,7 @@ final class SettingsViewController: UITableViewController {
         case .level: control = makeSwitch(for: row, \.level)
         case .followFace: control = makeSwitch(for: row, \.followFace)
         case .stabilization: control = makeSwitch(for: row, \.stabilization)
+        case .digitalZoom: control = makeSwitch(for: row, \.digitalZoom)
         case .deleteFromPhotos: control = makeDeleteFromPhotosSwitch()
         case .location: control = makeLocationSwitch()
         case .videoQuality: control = makeQualitySlider()
@@ -1003,7 +1023,7 @@ final class SettingsViewController: UITableViewController {
              .photoSize, .photoSaveMode, .volumeButtons:
             (tableView.cellForRow(at: indexPath)?.accessoryView as? UIButton)?.performPrimaryAction()
         case .mirror, .lowPower, .version, .videoQuality, .stabilization, .pipRoundness, .pipFeather,
-             .deleteFromPhotos, .location, .grid, .level, .followFace:
+             .deleteFromPhotos, .location, .grid, .level, .followFace, .digitalZoom:
             break
         }
     }

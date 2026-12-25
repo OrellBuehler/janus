@@ -34,10 +34,22 @@ struct LensLeaveTests {
         #expect(LensGlide.leave(from: 1, to: 10, old: 1 ... 3) == 3)
     }
 
-    @Test func theExchangeWaitsForTheWidestPictureOnlyWhereTheNewCameraShowsMore() {
-        #expect(LensGlide.wait(for: 1, wanted: 0.5) > LensGlide.leaveTime)
-        #expect(LensGlide.wait(for: 2, wanted: 5) < LensGlide.leaveTime)
-        #expect(LensGlide.wait(for: 2, wanted: 2) < LensGlide.leaveTime)
+    @Test func theExchangeWaitsForTheWidestPictureOnlyWhereTheCameraZoomsOut() {
+        #expect(LensGlide.wait(for: 1, from: 5) > LensGlide.leaveTime)
+        #expect(LensGlide.wait(for: 2, from: 1) < LensGlide.leaveTime)
+    }
+
+    @Test func aCameraThatLagsBehindItsRampIsWhereItWasSeen() {
+        var leave = LensLeave(from: 4, to: 1, began: 10, duration: 0.2)
+        leave.saw(4, at: 10.02)
+        leave.saw(2.5, at: 10.1)
+        leave.saw(2.5, at: 10.05)
+        #expect(leave.zoom(at: 10.1) == 2.5)
+        #expect(leave.zoom(at: 10.06) < 4 && leave.zoom(at: 10.06) > 2.5)
+        // Never ahead of what was asked for, and there in the end.
+        leave.saw(1, at: 10.12)
+        #expect(isClose(leave.zoom(at: 10.12), pow(4, 1 - 0.6)))
+        #expect(isClose(leave.zoom(at: 10.31), 1))
     }
 
     @Test func theCameraRampsAtASteadyRate() {
@@ -82,31 +94,79 @@ struct LensGlideTests {
         #expect(isClose(still.zoom(at: 10.6), 4))
     }
 
-    @Test func zoomingOutThePictureStandsAsWideAsTheOldCameraGets() {
-        #expect(isClose(zoomOut.zoom(at: 10.1), zoomOut.leaving.zoom(at: 10.1)))
-        for time in [10.2, 10.5, 11, 20] {
-            #expect(zoomOut.zoom(at: time) == 1)
-            #expect(zoomOut.scale(at: time, ofPictureAt: 10.25) == 1)
+    /// When the first picture of the new camera comes, with the usual pause.
+    private let usualArrival = 10 + LensGlide.leaveTime + LensGlide.lastPictures + LensGlide.usualPause
+
+    @Test func zoomingOutThePictureWidensForAsLongAsTheExchangeTakes() {
+        #expect(zoomOut.zoom(at: 10) == 5)
+        for step in 0 ..< 18 {
+            #expect(speed(zoomOut.zoom, at: 10 + Double(step) * 0.05) < -1)
         }
-        #expect(!zoomOut.isMoving(at: 10.3))
+        #expect(zoomOut.zoom(at: usualArrival) > 1)
+        // The widest picture is there by then: enlarged, never wider than it is.
+        #expect(zoomOut.scale(at: 10.3, ofPictureAt: 10.25) < 3)
+        for time in [11.05, 20] {
+            #expect(isClose(zoomOut.zoom(at: time), 1))
+            #expect(isClose(zoomOut.scale(at: time, ofPictureAt: 10.25), 1))
+            #expect(!zoomOut.isMoving(at: time))
+        }
+    }
+
+    @Test func theMovementOutDoesNotStopWhereTheNewCameraTakesOver() {
+        for pause in [0.4, 0.5, 0.6, 0.75] {
+            let leaving = LensLeave(from: 5, to: 1, began: 10, duration: 0.2)
+            var glide = LensGlide(leaving: leaving, to: 0.5, pause: pause)
+            let arrival = 10.3 + pause
+            let before = speed(glide.zoom, at: arrival - 0.002)
+            glide.arrive(at: arrival, over: 10.25)
+            #expect(before < -1)
+            #expect(isClose(speed(glide.zoom, at: arrival), before, tolerance: 0.1))
+            #expect(isClose(glide.pause ?? 0, pause))
+            var last = glide.zoom(at: arrival)
+            for step in 1 ... 60 {
+                let zoom = glide.zoom(at: arrival + Double(step) / 60)
+                #expect(zoom <= last)
+                last = zoom
+            }
+            #expect(isClose(last, 0.5))
+        }
+    }
+
+    @Test func anExchangeThatEndsAtTheWidestOfTheOldCameraMovesTheSameWay() {
+        var glide = LensGlide(leaving: zoomOut.leaving, to: 1)
+        #expect(glide.zoom(at: 10.5) > 1.5)
+        glide.arrive(at: usualArrival, over: 10.25)
+        #expect(glide.newScale(at: usualArrival) > 1)
+        #expect(isClose(glide.zoom(at: usualArrival + LensGlide.widenTime), 1))
+    }
+
+    @Test func aLatePictureOfTheOldCameraIsEnlargedByWhatItReallyLacks() {
+        var glide = zoomOut
+        glide.saw(5, at: 10.05)
+        glide.saw(3, at: 10.15)
+        #expect(isClose(glide.scale(at: 10.16, ofPictureAt: 10.15) * 3, glide.zoom(at: 10.16)))
+        // Zooming in the pictures are drawn as they come.
+        var inwards = zoomIn
+        inwards.saw(1.2, at: 10.15)
+        #expect(inwards == zoomIn)
     }
 
     @Test func thePicturesOfTheNewCameraCarryTheZoomOut() {
         var glide = zoomOut
-        glide.arrive(at: 11, over: 10.25)
+        glide.arrive(at: 12, over: 10.25)
         // It takes them at 0.5: enlarged twice they show what stood.
-        #expect(isClose(glide.newScale(at: 11), 2))
-        #expect(isClose(speed(glide.zoom, at: 11), 0, tolerance: 0.05))
-        #expect(isClose(glide.zoom(at: 11 + LensGlide.widenTime / 2), 0.5.squareRoot()))
+        #expect(isClose(glide.newScale(at: 12), 2))
+        #expect(isClose(speed(glide.zoom, at: 12), 0, tolerance: 0.05))
+        #expect(isClose(glide.zoom(at: 12 + LensGlide.widenTime / 2), 0.5.squareRoot()))
         // Fully there, and still on the way.
-        #expect(glide.opacity(at: 11.25) == 1 && glide.isMoving(at: 11.25) && !glide.isOver(at: 11.25))
-        #expect(isClose(glide.newScale(at: 11 + LensGlide.widenTime), 1))
-        #expect(glide.isOver(at: 11.51) && !glide.isMoving(at: 11.51))
+        #expect(glide.opacity(at: 12.25) == 1 && glide.isMoving(at: 12.25) && !glide.isOver(at: 12.25))
+        #expect(isClose(glide.newScale(at: 12 + LensGlide.widenTime), 1))
+        #expect(glide.isOver(at: 12.51) && !glide.isMoving(at: 12.51))
     }
 
     @Test func thePictureThatStoodDecidesWhereTheNewCameraStarts() {
         var glide = zoomOut
-        // The exchange stopped the pictures half way through the ramp.
+        // The exchange stopped the pictures half way through the ramp, and the movement got there long ago.
         let stood = glide.leaving.zoom(at: 10.1)
         #expect(isClose(glide.zoom(at: 11, ofPictureAt: 10.1), stood))
         glide.arrive(at: 11, over: 10.1)

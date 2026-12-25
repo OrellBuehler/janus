@@ -146,8 +146,9 @@ public enum ZoomPolicy {
     }
 
     /// The zoom for a wanted factor; nil asks for the camera's own 1x. Without `maySwitch` it stays with the camera
-    /// that runs.
-    public static func zoom(_ wanted: Double?, info: ZoomInfo, maySwitch: Bool) -> Zoom {
+    /// that runs, and offers the lenses this camera does not have only with `digital`, where enlarging its picture
+    /// gets there.
+    public static func zoom(_ wanted: Double?, info: ZoomInfo, maySwitch: Bool, digital: Bool = false) -> Zoom {
         guard let main = info.lenses.first(where: { $0.lens == .wide }) ?? info.lenses.first else {
             return Zoom(lens: info.running, switches: false, deviceFactor: 1, factor: 1, items: [])
         }
@@ -182,7 +183,7 @@ public enum ZoomPolicy {
         }
         var items = factors.sorted().map { value in
             let home = info.lenses.first { isSame($0.factor, value) } ?? main
-            let reachable = maySwitch || covered.contains(home.lens)
+            let reachable = maySwitch || covered.contains(home.lens) || (digital && reach(own).contains(value))
             return ZoomItem(factor: value, state: reachable ? .available : .unavailable)
         }
         let active = items.lastIndex { $0.state == .available && $0.factor <= shown + 1e-9 }
@@ -214,8 +215,8 @@ public struct ZoomControl: Hashable, Sendable {
 
     public init() {}
 
-    public func zoom(for info: ZoomInfo, maySwitch: Bool) -> Zoom {
-        ZoomPolicy.zoom(factors[info.camera], info: info, maySwitch: maySwitch)
+    public func zoom(for info: ZoomInfo, maySwitch: Bool, digital: Bool = false) -> Zoom {
+        ZoomPolicy.zoom(factors[info.camera], info: info, maySwitch: maySwitch, digital: digital)
     }
 
     /// Sets the wanted factor as far as the camera goes, and says what that means.

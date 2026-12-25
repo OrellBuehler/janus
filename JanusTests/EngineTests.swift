@@ -2228,6 +2228,58 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 2 } })
     }
 
+    func testBackAtOneTheUltraWideLensIsReadyForARecording() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { $0.dual.resolution = .hd720 }
+        let source = try XCTUnwrap(box.source)
+        let wideAndTele = BackCamera(virtual: [.wide, .telephoto])
+        source.inner.virtualDevices = [Self.ultraWideAndWide, wideAndTele]
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, Self.ultraWideAndWide)
+
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.virtual?.lenses == [.wide, .telephoto] })
+        // The running camera reaches this by its zoom alone.
+        engine.setZoom(2, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 2 } })
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, wideAndTele)
+
+        engine.setZoom(1, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.virtual?.lenses == [.ultraWide, .wide] })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        let info = try XCTUnwrap(engine.snapshot.zoom[.back])
+        let items = engine.zoomControl.zoom(for: info, maySwitch: false).items
+        XCTAssertEqual(items.filter { $0.state == .unavailable }.map(\.factor), [5])
+        waitForPictures(engine, source.inner, after: 0.2)
+        engine.stopRecording()
+        assertSaved(engine)
+    }
+
+    func testARecordingThatZoomedBackToOneKeepsItsCameraUntilItEnds() throws {
+        try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
+        let box = SourceBox()
+        let (engine, _) = try makeEngine(source: box.make) { $0.dual.resolution = .hd720 }
+        let source = try XCTUnwrap(box.source)
+        let wideAndTele = BackCamera(virtual: [.wide, .telephoto])
+        source.inner.virtualDevices = [Self.ultraWideAndWide, wideAndTele]
+        engine.start()
+        XCTAssertTrue(wait(engine) { $0.isReady })
+        engine.setZoom(5, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.virtual?.lenses == [.wide, .telephoto] })
+        engine.startRecording()
+        XCTAssertTrue(wait(engine) { $0.isRecording })
+        engine.setZoom(1, of: .back, settles: true)
+        XCTAssertTrue(wait(engine) { _ in engine.queue.sync { source.zoom[.back] == 1 } })
+        waitForPictures(engine, source.inner, after: 0.2)
+        XCTAssertEqual(engine.queue.sync { source.inner.back }, wideAndTele)
+        engine.stopRecording()
+        assertSaved(engine)
+        XCTAssertTrue(wait(engine) { $0.isReady && $0.zoom[.back]?.virtual?.lenses == [.ultraWide, .wide] })
+    }
+
     func testARecordingZoomsThroughTheLensesOfAVirtualCamera() throws {
         try XCTSkipUnless(Encoders.hevc(), "no HEVC encoder on this simulator")
         let (engine, source) = try makeVirtualEngine()

@@ -147,6 +147,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     /// The last picture of the camera that left, under the new one while that fades in.
     private var leftPicture: LeftPicture?
     private var newCameraDue = false
+    /// How long the pictures stopped for the last exchange: the next movement is as long.
+    private var exchangePause = LensGlide.usualPause
     /// Another exchange follows the running one: the pictures in between are passed over.
     private var passesOver = false
     /// How long after their capture the pictures of the leaving camera arrived, as far as the drawing waits for them.
@@ -187,6 +189,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     private var backCamera = BackCamera.wide
     /// Lenses without a usable format: not asked for again while the app runs.
     private var refusedLenses: Set<Lens> = []
+    /// Asked for at 1x, see `BackCamera.home`, and not what the source took.
+    private var refusedHome: BackCamera?
     private var zoomInfos: [CameraPosition: ZoomInfo] = [:]
     /// A change of the exposure or of the format looks like a new scene to the camera: until then it is none.
     private var sceneHoldsUntil: CFTimeInterval = 0
@@ -326,6 +330,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.table = CapabilityTable()
                 // A lens that had no format is asked again.
                 self.refusedLenses = []
+                self.refusedHome = nil
                 self.source.forgetFormats()
             }
             self.refreshLocalRows()
@@ -491,6 +496,10 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 CapabilityCache.save(self.table)
                 self.tableReady()
             }
+            if captureChanged {
+                // Another format can suit it.
+                self.refusedHome = nil
+            }
             if captureChanged, self.recorder == nil, !self.isSuspended {
                 self.configure()
             }
@@ -541,7 +550,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         guard let info = zoomInfos[.back], !info.isShownTwice else { return false }
         let zoom = zoomControl.zoom(for: info, maySwitch: true)
         let lens = zoom.lens
-        guard zoom.switches else {
+        guard zoom.switches || homeCamera(for: lens, mode: mode, second: second) != nil else {
             // The camera that runs reaches it: what is configured next is to be chosen for this lens.
             wantedLens = lens
             return false
@@ -564,6 +573,23 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         wantedLens = lens
         configure()
         return true
+    }
+
+    /// The back camera to exchange the running one for although that reaches `lens`, see `BackCamera.home`. Not while
+    /// something is captured, nor under a tapped place or a lock, which would end with the camera.
+    private func homeCamera(for lens: Lens, mode: CaptureMode, second: SecondSource) -> BackCamera? {
+        guard lens == .wide, recorder == nil, !shotNeedsFullFormat, !camerasStopped,
+              exposure.spot?.camera != .back, !exposure.isLocked(.back),
+              let info = zoomInfos[.back], !info.isShownTwice
+        else { return nil }
+        let home = BackCamera.home(
+            source.virtualCameras(mode: mode, second: second),
+            at: zoomControl.zoom(for: info, maySwitch: true).factor,
+            without: mode == .dual ? second.lens : nil,
+            running: backCamera
+        )
+        guard let home, home != refusedHome, refusedLenses.isDisjoint(with: home.lenses) else { return nil }
+        return home
     }
 
     /// What a camera is set to never says more than what it can show on the lens that runs.
@@ -708,8 +734,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             shownTwice: shownTwice,
             single: mode == .single ? camera : nil
         )
+        // The outputs that take a photo must not be torn down under it.
+        let home = hasMainBack && cameras == cameraSet && !photoViaOutputs
+            ? homeCamera(for: lens, mode: mode, second: second)
+            : nil
         // Another back camera has to run for a lens the one in the session does not reach.
-        let needsOtherBack = hasMainBack && !backCamera.lenses.contains(lens)
+        let needsOtherBack = hasMainBack && (!backCamera.lenses.contains(lens) || home != nil)
         // A tapped place of the back camera ends with that camera: only a lock that stays counts.
         holdsForLock = cameras == cameraSet && !needsOtherBack && exposure.isLocked(.back)
         let lighter = settings.lowPowerPreview && recorder == nil && !shotNeedsFullFormat
@@ -753,7 +783,7 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 source.virtualCameras(mode: captureMode, second: second),
                 for: lens,
                 without: mode == .dual ? second.lens : nil,
-                running: backCamera
+                running: home ?? backCamera
             ).map(candidates)
             : []
         let lenses = Set(virtual.flatMap(\.camera.lenses)).map { ($0, candidates(of: BackCamera($0))) }
@@ -844,6 +874,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
                 self.endLensChange()
             }
             self.backCamera = applied?.back ?? .wide
+            if let home, self.backCamera != home {
+                self.refusedHome = home
+            }
             self.mode = mode
             self.second = second
             self.shownTwice = shownTwice
@@ -1028,7 +1061,8 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
     }
 
     private func restorePreview() {
-        if wantsPreviewRestored {
+        let goesHome = !photoViaOutputs && homeCamera(for: wantedLens, mode: mode, second: second) != nil
+        if wantsPreviewRestored || goesHome {
             configure()
         }
     }
@@ -1260,6 +1294,11 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
             }
         case let .lensLeaving(leaving):
             lensLeaving(leaving)
+        case let .lensSeen(zoom, time):
+            // One the camera before would have sent belongs to no movement.
+            if let leaving = glide?.leaving, time >= leaving.began, leftPicture == nil {
+                glide?.saw(zoom, at: time)
+            }
         case .lensArrived:
             newCameraDue = true
         }
@@ -1378,7 +1417,12 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         // A camera that has shown no picture yet leaves: the drawn zoom goes on as it is.
         guard isChangingLens, glide == nil || leftPicture != nil, let target = wantedBackZoom else { return }
         leftPicture = nil
-        glide = LensGlide(leaving: leaving, to: target, enlarged: glide?.newScale(at: glideTime) ?? 1)
+        glide = LensGlide(
+            leaving: leaving,
+            to: target,
+            enlarged: glide?.newScale(at: glideTime) ?? 1,
+            pause: exchangePause
+        )
         startDrawing()
     }
 
@@ -1420,8 +1464,9 @@ final class CaptureEngine: FrameSink, @unchecked Sendable {
         var picture = DrawnPicture()
         if let leftPicture {
             let captured = leftPicture.frame.time.seconds
-            if latest[driver] != nil {
+            if latest[driver] != nil, !glide.hasArrived {
                 glide.arrive(at: time, over: captured)
+                exchangePause = glide.pause ?? exchangePause
             }
             picture.zoom = glide.newScale(at: time)
             picture.opacity = glide.opacity(at: time)

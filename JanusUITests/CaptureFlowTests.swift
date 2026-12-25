@@ -350,6 +350,28 @@ final class CaptureFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["capture.zoom.5"].waitForExistence(timeout: 10))
     }
 
+    func testARecordingOffersTheLongLensDigitallyWhenTheSettingsSaySo() {
+        let app = launch(["-resolution", "hd720", "-virtual"])
+        let zoom = app.descendants(matching: .any)["capture.zoom"]
+        XCTAssertTrue(waitForValue(zoom) { $0 == "1x" })
+        app.buttons["capture.settings"].tap()
+        let toggle = app.switches["settings.digitalZoom"].firstMatch
+        scroll(to: toggle, in: app)
+        toggle.tap()
+        app.buttons["settings.done"].tap()
+
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(waitForValue(shutter) { _ in shutter.isEnabled && shutter.isHittable })
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "recording" })
+        XCTAssertTrue(app.buttons["capture.zoom.0.5"].exists)
+        app.buttons["capture.zoom.5"].tap()
+        XCTAssertTrue(waitForValue(zoom) { $0 == "5x" })
+
+        shutter.tap()
+        XCTAssertTrue(waitForValue(shutter) { $0 == "idle" })
+    }
+
     func testAPinchOnTheLargePictureZoomsItsCameraAndCropsNothing() {
         let app = launch()
         let preview = app.otherElements["capture.preview"]

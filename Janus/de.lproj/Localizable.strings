@@ -223,6 +223,8 @@
 "settings.stabilization" = "Stabilisierung";
 "settings.stabilization.footer" = "Die Stabilisierung beruhigt Videos und macht den Bildausschnitt etwas kleiner.";
 "settings.stabilization.unavailable" = "Mit den aktuellen Kameras und diesem Format ist keine Stabilisierung möglich.";
+"settings.digitalZoom" = "Digitales %@x beim Aufnehmen";
+"settings.digitalZoom.footer" = "Mit zwei Kameras kann das iPhone nicht alle hinteren Objektive gleichzeitig nutzen. Eine Aufnahme, die bei 1x startet, blendet %1$@x deshalb aus. Das digitale %1$@x bietet es an, indem es das Bild vergrössert, was weniger scharf ist. Für das echte %1$@x-Objektiv starte die Aufnahme bei %1$@x.";
 "settings.viewfinder.footer" = "Die Kamerasteuerung wirkt wie die Lautstärketasten. Mit der stromsparenden Vorschau startet eine Aufnahme einen Moment später, und nach zwei Minuten ohne Berührung pausieren die Kameras.";
 "settings.grid" = "Raster";
 "settings.level" = "Wasserwaage";

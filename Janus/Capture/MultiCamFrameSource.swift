@@ -1379,10 +1379,16 @@ final class MultiCamFrameSource: NSObject, FrameSource, @unchecked Sendable {
         stateLock.withLock { zoomAsked = 0 }
         ramp(old, to: factor, over: LensGlide.leaveTime)
         old.unlockForConfiguration()
-        // The exchange stops the pictures for a moment: most of the movement is to be seen before.
-        let waits = LensGlide.wait(for: leaving.to, wanted: wanted)
-        Thread.sleep(forTimeInterval: waits)
-        // The system may smooth the ramp: where it really was when the exchange began, and where it was to go.
+        // The exchange stops the pictures for a moment: they are to be on their way before.
+        let waits = LensGlide.wait(for: leaving.to, from: leaving.from)
+        let end = CACurrentMediaTime() + waits
+        // The system may smooth the ramp: the preview is told where it really is.
+        while CACurrentMediaTime() < end {
+            let (zoom, time) = (Double(old.videoZoomFactor) * base, now.seconds)
+            outputQueue.async { self.sink?.receive(.lensSeen(zoom: zoom, time: time)) }
+            Thread.sleep(forTimeInterval: 1.0 / 120)
+        }
+        // Where it was when the exchange began, and where it was to go.
         let reached = Double(old.videoZoomFactor) * base
         let step = String(format: "zoom out %.2f to %.1f of %.1f", waits, reached, leaving.to)
         stateLock.withLock { change?.note(step) }
